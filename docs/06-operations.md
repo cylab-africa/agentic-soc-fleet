@@ -1,0 +1,39 @@
+# Operations
+
+## Running a SIEM Alert Investigation
+
+Investigations reach the fleet by two paths: the scheduled poll configured in [03-orchestrator-setup.md](03-orchestrator-setup.md), which runs unattended, and a manual dispatch the operator initiates. Both converge on the same delegation mechanism and the same reporting path.
+
+### Scheduled Path
+
+On each interval the orchestrator loads the `soc-alert-poll` skill and runs one cycle: it retrieves alerts newer than its stored cursor, groups them by `host.name`, resolves each host to a registered node, and dispatches one read-only investigation per affected host. Alerts naming an unmapped host are reported as unroutable rather than dispatched. The cursor advances only once every dispatch in the cycle has succeeded or been recorded as failed, so an alert is never silently dropped. Each poll announces its result — alerts retrieved, hosts affected, task IDs dispatched, and any failures — and a cycle that finds nothing reports a single line.
+
+A scheduled poll never requests remediation. It dispatches investigations only; any remediation follows the authorization path in [04-security-node-setup.md](04-security-node-setup.md) and requires an explicit operator decision.
+
+### Manual Path
+
+The operator can also delegate directly, which is the usual route for an alert that arrived out of band or one that warrants investigation ahead of the next poll:
+
+Operator asks the orchestrator to investigate an alert by pasting the alert JSON into the orchestrator's chat interface.
+
+Orchestrator composes a TASK_DESCRIPTION describing what to collect and produces a TASK_NAME for log correlation.
+
+Orchestrator calls the node's `investigate` MCP tool with the directive and a `task_id`. The node acknowledges immediately and runs the investigation in the background.
+
+Security node loads sys-guard-triage, executes the investigation, and autonomously escalates to sys-guard-scanning, sys-guard-disk-forensics, or sys-guard-memory-forensics if findings warrant.
+
+Security node compiles a unified report and calls the orchestrator's `submit_report` MCP tool with the `task_id`, status, and findings.
+
+Orchestrator aggregates findings and presents them to the operator, including any remediation recommendations that require operator authorization.
+
+## SIEM Correlation (Red/Blue Feedback Loop)
+
+When a pentest runs against a target that is monitored by the same SIEM stack feeding the orchestrator, the two agents can close a feedback loop:
+
+The pentest agent logs its attack timeline to evidence/report/attack-timeline.txt.
+
+The orchestrator receives SIEM alerts triggered by the pentest activity and investigates them through the security node.
+
+The operator asks the pentest agent to correlate its timeline against the SIEM alerts — which attacks were detected, which were missed, which produced false positives.
+
+Detection gaps identified through this correlation inform SIEM rule improvements.

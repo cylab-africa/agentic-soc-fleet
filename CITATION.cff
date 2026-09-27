@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software or its documentation, please cite it as below."
+title: "Agentic SOC Fleet"
+abstract: "A distributed fleet of three LLM agents operating a SOC over the Model Context Protocol, with agent behavior expressed as human-editable Markdown."
+authors:
+  - family-names: Kairu
+    given-names: Edwin
+    affiliation: "Carnegie Mellon University Africa"
+  - family-names: Shumba
+    given-names: Noah
+    affiliation: "Carnegie Mellon University Africa"
+license: Apache-2.0

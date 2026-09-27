@@ -1,0 +1,12 @@
+{
+  "name": "agentic-soc-fleet-transport",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP Pattern-2 transport for the Agentic SOC Fleet: report sink, node investigate server, and report client.",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "express": "^4.19.0",
+    "zod": "^3.23.0"
+  }
+}

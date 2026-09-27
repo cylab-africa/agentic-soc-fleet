@@ -25,3 +25,6 @@ echo "$USER ALL=(ALL:ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/$USER
 ```
 
 If you prefer to scope sudo narrowly, grant only the commands used by the skills. Review the skill files in the files under `workspace/orchestrator/` before restricting sudo.
+
+
+The security node's `sys-guard-*` skills also require forensic and scanning tools that are not in a base install (and a build toolchain for memory forensics). See **Node Tooling Prerequisites** in [04-security-node-setup.md](04-security-node-setup.md), or run [`deploy/install-node-tools.sh`](../deploy/install-node-tools.sh).

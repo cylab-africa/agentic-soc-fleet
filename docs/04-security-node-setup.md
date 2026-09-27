@@ -2,6 +2,69 @@
 
 The security node is a Linux host under defensive monitoring. It runs the `sys-guard-*` skills to investigate alerts. In the Pattern 2 architecture the node exposes an `investigate` tool (an MCP server the orchestrator calls) and, when a report is ready, acts as an MCP client calling the orchestrator's `submit_report` tool. The node remains a fully autonomous agent: it runs its own triage-and-escalation reasoning locally — the orchestrator dispatches an objective, not step-by-step commands.
 
+## Node Tooling Prerequisites
+
+The `sys-guard-*` skills shell out to standard Linux tools. Triage and remediation rely almost entirely on packages present in a base Ubuntu 24.04 install (coreutils, util-linux, procps, iproute2, systemd, cron, nftables/iptables). The forensic and scanning skills need additional packages that are **not** in a vanilla install.
+
+Install the investigative tool set — this covers triage, disk-forensics, scanning, and remediation:
+
+```bash
+sudo apt update
+sudo apt install -y binutils xxd lsof nmap tcpdump auditd debsums \
+  clamav clamav-freshclam rkhunter chkrootkit file
+sudo freshclam   # update ClamAV signatures once after install
+```
+
+| Package | Provides | Used by |
+|---|---|---|
+| binutils | `strings`, `readelf`, `objdump` | disk-forensics, memory-forensics |
+| xxd | `xxd` (its own package on 24.04) | disk-forensics |
+| lsof | `lsof` | triage, remediation |
+| nmap | `nmap` | triage |
+| tcpdump | `tcpdump` | triage |
+| auditd | `auditctl`, `ausearch` | triage |
+| debsums | `debsums` (package integrity) | scanning, remediation |
+| clamav, clamav-freshclam | `clamscan`, `freshclam` | scanning |
+| rkhunter | `rkhunter` | scanning |
+| chkrootkit | `chkrootkit` | scanning |
+| file | `file` | all forensic skills |
+
+Some skill examples reference `rpm` for RPM-based hosts; on Ubuntu the `debsums` check is used instead, so `rpm` is not required.
+
+### Memory Forensics (LiME + Volatility 3)
+
+`sys-guard-memory-forensics` is the one skill that needs a build toolchain: it acquires memory with LiME (a kernel module compiled against the running kernel) and analyzes it with Volatility 3.
+
+Build toolchain and LiME:
+
+```bash
+sudo apt install -y build-essential linux-headers-$(uname -r) git
+sudo git clone https://github.com/504ensicsLabs/LiME.git /opt/lime
+sudo make -C /opt/lime/src        # produces /opt/lime/src/lime-$(uname -r).ko
+```
+
+LiME is kernel-specific — rebuild it after every kernel upgrade, or acquisition will fail to load the module.
+
+Volatility 3 (isolated with pipx; requires Python 3.8+):
+
+```bash
+sudo apt install -y pipx
+pipx install volatility3
+pipx ensurepath   # then re-open the shell, or: export PATH="$HOME/.local/bin:$PATH"
+```
+
+**Linux symbol tables (ISF).** Unlike Windows, Volatility 3 cannot auto-download Linux symbol tables — kernels are too variable to distinguish. You must generate an ISF for the exact kernel of the memory image using [dwarf2json](https://github.com/volatilityfoundation/dwarf2json) against that kernel's debug symbols (the `linux-image-$(uname -r)-dbgsym` package from Ubuntu's ddebs repository, or a `vmlinux` carrying DWARF), then place the resulting JSON under Volatility's `symbols/linux/` directory. Plan for this per monitored kernel — it is the most involved part of memory-forensics setup.
+
+### Bootstrap Script
+
+[`deploy/install-node-tools.sh`](../deploy/install-node-tools.sh) automates the above:
+
+```bash
+deploy/install-node-tools.sh core     # investigative tools only
+deploy/install-node-tools.sh memory   # LiME + Volatility 3
+deploy/install-node-tools.sh all
+```
+
 ## Install OpenClaw
 
 ```

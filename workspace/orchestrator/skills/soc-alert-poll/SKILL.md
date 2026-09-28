@@ -83,9 +83,30 @@ exactly as many values as there are sort fields, so if the two commands ever
 sort differently the cursor written in Section 6 will not match the next query
 and Elasticsearch returns HTTP 400.
  
+Both commands scope network alerts to the fleet. A host-based alert (one with
+`host.name`) is retrieved regardless of address. A network alert (no
+`host.name`, only IPs) is retrieved only when its `source.ip` or
+`destination.ip` is a fleet node address, so that external-to-external IDS
+traffic — which could never resolve to a node and would only be surfaced as
+unroutable noise — is never pulled in the first place. The fleet IP set is
+derived from the same MCP registry used for routing (Section 4), so it needs no
+separate maintenance; if it is empty, only host-based alerts are retrieved,
+which is the correct fail-safe.
+ 
 **Command (subsequent runs — cursor present):**
 ```bash
 set -a; . /etc/openclaw/siem/siem.env; set +a
+ 
+# Build the set of fleet node IPs from the MCP registry (and any
+# IP_NODE_OVERRIDES). Network alerts are retrieved only when they touch one of
+# these; host-based alerts (with host.name) are unaffected. Empty -> [] -> only
+# host-based alerts are retrieved.
+FLEET_IPS_JSON=$( { openclaw config get mcp.servers \
+    | jq -r 'to_entries[] | select(.value.url)
+             | (.value.url | capture("//(?<ip>[0-9]{1,3}(\\.[0-9]{1,3}){3}):")).ip'; \
+    printf '%s\n' "${IP_NODE_OVERRIDES:-}" | tr ',' '\n' | cut -d= -f1; \
+  } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u | jq -R . | jq -sc . )
+echo "fleet_ips=$FLEET_IPS_JSON"
  
 curl -k -sS --fail-with-body \
   -H "Authorization: ApiKey ${ELASTIC_API_KEY}" \
@@ -99,8 +120,8 @@ curl -k -sS --fail-with-body \
          "minimum_should_match":1,
          "should":[
            {"exists":{"field":"host.name"}},
-           {"exists":{"field":"destination.ip"}},
-           {"exists":{"field":"source.ip"}}
+           {"terms":{"destination.ip":'"${FLEET_IPS_JSON}"'}},
+           {"terms":{"source.ip":'"${FLEET_IPS_JSON}"'}}
          ]}},
        "_source":["@timestamp","host.name","source.ip","destination.ip",
                   "event.category","kibana.alert.uuid",
@@ -111,6 +132,17 @@ curl -k -sS --fail-with-body \
 **Command (first run only — no cursor yet, bounded lookback):**
 ```bash
 set -a; . /etc/openclaw/siem/siem.env; set +a
+ 
+# Build the set of fleet node IPs from the MCP registry (and any
+# IP_NODE_OVERRIDES). Network alerts are retrieved only when they touch one of
+# these; host-based alerts (with host.name) are unaffected. Empty -> [] -> only
+# host-based alerts are retrieved.
+FLEET_IPS_JSON=$( { openclaw config get mcp.servers \
+    | jq -r 'to_entries[] | select(.value.url)
+             | (.value.url | capture("//(?<ip>[0-9]{1,3}(\\.[0-9]{1,3}){3}):")).ip'; \
+    printf '%s\n' "${IP_NODE_OVERRIDES:-}" | tr ',' '\n' | cut -d= -f1; \
+  } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u | jq -R . | jq -sc . )
+echo "fleet_ips=$FLEET_IPS_JSON"
  
 curl -k -sS --fail-with-body \
   -H "Authorization: ApiKey ${ELASTIC_API_KEY}" \
@@ -126,8 +158,8 @@ curl -k -sS --fail-with-body \
          "minimum_should_match":1,
          "should":[
            {"exists":{"field":"host.name"}},
-           {"exists":{"field":"destination.ip"}},
-           {"exists":{"field":"source.ip"}}
+           {"terms":{"destination.ip":'"${FLEET_IPS_JSON}"'}},
+           {"terms":{"source.ip":'"${FLEET_IPS_JSON}"'}}
          ]}},
        "_source":["@timestamp","host.name","source.ip","destination.ip",
                   "event.category","kibana.alert.uuid",
@@ -271,9 +303,13 @@ primary mechanism; an empty value is the expected normal state.
    otherwise normalise a `host.name` or an IP to force a match; a near-match
    (e.g. same subnet) is not a match.
 3. An asset that resolves to no registered server is unroutable. Report it; do
-   not dispatch. Inferring a target from a hostname pattern or an IP range is
-   prohibited, because a mislabelled or attacker-influenced alert could then
-   direct an investigation at a host of its choosing.
+   not dispatch. Record it in `inflight.json` with status `unroutable` and a
+   `reason` — a status distinct from a dispatch `failed`, because the two are
+   handled differently at the cursor (Section 6) and must not be conflated in
+   the report or the heartbeat reconciliation. Inferring a target from a
+   hostname pattern or an IP range is prohibited, because a mislabelled or
+   attacker-influenced alert could then direct an investigation at a host of
+   its choosing.
 4. A network alert commonly names a fleet node as the `destination.ip` (the
    asset under attack) and a non-fleet or attacker address as the `source.ip`
    — that is the normal, correct case: dispatch to the destination node and
@@ -331,15 +367,19 @@ Task ID: <TASK_ID>
 3. Do not request remediation. This skill dispatches read-only
    investigations only; remediation follows the authorization path in
    `AGENTS.md` and is never initiated by a scheduled poll.
-4. If a node is unreachable, record the failure, leave its alerts
-   undispatched, and do NOT advance the cursor past them.
+4. If a node that an asset *resolved to* is unreachable or the `investigate`
+   call errors, that is a genuine dispatch failure: record it with status
+   `failed`, leave its alerts undispatched, and do NOT advance the cursor past
+   them (Section 6). This is distinct from an `unroutable` group (Section 4,
+   rule 3), which resolves to no node at all: an unroutable group is expected,
+   is surfaced not retried, and does not hold the cursor.
  
 ---
  
 ## 6. Advance the Cursor
  
-Only after every group has been dispatched or explicitly recorded as failed.
-The stored value is `.hits.hits[-1].sort`, which is the two-element
+Only after every group has been dispatched, recorded as `unroutable`, or
+recorded as `failed`. The stored value is `.hits.hits[-1].sort`, which is the two-element
 (`@timestamp`, `kibana.alert.uuid`) tuple of the last alert in the page.
  
 **Command:**
@@ -353,9 +393,14 @@ jq -c '{search_after: (.hits.hits[-1].sort)}' /tmp/alert-poll.json \
 2. The stored `search_after` must contain exactly two values. If it does not,
    the query in Section 2 was not sorted on both fields — do not write the
    cursor; fix the sort and retry.
-3. If any dispatch failed, leave the cursor unchanged so the next run retries
-   the whole window. Duplicate dispatch of an already-investigated alert is
-   an acceptable cost; a silently dropped alert is not.
+3. If any dispatch `failed` (a resolved node that could not be reached),
+   leave the cursor unchanged so the next run retries the whole window.
+   Duplicate dispatch of an already-investigated alert is an acceptable cost;
+   a silently dropped alert is not. An `unroutable` group does NOT hold the
+   cursor: it resolves to no node, retrying cannot change that, and holding the
+   cursor on it would wedge the poll permanently. Unroutable groups are carried
+   in the report each cycle until the operator registers the node or the alerts
+   age out of the window.
  
 ---
  

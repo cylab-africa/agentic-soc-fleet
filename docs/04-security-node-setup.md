@@ -179,7 +179,7 @@ mkdir -p ~/.openclaw/workspace/skills/sys-guard-remediation
 mkdir -p ~/.openclaw/workspace/skills/sys-guard-scanning
 ```
 
-Copy `SOUL.md` and `AGENTS.md` into `~/.openclaw/workspace/`, and each skill's `SKILL.md` into its directory (full contents in the files under `workspace/security-node/`). Two points to note:
+Copy `SOUL.md` and `AGENTS.md` into `~/.openclaw/workspace/`, and each skill's `SKILL.md` into its directory (full contents in the files under `workspace/security-node-ubuntu/`). Two points to note:
 
 •  Report transmission is handled by the `report-client` helper ([04-security-node-setup.md](04-security-node-setup.md)), which calls the orchestrator's `submit_report` MCP tool. The node's skills do not transmit reports themselves.
 
@@ -307,7 +307,7 @@ If you are on a cloud host instead of (or in addition to) `ufw`, the provider's 
 
 ## Autonomous Escalation
 
-The node autonomously escalates from triage to read-only investigative skills (`sys-guard-scanning`, `sys-guard-disk-forensics`, `sys-guard-memory-forensics`) when findings warrant, and holds `sys-guard-remediation` behind the two-layer gate above. Escalation is local agent reasoning and does not depend on the transport. See `AGENTS.md` in `workspace/security-node/AGENTS.md`.
+The node autonomously escalates from triage to read-only investigative skills (`sys-guard-scanning`, `sys-guard-disk-forensics`, `sys-guard-memory-forensics`) when findings warrant, and holds `sys-guard-remediation` behind the two-layer gate above. Escalation is local agent reasoning and does not depend on the transport. See `AGENTS.md` in `workspace/security-node-ubuntu/AGENTS.md`.
 
 ## Restart the Gateway
 

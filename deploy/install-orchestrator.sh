@@ -7,7 +7,7 @@
 # installed and onboarded first (the script aborts via `openclaw -V` otherwise).
 #
 # Run from a checkout of this repository:
-#   sudo -v && deploy/install-orchestrator.sh
+#   ./deploy/install-orchestrator.sh          # run as the service user (NOT sudo); it calls sudo itself
 #
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -147,7 +147,7 @@ openclaw cron add --name "SIEM alert poll" --cron "$ALERT_POLL_SCHEDULE" \
 
 # ------------------------------------------------- restart gateway
 log "Restarting the OpenClaw gateway"
-openclaw gateway restart || warn "gateway restart failed; restart manually."
+restart_user_gateway
 
 echo
 log "Orchestrator install complete."

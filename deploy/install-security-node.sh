@@ -8,7 +8,7 @@
 # apt tooling, and optionally the LiME + Volatility 3 memory toolchain.
 #
 # Run from a checkout of this repository:
-#   sudo -v && deploy/install-security-node.sh
+#   ./deploy/install-security-node.sh          # run as the service user (NOT sudo); it calls sudo itself
 #
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -139,12 +139,12 @@ trust_ca_user_gateway
 # ------------------------------------------------- workspace files
 log "Deploying security-node workspace files and skills"
 WS="$HOME/.openclaw/workspace"; mkdir -p "$WS"
-cp "$REPO_ROOT/workspace/security-node/SOUL.md"   "$WS/SOUL.md"
-cp "$REPO_ROOT/workspace/security-node/AGENTS.md" "$WS/AGENTS.md"
-for d in "$REPO_ROOT"/workspace/security-node/skills/*/; do
+cp "$REPO_ROOT/workspace/security-node-ubuntu/SOUL.md"   "$WS/SOUL.md"
+cp "$REPO_ROOT/workspace/security-node-ubuntu/AGENTS.md" "$WS/AGENTS.md"
+for d in "$REPO_ROOT"/workspace/security-node-ubuntu/skills/*/; do
   s="$(basename "$d")"; mkdir -p "$WS/skills/$s"; cp "$d/SKILL.md" "$WS/skills/$s/SKILL.md"
 done
-info "installed skills: $(ls "$REPO_ROOT"/workspace/security-node/skills | tr '\n' ' ')"
+info "installed skills: $(ls "$REPO_ROOT"/workspace/security-node-ubuntu/skills | tr '\n' ' ')"
 
 # ------------------------------------------------- firewall
 log "Firewall: allow $FLEET_SUBNET_CIDR -> tcp/8771 (investigate server)"
@@ -152,7 +152,7 @@ sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8771 proto tcp || warn "ufw
 
 # ------------------------------------------------- restart gateway
 log "Restarting the OpenClaw gateway"
-openclaw gateway restart || warn "gateway restart failed; restart manually."
+restart_user_gateway
 
 echo
 log "Security node install complete."

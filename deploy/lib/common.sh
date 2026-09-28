@@ -24,9 +24,28 @@ require_ubuntu24() {
 }
 require_sudo() {
   if [ "$(id -u)" -eq 0 ]; then
-    warn "Running as root. Run as the service account with sudo instead, or pass SERVICE_USER explicitly."
+    die "Do NOT run this installer with sudo / as root. Run it as the OpenClaw
+    service account; it calls sudo itself for the privileged steps (apt, systemd,
+    /etc, firewall). Running the whole script as root makes \$HOME-derived paths
+    resolve to /root and cannot restart the per-user OpenClaw gateway. Re-run:
+      ./deploy/$(basename "${BASH_SOURCE[1]:-install-*.sh}")"
   fi
-  sudo -v || die "This installer needs sudo."
+  sudo -v || die "This installer needs sudo for privileged steps (apt, systemd, /etc, firewall)."
+}
+
+# Restart the per-user OpenClaw gateway through its own supervisor. Running
+# 'openclaw gateway restart' from a different context fails the lock-identity
+# check, so prefer the user systemd unit.
+restart_user_gateway() {
+  if systemctl --user restart openclaw-gateway.service 2>/dev/null; then
+    info "gateway restarted (systemctl --user)."
+  elif openclaw gateway restart 2>/dev/null; then
+    info "gateway restarted."
+  else
+    warn "Could not restart the gateway automatically. Restart it from its own
+    supervisor or original terminal:  systemctl --user restart openclaw-gateway.service
+    (diagnose with:  openclaw gateway status --deep)."
+  fi
 }
 
 # ---------- prompting ----------

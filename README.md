@@ -34,7 +34,8 @@ touching code. See [`docs/01-architecture.md`](docs/01-architecture.md).
 ## Repository layout
 
 ```
-workspace/    Markdown-as-policy files for all three agents
+workspace/    Markdown-as-policy files: orchestrator/, security-node-ubuntu/,
+              security-node-windows/ (native PowerShell port), pentest-agent/
 transport/    MCP Pattern-2 servers and the report client (Node.js)
 deploy/       systemd CA-trust drop-ins and config templates
 docs/         Setup and operations guide, converted from the deployment guide

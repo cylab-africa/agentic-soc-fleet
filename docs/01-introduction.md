@@ -18,7 +18,7 @@ The fleet consists of three systems:
 
 ![Agentic SOC Fleet architecture](figures/architecture.png)
 
-*Figure 1. Component responsibilities and information flow. Numbers indicate sequence, not protocol steps. The pentest agent is shown for completeness; its materials are not yet included in this repository.*
+*Figure 1. Component responsibilities and information flow. Numbers indicate sequence, not protocol steps.*
 
 | Role | Description |
 |---|---|

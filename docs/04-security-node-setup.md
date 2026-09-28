@@ -230,7 +230,7 @@ Save the following as `~/openclaw-node-mcp/report-client.js`:
 
 > **Source:** [`transport/node-mcp/report-client.js`](../transport/node-mcp/report-client.js). The notes below explain the non-obvious parts; that file is the authoritative copy.
 
-The `Accept: application/json, text/event-stream` header is required, not optional. This same MCP transport rejects requests without it — see [05-verification.md](05-verification.md), where this was first diagnosed against the same server code the report sink runs.
+The `Accept: application/json, text/event-stream` header is required, not optional. This same MCP transport rejects requests without it — see [06-verification.md](06-verification.md), where this was first diagnosed against the same server code the report sink runs.
 
 Replace `<ORCHESTRATOR_IP>` with the real address before deploying — this file is not templated by the systemd unit, unlike the token environment variables in the node service unit below.
 
@@ -286,7 +286,7 @@ Remediation gate, both layers. Layer 1: the orchestrator excludes `remediate` vi
 
 ### Open the Firewall
 
-Ubuntu 24.04 ships with `ufw` inactive by default, but many baseline images and cloud security groups enable a default-deny policy. If the orchestrator's health check in [05-verification.md](05-verification.md) times out at the TCP level (a `curl -v` that hangs at `Trying <IP>:8771` with no further output, rather than a TLS or HTTP error), the node's firewall is silently dropping the connection before it reaches the service — this looks identical to the service being down, so check both.
+Ubuntu 24.04 ships with `ufw` inactive by default, but many baseline images and cloud security groups enable a default-deny policy. If the orchestrator's health check in [06-verification.md](06-verification.md) times out at the TCP level (a `curl -v` that hangs at `Trying <IP>:8771` with no further output, rather than a TLS or HTTP error), the node's firewall is silently dropping the connection before it reaches the service — this looks identical to the service being down, so check both.
 
 If every node and the orchestrator share one private subnet, scope the rule to that subnet rather than adding a per-host rule for every node the fleet ever gains:
 

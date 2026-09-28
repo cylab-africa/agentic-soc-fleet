@@ -34,7 +34,7 @@ touching code. See [`docs/01-architecture.md`](docs/01-architecture.md).
 ## Repository layout
 
 ```
-workspace/    Markdown-as-policy files for the orchestrator and security node
+workspace/    Markdown-as-policy files for all three agents
 transport/    MCP Pattern-2 servers and the report client (Node.js)
 deploy/       systemd CA-trust drop-ins and config templates
 docs/         Setup and operations guide, converted from the deployment guide
@@ -48,10 +48,6 @@ docs/         Setup and operations guide, converted from the deployment guide
   `<PLACEHOLDER>` config templates. The full CA/TLS and service commands live
   inline in `docs/`.
 
-> **Pentest agent not yet included.** The architecture below describes all three
-> agents, but the pentest agent's workspace files and setup are withheld until
-> testing is complete; they will be added in a later release. This repository
-> currently covers the defensive half (orchestrator + security node).
 
 ## Quick start
 
@@ -60,6 +56,7 @@ docs/         Setup and operations guide, converted from the deployment guide
 ```bash
 sudo -v && deploy/install-orchestrator.sh     # on the orchestrator host
 sudo -v && deploy/install-security-node.sh    # on each security node
+sudo -v && deploy/install-pentest-agent.sh    # on the Kali pentest host
 ```
 
 The manual steps below remain the authoritative reference and explain what the installers do.
@@ -75,13 +72,14 @@ Full instructions are in [`docs/`](docs/), in order. In brief:
    configures + schedules SIEM alert ingestion:
    [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).
 4. **Security node setup** — [`docs/04-security-node-setup.md`](docs/04-security-node-setup.md).
-5. **Verify** the end-to-end loop (poll → cluster → dispatch → investigate →
-   report): [`docs/05-verification.md`](docs/05-verification.md).
-6. **Operate** — running investigations and the red/blue feedback loop:
-   [`docs/06-operations.md`](docs/06-operations.md).
-7. **Troubleshooting** and **security considerations**:
-   [`docs/07-troubleshooting.md`](docs/07-troubleshooting.md),
-   [`docs/08-security-considerations.md`](docs/08-security-considerations.md).
+5. **Pentest agent setup** (Kali) — [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
+6. **Verify** the end-to-end loop (poll → cluster → dispatch → investigate →
+   report): [`docs/06-verification.md`](docs/06-verification.md).
+7. **Operate** — running investigations and the red/blue feedback loop:
+   [`docs/07-operations.md`](docs/07-operations.md).
+8. **Troubleshooting** and **security considerations**:
+   [`docs/08-troubleshooting.md`](docs/08-troubleshooting.md),
+   [`docs/09-security-considerations.md`](docs/09-security-considerations.md).
 
 ## Placeholders and secrets
 

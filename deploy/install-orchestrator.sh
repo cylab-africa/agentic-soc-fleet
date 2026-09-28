@@ -2,9 +2,9 @@
 #
 # install-orchestrator.sh — provision the Agentic SOC Fleet orchestrator on
 # Ubuntu 24.04. Follows docs/03-orchestrator-setup.md. Interactive: prompts for
-# every placeholder from docs/01-introduction.md, and lets you choose the LLM
-# provider and model. OpenClaw is installed in a background process while apt
-# prerequisites install in the foreground.
+# every placeholder from docs/01-introduction.md. Does fleet setup only — it
+# does NOT install OpenClaw or configure a model provider; OpenClaw must be
+# installed and onboarded first (the script aborts via `openclaw -V` otherwise).
 #
 # Run from a checkout of this repository:
 #   sudo -v && deploy/install-orchestrator.sh
@@ -15,11 +15,11 @@ REPO_ROOT="$(cd "$HERE/.." && pwd)"
 # shellcheck source=deploy/lib/common.sh
 . "$HERE/lib/common.sh"
 
-LOGDIR="${TMPDIR:-/tmp}/agentic-soc-install.$$"; mkdir -p "$LOGDIR"
 
 log "Agentic SOC Fleet — orchestrator installer"
 require_ubuntu24
 require_sudo
+require_openclaw   # OpenClaw must already be installed and onboarded (model configured)
 
 # ---------------------------------------------------------------- placeholders
 prompt SERVICE_USER          "Service account that runs OpenClaw" "${SUDO_USER:-$USER}"
@@ -33,8 +33,6 @@ prompt ALERT_POLL_SCHEDULE   "Alert-poll cron schedule" "0 * * * *"
 prompt ALERT_LOOKBACK        "First-run lookback window (before a cursor exists)" "24h"
 prompt_or_generate REPORT_INGEST_TOKEN "Report-ingest bearer token (shared with every node)"
 
-select_provider
-
 echo
 log "Review"
 cat <<EOF
@@ -44,16 +42,11 @@ cat <<EOF
   Fleet subnet      : $FLEET_SUBNET_CIDR
   Elastic URL       : $ELASTIC_URL
   Poll schedule     : $ALERT_POLL_SCHEDULE   (first-run lookback: $ALERT_LOOKBACK)
-  LLM provider      : $PROVIDER_ID  ($API_TYPE)  model=$MODEL_ID
   Report-ingest tok : (set; keep this to configure each node)
 EOF
 confirm "Proceed with installation?" || die "aborted"
 
-# ------------------------------------------------- background: OpenClaw install
-bg_run "OpenClaw install" "$LOGDIR/openclaw.log" -- bash -c 'curl -fsSL https://openclaw.ai/install.sh | bash'
-OC_PID=$BG_PID
-
-# ------------------------------------------------- foreground: apt prerequisites
+# ------------------------------------------------- apt prerequisites
 log "Installing apt prerequisites"
 sudo apt-get update -y
 sudo apt-get install -y curl git jq openssl ufw ca-certificates nodejs npm
@@ -75,15 +68,6 @@ fi
 log "Issuing orchestrator certificate (serverAuth + clientAuth, SAN=$ORCHESTRATOR_IP/$ORCHESTRATOR_HOSTNAME)"
 issue_cert orchestrator "$ORCHESTRATOR_IP" "$ORCHESTRATOR_HOSTNAME"
 install_tls_material orchestrator
-
-# ------------------------------------------------- wait for OpenClaw to finish
-wait_bg "$OC_PID" "OpenClaw install" "$LOGDIR/openclaw.log"
-command -v openclaw >/dev/null 2>&1 || { export PATH="$HOME/.npm-global/bin:$PATH"; }
-command -v openclaw >/dev/null 2>&1 || die "openclaw not found on PATH after install; inspect $LOGDIR/openclaw.log"
-NODE_BIN="$(command -v node)"; info "node: $NODE_BIN | openclaw: $(command -v openclaw)"
-
-# ------------------------------------------------- model provider
-configure_model
 
 # ------------------------------------------------- report-sink MCP server
 log "Deploying the report-sink MCP server (transport/report-sink/server.js)"
@@ -173,5 +157,4 @@ Next:
   - Verify node trust once nodes are up:  openclaw mcp probe --json
   - Test the poll:                        openclaw cron run <JOB_ID>   (see: openclaw cron list)
   - Confirm the cursor advances:          cat ~/.openclaw/workspace/state/alert-cursor.json | jq
-Logs from this run: $LOGDIR
 EOF

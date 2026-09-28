@@ -61,84 +61,23 @@ prompt_or_generate() {
   fi
 }
 
-# ---------- LLM provider / model selection ----------
-# Sets: PROVIDER_ID API_TYPE BASE_URL MODEL_ID MODEL_NAME CTX_WINDOW MAX_TOKENS
-#       PROVIDER_KEY (empty for keyless) COMPAT_STORE ("true"/"false")
-select_provider() {
-  echo
-  log "Select the LLM provider for this agent"
-  cat <<'MENU'
-  1) LiteLLM gateway (fronts Anthropic/OpenAI/Google/Bedrock/etc.)
-  2) Anthropic (Claude)
-  3) OpenAI
-  4) Google (Gemini)
-  5) Ollama (local, keyless)
-  6) Other / custom OpenAI-compatible endpoint
-MENU
-  local choice; read -r -p "  Choice [1]: " choice; choice="${choice:-1}"
-  API_TYPE="openai-completions"   # universal default; override below or when prompted
-  PROVIDER_KEY=""; COMPAT_STORE="false"
-  case "$choice" in
-    1) PROVIDER_ID="litellm";  prompt BASE_URL "LiteLLM gateway base URL" "https://litellm.example.edu/v1"
-       if confirm "Does this gateway route to AWS Bedrock (needs compat.supportsStore=false)?"; then COMPAT_STORE="true"; fi ;;
-    2) PROVIDER_ID="anthropic"; BASE_URL="https://api.anthropic.com/v1"; API_TYPE="anthropic-messages" ;;
-    3) PROVIDER_ID="openai";    BASE_URL="https://api.openai.com/v1" ;;
-    4) PROVIDER_ID="google";    BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai"; ;;
-    5) PROVIDER_ID="ollama";    BASE_URL="http://localhost:11434/v1" ;;
-    6) prompt PROVIDER_ID "Provider id (slug, e.g. myprovider)" "custom"
-       prompt BASE_URL "OpenAI-compatible base URL" ;;
-    *) die "invalid choice" ;;
-  esac
-  # Allow overriding the OpenClaw provider api type (schema differs per provider;
-  # verify against the OpenClaw provider docs if a native type is needed).
-  prompt API_TYPE "OpenClaw provider api type" "$API_TYPE"
-
-  echo
-  info "Example model ids: gpt-5.6-luna, opus-5.5, gemini-3.5-flash, gemma4:e4b"
-  prompt MODEL_ID "Model id" ""
-  [ -n "${MODEL_ID:-}" ] || die "model id is required"
-  prompt MODEL_NAME "Model display name" "$MODEL_ID"
-  prompt CTX_WINDOW "Context window (tokens)" "200000"
-  prompt MAX_TOKENS "Max output tokens" "16384"
-
-  if [ "$PROVIDER_ID" = "ollama" ]; then
-    info "Ollama is keyless. The model must be pulled locally (e.g. 'ollama pull $MODEL_ID')."
-  else
-    prompt_secret PROVIDER_KEY "API key for $PROVIDER_ID"
+# ---------- OpenClaw prerequisite ----------
+# OpenClaw must already be installed AND onboarded (its model provider is
+# configured during OpenClaw's own onboarding). These installers do fleet
+# setup only — they do not install OpenClaw or configure a model.
+# Sets: OPENCLAW_BIN, NODE_BIN.
+require_openclaw() {
+  command -v openclaw >/dev/null 2>&1 || export PATH="$HOME/.npm-global/bin:$PATH"
+  if ! openclaw -V >/dev/null 2>&1; then
+    die "OpenClaw is not installed (or not on PATH). Install and onboard it first, then re-run:
+      Linux / Kali :  curl -fsSL https://openclaw.ai/install.sh | bash
+      Windows      :  powershell -c \"irm https://openclaw.ai/install.ps1 | iex\"
+    Onboarding configures the model provider; this installer assumes that is done."
   fi
-}
-
-# Write the provider block + default model + API key into OpenClaw config.
-# Requires: openclaw on PATH. Uses the documented --batch-json / paste-api-key flow.
-configure_model() {
-  local compat=""
-  [ "$COMPAT_STORE" = "true" ] && compat=',"compat":{"supportsStore":false}'
-  log "Configuring model provider '$PROVIDER_ID' (model $MODEL_ID)"
-  openclaw config set --batch-json "[{\"path\":\"models.providers.$PROVIDER_ID\",\"value\":{\"baseUrl\":\"$BASE_URL\",\"api\":\"$API_TYPE\",\"models\":[{\"id\":\"$MODEL_ID\",\"name\":\"$MODEL_NAME\",\"contextWindow\":$CTX_WINDOW,\"maxTokens\":$MAX_TOKENS$compat}]}}]"
-  openclaw config set agents.defaults.model.primary "$PROVIDER_ID/$MODEL_ID"
-  if [ -n "$PROVIDER_KEY" ]; then
-    printf '%s\n' "$PROVIDER_KEY" | openclaw models auth paste-api-key --provider "$PROVIDER_ID" --profile-id "$PROVIDER_ID:default"
-    info "API key stored for $PROVIDER_ID:default."
-  fi
-  if [ "$PROVIDER_ID" = "ollama" ] && command -v ollama >/dev/null 2>&1; then
-    if confirm "Pull model '$MODEL_ID' with ollama now?"; then ollama pull "$MODEL_ID" || warn "ollama pull failed; pull it manually before first use."; fi
-  fi
-}
-
-# ---------- background jobs ----------
-# bg_run NAME LOGFILE -- cmd args...   (runs in background, echoes PID into $BG_PID)
-bg_run() {
-  local name="$1" logf="$2"; shift 2
-  [ "$1" = "--" ] && shift
-  log "Starting '$name' in the background (log: $logf)"
-  ( "$@" ) >"$logf" 2>&1 &
-  BG_PID=$!
-}
-# wait_bg PID NAME LOGFILE
-wait_bg() {
-  local pid="$1" name="$2" logf="$3"
-  log "Waiting for '$name' (pid $pid) to finish"
-  if wait "$pid"; then info "'$name' completed."; else die "'$name' failed — see $logf"; fi
+  OPENCLAW_BIN="$(command -v openclaw)"
+  NODE_BIN="$(command -v node || true)"
+  [ -n "$NODE_BIN" ] || warn "node not found on PATH; the report-sink / node-mcp service ExecStart needs it — set NODE_BIN or add node to PATH."
+  info "OpenClaw detected: $(openclaw -V 2>/dev/null) ($OPENCLAW_BIN)"
 }
 
 # ---------- fleet CA / certificates ----------

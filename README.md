@@ -51,7 +51,7 @@ docs/         Setup and operations guide, converted from the deployment guide
 
 ## Quick start
 
-**Automated install (Ubuntu 24.04).** Interactive installers provision each host end to end — they prompt for every placeholder and let you choose the LLM provider (LiteLLM, Anthropic, OpenAI, Google, Ollama, or a custom OpenAI-compatible endpoint) and model. apt prerequisites install first, then OpenClaw and (on the node) Volatility 3 / LiME install in parallel background processes:
+**Automated install.** Interactive installers do the fleet-specific setup on each host. **Install and onboard OpenClaw first** (which configures your LLM provider and model) — the installers require it and abort with `openclaw -V` if it is missing; they do not install OpenClaw or configure a model. They then prompt for every placeholder, install prerequisites, issue/trust TLS, deploy the transport and workspace files, and register/schedule as appropriate:
 
 ```bash
 sudo -v && deploy/install-orchestrator.sh     # on the orchestrator host

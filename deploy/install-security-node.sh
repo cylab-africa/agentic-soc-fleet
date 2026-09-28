@@ -2,11 +2,10 @@
 #
 # install-security-node.sh — provision an Agentic SOC Fleet security node on
 # Ubuntu 24.04. Follows docs/04-security-node-setup.md. Interactive: prompts for
-# every placeholder and lets you choose the LLM provider and model.
-#
-# apt prerequisites (including the sys-guard-* tooling) install in the
-# foreground first; OpenClaw and Volatility 3 / LiME then install in separate
-# background processes in parallel.
+# every placeholder. Does fleet setup only — it does NOT install OpenClaw or
+# configure a model provider; OpenClaw must be installed and onboarded first
+# (the script aborts via `openclaw -V` otherwise). Installs the sys-guard-*
+# apt tooling, and optionally the LiME + Volatility 3 memory toolchain.
 #
 # Run from a checkout of this repository:
 #   sudo -v && deploy/install-security-node.sh
@@ -17,11 +16,11 @@ REPO_ROOT="$(cd "$HERE/.." && pwd)"
 # shellcheck source=deploy/lib/common.sh
 . "$HERE/lib/common.sh"
 
-LOGDIR="${TMPDIR:-/tmp}/agentic-soc-install.$$"; mkdir -p "$LOGDIR"
 
 log "Agentic SOC Fleet — security node installer"
 require_ubuntu24
 require_sudo
+require_openclaw   # OpenClaw must already be installed and onboarded (model configured)
 
 # ---------------------------------------------------------------- placeholders
 prompt SERVICE_USER     "Service account that runs OpenClaw" "${SUDO_USER:-$USER}"
@@ -35,8 +34,6 @@ prompt_secret REPORT_INGEST_TOKEN "Report-ingest token (the shared secret from t
 INSTALL_MEMORY=no
 if confirm "Install the memory-forensics toolchain (LiME + Volatility 3)?"; then INSTALL_MEMORY=yes; fi
 
-select_provider
-
 echo
 log "Review"
 cat <<EOF
@@ -45,7 +42,6 @@ cat <<EOF
   Orchestrator IP   : $ORCHESTRATOR_IP
   Fleet subnet      : $FLEET_SUBNET_CIDR
   Memory forensics  : $INSTALL_MEMORY  (LiME + Volatility 3)
-  LLM provider      : $PROVIDER_ID  ($API_TYPE)  model=$MODEL_ID
   Invoke token      : (set; register this on the orchestrator as CLIENT_INVOKE_TOKEN)
 EOF
 confirm "Proceed with installation?" || die "aborted"
@@ -62,24 +58,17 @@ sudo apt-get install -y "${PKGS[@]}"
 log "Updating ClamAV signatures (freshclam)"
 sudo freshclam || warn "freshclam failed (often transient); re-run 'sudo freshclam' later."
 
-# ------------------------------------------------- background: OpenClaw + memory
-bg_run "OpenClaw install" "$LOGDIR/openclaw.log" -- bash -c 'curl -fsSL https://openclaw.ai/install.sh | bash'
-OC_PID=$BG_PID
-
-MEM_PID=""
+# ------------------------------------------------- memory-forensics toolchain
 if [ "$INSTALL_MEMORY" = yes ]; then
-  install_memory_stack() {
-    if [ ! -d /opt/lime ]; then sudo git clone https://github.com/504ensicsLabs/LiME.git /opt/lime; fi
-    sudo make -C /opt/lime/src                          # lime-$(uname -r).ko
-    pipx install volatility3 || pipx upgrade volatility3
-    pipx ensurepath || true
-    echo "NOTE: generate a per-kernel ISF with dwarf2json for Linux memory analysis (see docs/04)."
-  }
-  bg_run "LiME + Volatility 3" "$LOGDIR/memory.log" -- bash -c "$(declare -f install_memory_stack); install_memory_stack"
-  MEM_PID=$BG_PID
+  log "Building LiME and installing Volatility 3"
+  if [ ! -d /opt/lime ]; then sudo git clone https://github.com/504ensicsLabs/LiME.git /opt/lime; fi
+  sudo make -C /opt/lime/src                            # lime-$(uname -r).ko
+  pipx install volatility3 || pipx upgrade volatility3
+  pipx ensurepath || true
+  info "Generate a per-kernel ISF with dwarf2json for Linux memory analysis (see docs/04)."
 fi
 
-# ------------------------------------------------- foreground: TLS material
+# ------------------------------------------------- TLS material
 # Either issue the node cert here (if this host holds the fleet CA) or install a
 # pre-generated bundle produced on the provisioning host.
 if [ -f /etc/openclaw/ca/ca.crt ] && [ -f /etc/openclaw/ca/ca.key ]; then
@@ -107,16 +96,7 @@ printf '%s' "$REPORT_INGEST_TOKEN" | sudo tee /etc/openclaw/mcp-tls/report-inges
 sudo chmod 600 /etc/openclaw/mcp-tls/report-ingest.token
 sudo chown "$SERVICE_USER:$SERVICE_USER" /etc/openclaw/mcp-tls/report-ingest.token
 
-# ------------------------------------------------- wait for background jobs
-wait_bg "$OC_PID" "OpenClaw install" "$LOGDIR/openclaw.log"
-[ -n "$MEM_PID" ] && wait_bg "$MEM_PID" "LiME + Volatility 3" "$LOGDIR/memory.log"
-command -v openclaw >/dev/null 2>&1 || export PATH="$HOME/.npm-global/bin:$PATH"
-command -v openclaw >/dev/null 2>&1 || die "openclaw not found after install; inspect $LOGDIR/openclaw.log"
-OPENCLAW_BIN="$(command -v openclaw)"; NODE_BIN="$(command -v node)"
-info "openclaw: $OPENCLAW_BIN | node: $NODE_BIN"
-
-# ------------------------------------------------- model provider + tool profile
-configure_model
+# ------------------------------------------------- node tool profile
 log "Enabling the full tool profile (forensic collection needs exec access)"
 openclaw config set tools.profile "full"
 openclaw config set tools.exec.security "full"
@@ -184,5 +164,4 @@ Register this node on the orchestrator (or re-run its installer's node step) wit
 
 Verify from the orchestrator:  openclaw mcp probe --json   (expect $CLIENT_HOSTNAME + investigate tool)
 Memory forensics installed: $INSTALL_MEMORY  ${INSTALL_MEMORY:+(generate a per-kernel ISF before analysis — docs/04)}
-Logs from this run: $LOGDIR
 EOF

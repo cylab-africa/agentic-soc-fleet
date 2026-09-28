@@ -111,4 +111,4 @@ Africa, with support from CyLab-Africa. Funded in part by the Gates Foundation
 
 ## License
 
-<!-- TODO: choose a license (e.g. Apache-2.0 or MIT) before making the repo public. -->
+MIT License — Copyright (c) 2026 Carnegie Mellon University. See [LICENSE](LICENSE).

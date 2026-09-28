@@ -26,6 +26,17 @@ Security node compiles a unified report and calls the orchestrator's `submit_rep
 
 Orchestrator aggregates findings and presents them to the operator, including any remediation recommendations that require operator authorization.
 
+## Running a Penetration Test
+
+When the operator requests a pentest, the Kali agent progresses through four phases autonomously:
+
+- **Phase 1 — Reconnaissance.** Load `pentest-recon`. Map the target, enumerate services, fingerprint the application.
+- **Phase 2 — Vulnerability Scanning.** Load `pentest-vuln-scan`. Run automated scanners and parameter fuzzing.
+- **Phase 3 — Exploitation.** Load `pentest-web-exploit`. Validate findings through controlled exploitation.
+- **Phase 4 — Reporting.** Load `pentest-report`. Compile findings into a structured Markdown report.
+
+The operator confirms the target profile (host, port, application, authentication, excluded areas) at the start of each engagement. All skills use placeholder variables that the agent resolves from this target profile — the agent has no default target and refuses any host not named in the confirmed scope. See [05-pentest-agent-setup.md](05-pentest-agent-setup.md).
+
 ## SIEM Correlation (Red/Blue Feedback Loop)
 
 When a pentest runs against a target that is monitored by the same SIEM stack feeding the orchestrator, the two agents can close a feedback loop:

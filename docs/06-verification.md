@@ -27,3 +27,12 @@ Ask the orchestrator (via its TUI or dashboard) to delegate a simple task to the
 Send a directive to the security node instructing it to report the current listening services.
 
 The orchestrator should call the node's `investigate` tool with the directive and a generated `task_id`. The node acknowledges immediately, runs triage locally, then calls the orchestrator's `submit_report` tool. The report lands in the spool (`/var/lib/openclaw/reports/`) and the orchestrator aggregates it on its next heartbeat.
+
+
+## Pentest Agent Health Check
+
+```bash
+openclaw agent --agent main -m "Confirm you are running and list the pentest phases you will follow."
+```
+
+The response should reference the four-phase methodology: reconnaissance, vulnerability scanning, exploitation, and reporting. See [05-pentest-agent-setup.md](05-pentest-agent-setup.md).

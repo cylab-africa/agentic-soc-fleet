@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import https from 'node:https';
 
 const [ , , taskId, status, file ] = process.argv;
 const findings = fs.readFileSync(file, 'utf8');
 const NODE_ID = process.env.NODE_ID || os.hostname();
-const REPORT_INGEST_TOKEN = fs.readFileSync('/etc/openclaw/mcp-tls/report-ingest.token', 'utf8').trim();
+// Default to the Ubuntu layout; the Windows installer overrides via MCP_TLS_DIR.
+const TLS_DIR = process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls';
+const REPORT_INGEST_TOKEN = fs.readFileSync(path.join(TLS_DIR, 'report-ingest.token'), 'utf8').trim();
 
 const payload = JSON.stringify({
   jsonrpc: '2.0',
@@ -28,9 +31,9 @@ const req = https.request({
     'Authorization': `Bearer ${REPORT_INGEST_TOKEN}`,
     'Content-Length': Buffer.byteLength(payload),
   },
-  ca:   fs.readFileSync('/etc/openclaw/mcp-tls/ca.crt'),
-  cert: fs.readFileSync('/etc/openclaw/mcp-tls/node.crt'),
-  key:  fs.readFileSync('/etc/openclaw/mcp-tls/node.key'),
+  ca:   fs.readFileSync(path.join(TLS_DIR, 'ca.crt')),
+  cert: fs.readFileSync(path.join(TLS_DIR, 'node.crt')),
+  key:  fs.readFileSync(path.join(TLS_DIR, 'node.key')),
 }, (res) => {
   let body = '';
   res.on('data', (chunk) => { body += chunk; });

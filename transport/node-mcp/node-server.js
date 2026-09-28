@@ -14,6 +14,10 @@ const TOKEN = process.env.CLIENT_INVOKE_TOKEN;
 const NODE_ID = process.env.NODE_ID || os.hostname();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OPENCLAW_BIN = '<OPENCLAW_BINARY_PATH>';
+// Platform paths. Default to the Ubuntu layout; the Windows installer overrides
+// both via the service environment (e.g. C:\ProgramData\openclaw\mcp-tls).
+const TLS_DIR = process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls';
+const SPOOL_DIR = process.env.TASK_SPOOL_DIR || '/tmp';
 
 function runInvestigation(taskId, directive) {
   // Forward the directive into the local OpenClaw agent session.
@@ -21,12 +25,12 @@ function runInvestigation(taskId, directive) {
   // a report, then calls report-client.js (see below). Redirect the
   // agent's own stdout/stderr to a log file — without this, a task
   // that fails after being 'accepted' fails silently with no trace.
-  const logFd = fs.openSync(`/tmp/${taskId}.spawn.log`, 'a');
+  const logFd = fs.openSync(path.join(SPOOL_DIR, `${taskId}.spawn.log`), 'a');
   const p = spawn(OPENCLAW_BIN, ['agent','--agent','main','-m',
     `ORCHESTRATOR DIRECTIVE (task ${taskId}):\n${directive}\n\n` +
     `When your report is complete, run: node ` +
     `${path.join(__dirname, 'report-client.js')} ` +
-    `${taskId} complete /tmp/${taskId}.txt`],
+    `${taskId} complete ${path.join(SPOOL_DIR, `${taskId}.txt`)}`],
     { detached: true, stdio: ['ignore', logFd, logFd] });
   p.on('error', (err) => {
     console.error(`Failed to spawn openclaw agent for task ${taskId}:`, err);
@@ -82,9 +86,9 @@ app.all('/mcp', async (req, res) => {
   }
 });
 const server = https.createServer({
-  key:  fs.readFileSync('/etc/openclaw/mcp-tls/node.key'),
-  cert: fs.readFileSync('/etc/openclaw/mcp-tls/node.crt'),
-  ca:   fs.readFileSync('/etc/openclaw/mcp-tls/ca.crt'),
+  key:  fs.readFileSync(path.join(TLS_DIR, 'node.key')),
+  cert: fs.readFileSync(path.join(TLS_DIR, 'node.crt')),
+  ca:   fs.readFileSync(path.join(TLS_DIR, 'ca.crt')),
   requestCert: true, rejectUnauthorized: false,
 }, app);
 

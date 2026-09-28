@@ -56,8 +56,14 @@ docs/         Setup and operations guide, converted from the deployment guide
 
 ```bash
 sudo -v && deploy/install-orchestrator.sh     # on the orchestrator host
-sudo -v && deploy/install-security-node.sh    # on each security node
+sudo -v && deploy/install-security-node.sh    # on each Ubuntu security node
 sudo -v && deploy/install-pentest-agent.sh    # on the Kali pentest host
+```
+
+For a native Windows 11 security node, run the PowerShell installer from an **elevated** PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\install-security-node-windows.ps1
 ```
 
 The manual steps below remain the authoritative reference and explain what the installers do.

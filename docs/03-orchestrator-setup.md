@@ -301,6 +301,13 @@ ELASTIC_API_KEY=<ELASTIC_API_KEY>
 # Optional. Only for hosts whose SIEM host.name cannot be used verbatim
 # as an MCP server name. Comma-separated host.name=server-name pairs.
 HOST_NODE_OVERRIDES=
+# Optional. Comma-separated ip=server-name pairs for network alerts whose
+# IP is not the one in that node's mcp.servers URL (e.g. NAT'd address).
+IP_NODE_OVERRIDES=
+# Optional. Comma-separated source IPs of known, authorised scanners. Alerts
+# from these are still dispatched but annotated as expected scanning and
+# deprioritised, never suppressed. Leave empty if no authoritative list exists.
+EXPECTED_SCANNER_IPS=
 EOF
 sudo chown <SERVICE_USER>:<SERVICE_USER> /etc/openclaw/siem/siem.env
 sudo chmod 600 /etc/openclaw/siem/siem.env

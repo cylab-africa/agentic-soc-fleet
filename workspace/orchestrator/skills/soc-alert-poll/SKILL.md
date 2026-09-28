@@ -31,7 +31,7 @@ Read at load time. Do not hardcode these values into commands.
  
 - Environment:   `/etc/openclaw/siem/siem.env` (mode 600) supplying
                  `ELASTIC_URL`, `ELASTIC_API_KEY`, `HOST_NODE_OVERRIDES`,
-                 and optionally `IP_NODE_OVERRIDES`
+                 and optionally `IP_NODE_OVERRIDES`, `EXPECTED_SCANNER_IPS`
 - Node registry: `mcp.servers` in `openclaw.json` (Section 3.5). The IP in
                  each server's `url` doubles as that node's network identity
                  for routing network alerts (Section 4).
@@ -213,6 +213,17 @@ jq -r '[.hits.hits[]
    in the directive and ask the node to confirm rather than treating it as an
    intrusion. (Example: a burst of `Unusual File Creation via Web Server`
    alerts at the moment of a software update on the web host.)
+5. For a network-resolved asset, check the alert's `source.ip` against
+   `EXPECTED_SCANNER_IPS`. A match means the source is a known, authorised
+   scanner (e.g. a corporate or university vulnerability scanner): still
+   dispatch, but mark the cluster `expected-scanner` so §5 annotates and
+   deprioritises it. This is NOT suppression — a match narrows the expected
+   cause, it does not skip the investigation, because an attacker could spoof
+   a trusted source address. When `EXPECTED_SCANNER_IPS` is empty (the default
+   when no authoritative scanner list exists), treat every network source as
+   unknown and dispatch normally: routine and hostile scanning are
+   indistinguishable at the alert level, so the node investigates and the
+   operator judges.
  
 ---
  
@@ -287,6 +298,10 @@ SIEM alerts concerning this node in the last polling window.
 <For a network alert, add: These are network/IDS alerts. This node is
  <THIS_NODE_IP>; the peer address is <PEER_IP>. Investigate the connection(s)
  and any local process bound to the named port, not a host.name.>
+<If the source matched EXPECTED_SCANNER_IPS, add: The source <PEER_IP> is a
+ known authorised scanner, so routine scanning is the expected cause. Confirm
+ there is no sign of SUCCESSFUL exploitation (new files, processes, listeners,
+ or access) rather than treating the scan itself as an incident.>
  
 Alert clusters (grouped by rule; <TOTAL_COUNT> alerts total):
   - <RULE_NAME> — <COUNT> alerts, <FIRST_TIMESTAMP> to <LAST_TIMESTAMP>,
@@ -350,5 +365,6 @@ Summarise for the operator: alerts retrieved, nodes affected (noting which were
 resolved by host and which by IP), the per-rule clusters and their counts,
 investigations dispatched with their task IDs, unroutable alerts (with the
 host/IP that failed to resolve), and any dispatch failures. Call out any cluster judged
-probably benign and why. If nothing was retrieved, say so in one line. A poll
+probably benign and why, and list separately any clusters marked
+`expected-scanner` (dispatched but deprioritised as known scanning). If nothing was retrieved, say so in one line. A poll
 that finds nothing is the expected steady state and should not produce noise.

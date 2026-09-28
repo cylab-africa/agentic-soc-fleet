@@ -109,6 +109,8 @@ sudo tee /etc/openclaw/siem/siem.env >/dev/null <<EOF
 ELASTIC_URL=$ELASTIC_URL
 ELASTIC_API_KEY=$ELASTIC_API_KEY
 HOST_NODE_OVERRIDES=
+IP_NODE_OVERRIDES=
+EXPECTED_SCANNER_IPS=
 EOF
 sudo chown "$SERVICE_USER:$SERVICE_USER" /etc/openclaw/siem/siem.env
 sudo chmod 600 /etc/openclaw/siem/siem.env

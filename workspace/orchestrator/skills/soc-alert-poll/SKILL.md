@@ -1,8 +1,9 @@
 ---
 name: soc-alert-poll
-description: Pulls new security alerts from the Elastic SIEM, groups them by
-  affected host, and delegates an investigation to each affected security
-  node. Maintains a persistent cursor so each alert is dispatched once.
+description: Pulls new security alerts from the Elastic SIEM, resolves each to
+  an affected fleet node (by host.name, or for network alerts with no host by
+  destination/source IP), groups them per node, and delegates one investigation
+  to each. Maintains a persistent cursor so each alert is dispatched once.
   Invoked on a schedule by the alert-poll cron job.
 metadata:
   author: <MAINTAINER>
@@ -12,16 +13,28 @@ metadata:
  
 This skill closes the loop between the alert source and the fleet. It runs on
 a schedule, retrieves alerts the orchestrator has not yet seen, determines
-which host each alert concerns, and dispatches one investigation per affected
-host. It does not investigate anything itself.
+which fleet node each alert concerns, and dispatches one investigation per
+affected node. It does not investigate anything itself.
+
+Alerts are resolved to a node two ways. **Host-based** alerts (endpoint/EDR,
+auditbeat, most host telemetry) name the asset in `host.name` and resolve by
+server name. **Network-based** alerts (Suricata / IDS, firewall, flow) often
+carry no `host.name` at all — only `source.ip` and `destination.ip`. These
+resolve by matching the alert's `destination.ip` (the asset under attack), and
+failing that its `source.ip`, against the IP already present in each node's
+`mcp.servers` URL. An alert that resolves to no registered node stays
+unroutable and is surfaced to the operator, never guessed.
  
 ## Configuration
  
 Read at load time. Do not hardcode these values into commands.
  
 - Environment:   `/etc/openclaw/siem/siem.env` (mode 600) supplying
-                 `ELASTIC_URL`, `ELASTIC_API_KEY`, `HOST_NODE_OVERRIDES`
-- Node registry: `mcp.servers` in `openclaw.json` (Section 3.5)
+                 `ELASTIC_URL`, `ELASTIC_API_KEY`, `HOST_NODE_OVERRIDES`,
+                 and optionally `IP_NODE_OVERRIDES`
+- Node registry: `mcp.servers` in `openclaw.json` (Section 3.5). The IP in
+                 each server's `url` doubles as that node's network identity
+                 for routing network alerts (Section 4).
 - Cursor:        `~/.openclaw/workspace/state/alert-cursor.json`
 - Index pattern: `.internal.alerts-security.alerts-default-*`
  
@@ -81,11 +94,16 @@ curl -k -sS --fail-with-body \
   -d '{"size":200,
        "sort":[{"@timestamp":"asc"},{"kibana.alert.uuid":"asc"}],
        "search_after":'"${SEARCH_AFTER}"',
-       "query":{"bool":{"filter":[
-         {"exists":{"field":"host.name"}},
-         {"terms":{"kibana.alert.workflow_status":["open","acknowledged"]}}
-       ]}},
-       "_source":["@timestamp","host.name","kibana.alert.uuid",
+       "query":{"bool":{
+         "filter":[{"terms":{"kibana.alert.workflow_status":["open","acknowledged"]}}],
+         "minimum_should_match":1,
+         "should":[
+           {"exists":{"field":"host.name"}},
+           {"exists":{"field":"destination.ip"}},
+           {"exists":{"field":"source.ip"}}
+         ]}},
+       "_source":["@timestamp","host.name","source.ip","destination.ip",
+                  "event.category","kibana.alert.uuid",
                   "kibana.alert.rule.name","kibana.alert.severity",
                   "kibana.alert.reason"]}' > /tmp/alert-poll.json
 ```
@@ -100,12 +118,19 @@ curl -k -sS --fail-with-body \
   "${ELASTIC_URL}/.internal.alerts-security.alerts-default-*/_search" \
   -d '{"size":200,
        "sort":[{"@timestamp":"asc"},{"kibana.alert.uuid":"asc"}],
-       "query":{"bool":{"filter":[
-         {"range":{"@timestamp":{"gte":"now-<ALERT_LOOKBACK>"}}},
-         {"exists":{"field":"host.name"}},
-         {"terms":{"kibana.alert.workflow_status":["open","acknowledged"]}}
-       ]}},
-       "_source":["@timestamp","host.name","kibana.alert.uuid",
+       "query":{"bool":{
+         "filter":[
+           {"range":{"@timestamp":{"gte":"now-<ALERT_LOOKBACK>"}}},
+           {"terms":{"kibana.alert.workflow_status":["open","acknowledged"]}}
+         ],
+         "minimum_should_match":1,
+         "should":[
+           {"exists":{"field":"host.name"}},
+           {"exists":{"field":"destination.ip"}},
+           {"exists":{"field":"source.ip"}}
+         ]}},
+       "_source":["@timestamp","host.name","source.ip","destination.ip",
+                  "event.category","kibana.alert.uuid",
                   "kibana.alert.rule.name","kibana.alert.severity",
                   "kibana.alert.reason"]}' > /tmp/alert-poll.json
 ```
@@ -122,14 +147,17 @@ curl -k -sS --fail-with-body \
  
 ---
  
-## 3. Group Alerts by Affected Host, Then by Likely Cause
+## 3. Group Alerts by Affected Asset, Then by Likely Cause
  
-Each alert names the host it concerns in `host.name`. One investigation is
-dispatched per affected host per poll, carrying every alert for that host,
-rather than one investigation per alert. This keeps a burst of correlated
-alerts from producing a burst of redundant investigations.
+Each alert is first reduced to an **asset key**: its `host.name` if present,
+otherwise its `destination.ip` (the target of the network event), otherwise its
+`source.ip`. One investigation is dispatched per asset per poll, carrying every
+alert for that asset, rather than one investigation per alert. This keeps a
+burst of correlated alerts from producing a burst of redundant investigations.
+The asset key is resolved to a fleet node in Section 4; grouping here is by the
+raw key.
  
-Within a host, reason about cause before composing a directive. Alerts that
+Within an asset, reason about cause before composing a directive. Alerts that
 share a `kibana.alert.rule.name` and cluster closely in time are almost always
 one event, not many. Represent each such cluster once — a rule name, a count,
 the time span, and a representative example — instead of enumerating hundreds of
@@ -141,12 +169,21 @@ support that reasoning.
 jq -r '[.hits.hits[]
         | {id: ._id,
            ts: ._source["@timestamp"],
-           host: (._source.host.name // "unknown"),
+           asset: (._source.host.name
+                   // ._source.destination.ip
+                   // ._source.source.ip // "unknown"),
+           kind: (if ._source.host.name then "host"
+                  elif ._source.destination.ip then "dst-ip"
+                  elif ._source.source.ip then "src-ip"
+                  else "unknown" end),
+           src:  (._source.source.ip // null),
+           dst:  (._source.destination.ip // null),
            rule: ._source["kibana.alert.rule.name"],
            sev:  ._source["kibana.alert.severity"],
            why:  ._source["kibana.alert.reason"]}]
-       | group_by(.host)[]
-       | {host: .[0].host,
+       | group_by(.asset)[]
+       | {asset: .[0].asset,
+          kind:  .[0].kind,
           count: length,
           clusters: (group_by(.rule)
                      | map({rule: .[0].rule,
@@ -159,12 +196,14 @@ jq -r '[.hits.hits[]
 ```
  
 **Usage Rules:**
-1. Alerts whose host.name is absent, empty, or that resolve to no
-   registered node are NOT dispatched. Collect them and surface them to the
-   operator as unroutable. Guessing a target host is prohibited.
-2. Do not merge alerts across hosts into one investigation. Host boundaries
-   are the dispatch unit.
-3. Within a host, collapse alerts that share a rule and a tight time window into
+1. An alert is dispatched only if its asset key resolves to a registered node
+   in Section 4 — by `host.name`, or for a network alert by `destination.ip`
+   / `source.ip`. An asset key that resolves to no registered node (including
+   an alert with no host and no in-fleet IP) is NOT dispatched: collect it and
+   surface it to the operator as unroutable. Guessing a target is prohibited.
+2. Do not merge alerts across assets into one investigation. The asset key is
+   the dispatch unit.
+3. Within an asset, collapse alerts that share a rule and a tight time window into
    a single cluster with a count and a representative example; do not list
    identical alerts one by one. A large single-rule burst is one event to
    explain, not many.
@@ -177,45 +216,77 @@ jq -r '[.hits.hits[]
  
 ---
  
-## 4. Resolve Host to Node
+## 4. Resolve Asset to Node
  
-Nodes are registered under a server name equal to the host's `host.name`
-value (Section 3.5), so resolution is a direct lookup and no separate map
-file is maintained. For an alert group with `host` = `web-01`, the target is
-the registered MCP server named `web-01`.
+Resolve each asset key from Section 3 to a registered MCP server. There are two
+paths, chosen by the asset `kind`:
  
-**Command (list registered servers):**
+**Host-based (`kind = host`).** Nodes are registered under a server name equal
+to the host's `host.name` value (Section 3.5), so resolution is a direct
+lookup. For an asset key `web-01`, the target is the MCP server named `web-01`.
+ 
+**Network-based (`kind = dst-ip` or `src-ip`).** The alert has no host, only
+IPs. Each node's `mcp.servers` URL already contains that node's IP
+(e.g. `"url":"https://192.0.2.23:8771/mcp"`), so build an IP→server map from
+the registry and look the asset IP up in it. Resolve the `destination.ip`
+(the asset being attacked) first; only if that misses, try the `source.ip`.
+
+**Command (build both maps):**
 ```bash
+# server names (host-based lookup)
 openclaw config get mcp.servers | jq -r 'keys[]'
+
+# IP -> server-name (network-based lookup), from each server's url
+openclaw config get mcp.servers | jq -r '
+  to_entries[]
+  | select(.value.url)
+  | (.value.url | capture("//(?<ip>[0-9]{1,3}(\\.[0-9]{1,3}){3}):")) as $m
+  | "\($m.ip)=\(.key)"'
 ```
  
-**Overrides.** Where a SIEM `host.name` cannot be used verbatim as a server
-name, `HOST_NODE_OVERRIDES` in the SIEM environment file supplies the
-exception as a comma-separated list of `host.name=server-name` pairs. Treat
-it as an exception list, not the primary mechanism; an empty value is the
-expected normal state.
+**Overrides.** `HOST_NODE_OVERRIDES` maps a `host.name` that cannot be used
+verbatim as a server name (comma-separated `host.name=server-name` pairs).
+`IP_NODE_OVERRIDES` does the same for IPs the URL map does not cover — e.g. a
+node whose SIEM-observed address differs from its MCP URL, or a NAT'd address
+(comma-separated `ip=server-name` pairs). Both are exception lists, not the
+primary mechanism; an empty value is the expected normal state.
  
 **Usage Rules:**
-1. Resolve in this order: an explicit `HOST_NODE_OVERRIDES` entry first, then
-   a registered server whose name equals `host.name` exactly.
-2. Match exactly. Do not lowercase, strip a domain suffix, or otherwise
-   normalise `host.name` to force a match; a near-match is not a match.
-3. A host that resolves to no registered server is unroutable. Report it; do
-   not dispatch. Inferring a target from a hostname pattern is prohibited,
-   because a mislabelled or attacker-influenced alert could then direct an
-   investigation at a host of its choosing.
+1. Resolution order for a host asset: `HOST_NODE_OVERRIDES` first, then a
+   server whose name equals `host.name` exactly. For a network asset:
+   `IP_NODE_OVERRIDES` first, then the IP→server map — `destination.ip`
+   before `source.ip`.
+2. Match exactly. Do not lowercase, strip a domain suffix, truncate, or
+   otherwise normalise a `host.name` or an IP to force a match; a near-match
+   (e.g. same subnet) is not a match.
+3. An asset that resolves to no registered server is unroutable. Report it; do
+   not dispatch. Inferring a target from a hostname pattern or an IP range is
+   prohibited, because a mislabelled or attacker-influenced alert could then
+   direct an investigation at a host of its choosing.
+4. A network alert commonly names a fleet node as the `destination.ip` (the
+   asset under attack) and a non-fleet or attacker address as the `source.ip`
+   — that is the normal, correct case: dispatch to the destination node and
+   let it investigate the traffic. If BOTH IPs resolve to different registered
+   nodes, dispatch to the destination node and note the source node in the
+   directive; do not open a second investigation on the source from the same
+   alert.
 ---
  
-## 5. Dispatch One Investigation per Affected Host
+## 5. Dispatch One Investigation per Affected Node
  
 For each group, call the resolved node's `investigate` MCP tool with a
-directive composed from the alert clusters for that host, and record the
+directive composed from the alert clusters for that asset, and record the
 returned task in `state/inflight.json` exactly as for an operator-initiated
-dispatch.
+dispatch. For a network-resolved asset, state the network context (which IP is
+this node and which is the peer) so the node knows to investigate the traffic
+to/from itself rather than looking for a local host named by the alert.
  
 **Directive template:**
 ```text
-SIEM alerts fired on this host in the last polling window.
+SIEM alerts concerning this node in the last polling window.
+<For a network alert, add: These are network/IDS alerts. This node is
+ <THIS_NODE_IP>; the peer address is <PEER_IP>. Investigate the connection(s)
+ and any local process bound to the named port, not a host.name.>
  
 Alert clusters (grouped by rule; <TOTAL_COUNT> alerts total):
   - <RULE_NAME> — <COUNT> alerts, <FIRST_TIMESTAMP> to <LAST_TIMESTAMP>,
@@ -236,8 +307,9 @@ Task ID: <TASK_ID>
 ```
  
 **Usage Rules:**
-1. Generate `task_id` as `siem-poll-<host>-<UTC timestamp>` so the task is
-   traceable back to the poll that produced it.
+1. Generate `task_id` as `siem-poll-<node>-<UTC timestamp>` (resolved server
+   name, not the raw asset key) so the task is traceable back to the poll that
+   produced it.
 2. Record every dispatched task in `inflight.json` with status `dispatched`
    BEFORE advancing the cursor. A crash between dispatch and cursor write
    must not lose the investigation.
@@ -274,8 +346,9 @@ jq -c '{search_after: (.hits.hits[-1].sort)}' /tmp/alert-poll.json \
  
 ## 7. Report the Poll
  
-Summarise for the operator: alerts retrieved, hosts affected, the per-rule
-clusters and their counts, investigations dispatched with their task IDs,
-unroutable alerts, and any dispatch failures. Call out any cluster judged
+Summarise for the operator: alerts retrieved, nodes affected (noting which were
+resolved by host and which by IP), the per-rule clusters and their counts,
+investigations dispatched with their task IDs, unroutable alerts (with the
+host/IP that failed to resolve), and any dispatch failures. Call out any cluster judged
 probably benign and why. If nothing was retrieved, say so in one line. A poll
 that finds nothing is the expected steady state and should not produce noise.

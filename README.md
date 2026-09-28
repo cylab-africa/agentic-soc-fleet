@@ -55,6 +55,15 @@ docs/         Setup and operations guide, converted from the deployment guide
 
 ## Quick start
 
+**Automated install (Ubuntu 24.04).** Interactive installers provision each host end to end — they prompt for every placeholder and let you choose the LLM provider (LiteLLM, Anthropic, OpenAI, Google, Ollama, or a custom OpenAI-compatible endpoint) and model. apt prerequisites install first, then OpenClaw and (on the node) Volatility 3 / LiME install in parallel background processes:
+
+```bash
+sudo -v && deploy/install-orchestrator.sh     # on the orchestrator host
+sudo -v && deploy/install-security-node.sh    # on each security node
+```
+
+The manual steps below remain the authoritative reference and explain what the installers do.
+
 Full instructions are in [`docs/`](docs/), in order. In brief:
 
 1. **Understand the architecture** — [`docs/01-introduction.md`](docs/01-introduction.md).

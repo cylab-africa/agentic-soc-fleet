@@ -118,14 +118,23 @@ document appears.
 
 ## 5. Build the Kibana dashboard
 
-Tested against Kibana **8.19.17**. Import the data view, then build the panels:
+Authored for Kibana **8.19.17**.
 
-1. **Stack Management > Saved Objects > Import** and select
-   [`deploy/config/kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
-   (or create a data view manually with index pattern `agentic-soc-reports*`
-   and time field `@timestamp`).
-2. **Analytics > Dashboards > Create dashboard**, then add panels with Lens on
-   that data view:
+**Fastest path — import the prebuilt dashboard.** In **Stack Management > Saved
+Objects > Import**, select
+[`deploy/config/kibana-agentic-soc-reports.dashboard.ndjson`](../deploy/config/kibana-agentic-soc-reports.dashboard.ndjson).
+It contains the data view, six Lens panels (investigations over time by status,
+by severity, by origin, escalations & failures, top alert rules, by node), a
+Discover saved search for the raw report table, and the **Agentic SOC —
+Investigation Reports** dashboard wiring them together. Open it under
+**Analytics > Dashboards**. (The standalone
+[`kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
+remains for importing just the data view.)
+
+**Manual path — build the panels yourself.** If you prefer to build from
+scratch, or on a different Kibana version, import only the data view (or create
+one with index pattern `agentic-soc-reports*` and time field `@timestamp`), then
+under **Analytics > Dashboards > Create dashboard** add panels with Lens:
    - **Investigations over time** — a date histogram of count, broken down by
      `status`.
    - **By node** — a bar chart of count by `node_id`.
@@ -139,7 +148,8 @@ Tested against Kibana **8.19.17**. Import the data view, then build the panels:
      glanceable number.
    - **Report table** — a table of `@timestamp`, `node_id`, `severity`,
      `rule_names`, `status`, `origin`, `task_id`, and `findings_preview.keyword`.
-3. Save the panels to the dashboard.
+
+Save the panels to the dashboard.
 
 **Keep the raw finding one click away.** Add a saved Discover search on the same
 data view showing the full `findings` field, and link it from the dashboard, so

@@ -48,3 +48,27 @@ The orchestrator receives SIEM alerts triggered by the pentest activity and inve
 The operator asks the pentest agent to correlate its timeline against the SIEM alerts — which attacks were detected, which were missed, which produced false positives.
 
 Detection gaps identified through this correlation inform SIEM rule improvements.
+
+## Report Dashboards (Kibana)
+
+Investigation reports are written to the orchestrator's report spool
+(`/var/lib/openclaw/reports/<task_id>.json`), which is only visible on the
+orchestrator filesystem. To review them operationally, the report-sink can ship
+each report into a dedicated Elasticsearch index (`agentic-soc-reports`) over
+the REST API, and Kibana renders them as dashboards in the existing SIEM — no
+separate UI, and no Elastic Enterprise features.
+
+Once set up, an analyst works from the **Agentic SOC — Investigation Reports**
+dashboard: investigations over time by status, breakdowns by severity, node,
+origin (poll vs manual vs remediation), and triggering alert rule, a glanceable
+count of escalations and failures, and a table of every report with the full
+finding one click away in Discover. The `rule_names` and `severity` on each
+report are joined from the dispatch record, so a finding is always tied back to
+the alert that triggered it.
+
+Shipping is off by default and fail-safe (the spool file is always written
+first; indexing errors are logged, never fatal), and it uses a separate,
+write-only API key scoped to the dashboard index alone — it cannot read the
+SIEM alert indices. Full setup — scoped key, index template, report-sink
+wiring, and the prebuilt Kibana 8.19.17 dashboard import — is in
+[10-report-dashboards.md](10-report-dashboards.md).

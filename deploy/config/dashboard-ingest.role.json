@@ -3,7 +3,7 @@
   "indices": [
     {
       "names": ["agentic-soc-reports*"],
-      "privileges": ["create_index", "create_doc", "index", "auto_configure"]
+      "privileges": ["auto_configure", "create_index", "write"]
     }
   ],
   "applications": [],

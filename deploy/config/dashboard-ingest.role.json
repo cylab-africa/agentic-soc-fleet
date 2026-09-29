@@ -1,0 +1,14 @@
+{
+  "cluster": [],
+  "indices": [
+    {
+      "names": ["agentic-soc-reports*"],
+      "privileges": ["create_index", "create_doc", "index", "auto_configure"]
+    }
+  ],
+  "applications": [],
+  "run_as": [],
+  "metadata": {
+    "description": "Write-only, scoped to the agentic-soc-reports* dashboard indices. Grants no read of the SIEM alert indices and no cluster privileges. Used by the report-sink's dashboard shipper; distinct from the read-only alert-poll key."
+  }
+}

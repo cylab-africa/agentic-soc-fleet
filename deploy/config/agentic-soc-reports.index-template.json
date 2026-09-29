@@ -1,0 +1,27 @@
+{
+  "index_patterns": ["agentic-soc-reports*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "properties": {
+        "@timestamp":        { "type": "date" },
+        "task_id":           { "type": "keyword" },
+        "node_id":           { "type": "keyword" },
+        "status":            { "type": "keyword" },
+        "origin":            { "type": "keyword" },
+        "findings":          { "type": "text" },
+        "findings_preview":  { "type": "text",
+                               "fields": { "keyword": { "type": "keyword", "ignore_above": 320 } } },
+        "ingest":            { "type": "keyword" }
+      }
+    }
+  },
+  "_meta": {
+    "description": "Agentic SOC Fleet investigation reports, shipped by the report-sink for Kibana dashboards.",
+    "managed_by": "agentic-soc-fleet"
+  }
+}

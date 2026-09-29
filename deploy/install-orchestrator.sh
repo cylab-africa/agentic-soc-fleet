@@ -87,6 +87,10 @@ User=$SERVICE_USER
 Environment=REPORT_INGEST_TOKEN=$REPORT_INGEST_TOKEN
 Environment=REPORT_SPOOL=/var/lib/openclaw/reports
 Environment=NODE_EXTRA_CA_CERTS=/etc/openclaw/mcp-tls/ca.crt
+# Optional Kibana report dashboards (off unless both are set) — see docs/10-report-dashboards.md
+#Environment=DASHBOARD_ES_URL=<ELASTIC_URL>
+#Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/openclaw/mcp-tls/dashboard-ingest.apikey
+#Environment=DASHBOARD_INDEX=agentic-soc-reports
 ExecStart=$NODE_BIN $RS_DIR/server.js
 Restart=on-failure
 [Install]

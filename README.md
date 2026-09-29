@@ -87,6 +87,8 @@ Full instructions are in [`docs/`](docs/), in order. In brief:
 8. **Troubleshooting** and **security considerations**:
    [`docs/08-troubleshooting.md`](docs/08-troubleshooting.md),
    [`docs/09-security-considerations.md`](docs/09-security-considerations.md).
+9. **Visualize reports** — ship investigation reports to Kibana dashboards via a
+   scoped write key: [`docs/10-report-dashboards.md`](docs/10-report-dashboards.md).
 
 ## Placeholders and secrets
 

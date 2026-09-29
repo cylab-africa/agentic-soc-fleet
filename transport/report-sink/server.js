@@ -10,6 +10,62 @@ const TOKEN = process.env.REPORT_INGEST_TOKEN;
 const SPOOL = process.env.REPORT_SPOOL || '/var/lib/openclaw/reports';
 fs.mkdirSync(SPOOL, { recursive: true });
 
+// --- Optional dashboard shipping ------------------------------------------
+// When a scoped Elasticsearch write key is configured, each report is also
+// indexed into a dedicated index for Kibana dashboards. The spool file remains
+// the source of truth; indexing failures are logged and never fail the submit.
+// Disabled (and silent) unless BOTH the URL and a readable key file are set.
+const DASH_URL   = process.env.DASHBOARD_ES_URL;                 // e.g. https://elastic:9200
+const DASH_INDEX = process.env.DASHBOARD_INDEX || 'agentic-soc-reports';
+let   DASH_KEY   = null;
+try {
+  if (process.env.DASHBOARD_INGEST_APIKEY_FILE)
+    DASH_KEY = fs.readFileSync(process.env.DASHBOARD_INGEST_APIKEY_FILE, 'utf8').trim();
+} catch (e) { console.error('dashboard key unreadable, shipping disabled:', e.message); }
+const DASH_ON = Boolean(DASH_URL && DASH_KEY);
+console.log(DASH_ON
+  ? `dashboard shipping enabled -> ${DASH_URL}/${DASH_INDEX}`
+  : 'dashboard shipping disabled (set DASHBOARD_ES_URL + DASHBOARD_INGEST_APIKEY_FILE to enable)');
+
+// self-signed Elastic in this deployment; matches the -k convention used for
+// the SIEM elsewhere. Trust the Elastic HTTP CA instead in production.
+const DASH_AGENT = new https.Agent({ rejectUnauthorized: false });
+
+function reportOrigin(taskId) {
+  if (taskId.startsWith('siem-poll-')) return 'poll';
+  if (/remediat/i.test(taskId))        return 'remediation';
+  return 'manual';
+}
+
+function shipToDashboard(rec) {
+  if (!DASH_ON) return;
+  const doc = JSON.stringify({
+    '@timestamp': rec.received,
+    task_id:  rec.task_id,
+    node_id:  rec.node_id,
+    status:   rec.status,
+    origin:   reportOrigin(rec.task_id),
+    findings: rec.findings,
+    findings_preview: rec.findings.replace(/\s+/g, ' ').slice(0, 300),
+    ingest:   'report-sink',
+  });
+  // idempotent: task_id is the document id, so a re-submit updates in place.
+  const u = new URL(`${DASH_URL}/${DASH_INDEX}/_doc/${encodeURIComponent(rec.task_id)}`);
+  const req = https.request(u, {
+    method: 'PUT', agent: DASH_AGENT,
+    headers: { 'Content-Type': 'application/json',
+               'Authorization': `ApiKey ${DASH_KEY}`,
+               'Content-Length': Buffer.byteLength(doc) },
+  }, (r) => {
+    if (r.statusCode >= 300) {
+      let b = ''; r.on('data', c => b += c);
+      r.on('end', () => console.error(`dashboard index failed for ${rec.task_id}: HTTP ${r.statusCode} ${b}`));
+    } else { r.resume(); }
+  });
+  req.on('error', (e) => console.error(`dashboard index error for ${rec.task_id}:`, e.message));
+  req.write(doc); req.end();
+}
+
 function createMcpServer() {
   const mcp = new McpServer({ name: 'report-sink', version: '1.0.0' });
 
@@ -27,6 +83,7 @@ function createMcpServer() {
                     received: new Date().toISOString() };
       fs.writeFileSync(`${SPOOL}/${task_id}.json`,
                        JSON.stringify(rec, null, 2));
+      shipToDashboard(rec);   // best-effort; spool remains the source of truth
       return { content: [{ type: 'text',
                text: `stored ${task_id}` }] };
     }

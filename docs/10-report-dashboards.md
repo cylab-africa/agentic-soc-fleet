@@ -118,23 +118,25 @@ document appears.
 
 ## 5. Build the Kibana dashboard
 
-Authored for Kibana **8.19.17**.
+Tested against Kibana **8.19.17**.
 
-**Fastest path — import the prebuilt dashboard.** In **Stack Management > Saved
-Objects > Import**, select
+**Import the prebuilt dashboard.** In **Stack Management > Saved Objects >
+Import**, select
 [`deploy/config/kibana-agentic-soc-reports.dashboard.ndjson`](../deploy/config/kibana-agentic-soc-reports.dashboard.ndjson).
-It contains the data view, six Lens panels (investigations over time by status,
-by severity, by origin, escalations & failures, top alert rules, by node), a
-Discover saved search for the raw report table, and the **Agentic SOC —
-Investigation Reports** dashboard wiring them together. Open it under
-**Analytics > Dashboards**. (The standalone
-[`kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
-remains for importing just the data view.)
+It imports the data view, a Discover saved search for the raw report table, and
+the **Agentic SOC — Investigation Reports** dashboard. Open it under **Analytics
+> Dashboards**. This gives you the searchable report table immediately, with the
+full `findings` one click away in Discover.
 
-**Manual path — build the panels yourself.** If you prefer to build from
-scratch, or on a different Kibana version, import only the data view (or create
-one with index pattern `agentic-soc-reports*` and time field `@timestamp`), then
-under **Analytics > Dashboards > Create dashboard** add panels with Lens:
+The chart panels (Lens) are **not** shipped in the NDJSON: Lens saved objects are
+tightly coupled to the exact Kibana version and do not import reliably when
+hand-authored, so build them once on your instance with the recipes below and
+save them to the same dashboard. (The standalone
+[`kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
+imports just the data view if you want only that.)
+
+**Add the chart panels.** Open the dashboard, **Edit > Create visualization**
+(Lens) on the `agentic-soc-reports*` data view, and add:
    - **Investigations over time** — a date histogram of count, broken down by
      `status`.
    - **By node** — a bar chart of count by `node_id`.

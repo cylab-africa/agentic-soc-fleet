@@ -1,1 +1,1 @@
-{"attributes":{"name":"Agentic SOC Reports","title":"agentic-soc-reports*","timeFieldName":"@timestamp"},"coreMigrationVersion":"8.8.0","typeMigrationVersion":"8.0.0","id":"agentic-soc-reports","managed":false,"references":[],"type":"index-pattern"}
+{"attributes": {"name": "Agentic SOC Reports", "title": "agentic-soc-reports*", "timeFieldName": "@timestamp"}, "id": "agentic-soc-reports", "references": [], "type": "index-pattern"}

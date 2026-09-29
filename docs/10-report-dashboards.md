@@ -50,9 +50,15 @@ report-sink uses. Store it to a permission-restricted file and discard the admin
 credential; it is not needed again:
 
 ```bash
+sudo mkdir -p /etc/openclaw/mcp-tls   # exists already on a set-up orchestrator; harmless if so
 sudo install -m 600 -o "$USER" -g "$USER" /dev/null /etc/openclaw/mcp-tls/dashboard-ingest.apikey
 printf '%s' '<ENCODED_VALUE_FROM_RESPONSE>' | sudo tee /etc/openclaw/mcp-tls/dashboard-ingest.apikey >/dev/null
 ```
+
+`/etc/openclaw/mcp-tls` is where the orchestrator's own TLS material lives, so on
+a set-up orchestrator it already exists (the `mkdir -p` is a harmless no-op). If
+your deployment keeps its TLS/secrets elsewhere, put the key file there instead
+and set `DASHBOARD_INGEST_APIKEY_FILE` to that path.
 
 ## 2. Install the index template
 

@@ -16,10 +16,6 @@ A 401 indicates a bearer-token or client-certificate mismatch — confirm the to
 
 OpenClaw validates provider blocks atomically. You cannot set `models.providers.litellm.baseUrl` before `models.providers.litellm.models` exists. Use the `--batch-json` mode shown in [03-orchestrator-setup.md](03-orchestrator-setup.md) to create the entire provider block in a single operation.
 
-## MariaDB 'Access denied for user root@localhost'
-
-After setting a root password on MariaDB, the Debian maintenance script logs access-denied warnings at startup. These are informational — Mutillidae or other applications that use your credentials work fine. To silence the warnings, align the debian-sys-maint user's password in MariaDB with the password stored in /etc/mysql/debian.cnf.
-
 ## Agent Hangs on 'streaming' in the TUI
 
 Three common causes:

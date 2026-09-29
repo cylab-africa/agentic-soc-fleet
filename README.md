@@ -29,7 +29,7 @@ client:
 The defining idea is **Markdown-as-policy**: an agent's identity (`SOUL.md`),
 procedure (`AGENTS.md`), learned patterns (`MEMORY.md`), and capabilities
 (`SKILL.md`) are all plain Markdown a security analyst can read and edit without
-touching code. See [`docs/01-architecture.md`](docs/01-architecture.md).
+touching code. See [`docs/01-introduction.md`](docs/01-introduction.md).
 
 ## Repository layout
 

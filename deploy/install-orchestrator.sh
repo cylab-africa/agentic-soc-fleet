@@ -91,6 +91,8 @@ Environment=NODE_EXTRA_CA_CERTS=/etc/openclaw/mcp-tls/ca.crt
 #Environment=DASHBOARD_ES_URL=<ELASTIC_URL>
 #Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/openclaw/mcp-tls/dashboard-ingest.apikey
 #Environment=DASHBOARD_INDEX=agentic-soc-reports
+# Override only if the orchestrator workspace is not under this service user's HOME:
+#Environment=REPORT_INFLIGHT=$HOME/.openclaw/workspace/state/inflight.json
 ExecStart=$NODE_BIN $RS_DIR/server.js
 Restart=on-failure
 [Install]

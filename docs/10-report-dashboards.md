@@ -92,8 +92,19 @@ Each report is indexed with the document id set to its `task_id`, so a
 re-submitted report updates in place rather than duplicating. Fields per
 document: `@timestamp` (received time), `task_id`, `node_id`, `status`
 (`complete`/`escalation`/`failed`), `origin` (`poll`/`manual`/`remediation`,
-derived from the task id), `findings` (full report text), and
-`findings_preview` (first 300 characters, for table columns).
+derived from the task id), `rule_names` (the SIEM alert rules that triggered
+the investigation), `severity` (the highest severity in the group), `findings`
+(full report text), and `findings_preview` (first 300 characters, for table
+columns).
+
+`rule_names` and `severity` are not known to the report-sink from the report
+itself — the node returns only its finding. The orchestrator records them in
+`inflight.json` at dispatch (soc-alert-poll Section 5), and the sink joins them
+back onto the report by `node_task_id`. The join is best-effort: an operator's
+manual dispatch, or an unreadable `inflight.json`, simply ships the report
+without those two fields. If the orchestrator workspace is not under the
+report-sink service user's `HOME`, set `REPORT_INFLIGHT` in the service to the
+absolute path of `inflight.json`.
 
 ## 4. Verify documents are landing
 
@@ -107,7 +118,7 @@ document appears.
 
 ## 5. Build the Kibana dashboard
 
-Import the data view, then build the panels:
+Tested against Kibana **8.19.17**. Import the data view, then build the panels:
 
 1. **Stack Management > Saved Objects > Import** and select
    [`deploy/config/kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
@@ -118,13 +129,16 @@ Import the data view, then build the panels:
    - **Investigations over time** — a date histogram of count, broken down by
      `status`.
    - **By node** — a bar chart of count by `node_id`.
+   - **By severity** — a pie/donut of count by `severity`.
+   - **Top alert rules** — a bar chart or table of count by `rule_names`
+     (top N), so the rules driving the most investigations are visible.
    - **By origin** — a pie/donut of count by `origin` (poll vs manual vs
      remediation).
    - **Escalations & failures** — a metric filtered to
      `status: (escalation or failed)`, so anything needing attention is a
      glanceable number.
-   - **Report table** — a table of `@timestamp`, `node_id`, `status`, `origin`,
-     `task_id`, and `findings_preview.keyword`.
+   - **Report table** — a table of `@timestamp`, `node_id`, `severity`,
+     `rule_names`, `status`, `origin`, `task_id`, and `findings_preview.keyword`.
 3. Save the panels to the dashboard.
 
 **Keep the raw finding one click away.** Add a saved Discover search on the same

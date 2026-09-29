@@ -17,6 +17,11 @@ fs.mkdirSync(SPOOL, { recursive: true });
 // Disabled (and silent) unless BOTH the URL and a readable key file are set.
 const DASH_URL   = process.env.DASHBOARD_ES_URL;                 // e.g. https://elastic:9200
 const DASH_INDEX = process.env.DASHBOARD_INDEX || 'agentic-soc-reports';
+// The orchestrator records each dispatch's alert rules + severity in inflight.
+// The sink joins that back onto the report by node_task_id so the dashboards
+// can show which rule and severity a finding came from. Same host, same user.
+const INFLIGHT = process.env.REPORT_INFLIGHT
+  || (process.env.HOME ? `${process.env.HOME}/.openclaw/workspace/state/inflight.json` : null);
 let   DASH_KEY   = null;
 try {
   if (process.env.DASHBOARD_INGEST_APIKEY_FILE)
@@ -37,6 +42,24 @@ function reportOrigin(taskId) {
   return 'manual';
 }
 
+// Look up the dispatch's alert rules + severity by node_task_id. Best-effort:
+// a manual dispatch or a missing/unreadable inflight file yields no fields.
+function dispatchMeta(taskId) {
+  if (!INFLIGHT) return {};
+  try {
+    const m = JSON.parse(fs.readFileSync(INFLIGHT, 'utf8'));
+    for (const v of Object.values(m)) {
+      if (v && v.node_task_id === taskId) {
+        const out = {};
+        if (Array.isArray(v.rules) && v.rules.length) out.rule_names = v.rules;
+        if (v.severity) out.severity = v.severity;
+        return out;
+      }
+    }
+  } catch (e) { /* inflight absent/unreadable — ship without rule/severity */ }
+  return {};
+}
+
 function shipToDashboard(rec) {
   if (!DASH_ON) return;
   const doc = JSON.stringify({
@@ -45,6 +68,7 @@ function shipToDashboard(rec) {
     node_id:  rec.node_id,
     status:   rec.status,
     origin:   reportOrigin(rec.task_id),
+    ...dispatchMeta(rec.task_id),   // rule_names, severity (when available)
     findings: rec.findings,
     findings_preview: rec.findings.replace(/\s+/g, ' ').slice(0, 300),
     ingest:   'report-sink',

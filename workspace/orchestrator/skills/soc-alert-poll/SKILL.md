@@ -363,7 +363,13 @@ Task ID: <TASK_ID>
    produced it.
 2. Record every dispatched task in `inflight.json` with status `dispatched`
    BEFORE advancing the cursor. A crash between dispatch and cursor write
-   must not lose the investigation.
+   must not lose the investigation. Alongside `node` and `node_task_id`, record
+   the dispatched group's `rules` (the array of distinct
+   `kibana.alert.rule.name` values in the group) and `severity` (the highest
+   severity present in the group). These are the structured alert metadata the
+   report-sink joins back onto the shipped report for the dashboards
+   (`docs/10-report-dashboards.md`); without them the dashboard cannot show
+   which rule or severity a finding came from.
 3. Do not request remediation. This skill dispatches read-only
    investigations only; remediation follows the authorization path in
    `AGENTS.md` and is never initiated by a scheduled poll.

@@ -314,3 +314,50 @@ The node autonomously escalates from triage to read-only investigative skills (`
 ```
 openclaw gateway restart
 ```
+
+## Windows Security Node (Native)
+
+A security node can also run natively on Windows 10/11 or Windows Server (2016+). It uses the same skill names and the same MCP transport as the Ubuntu node; its policy and skill files are the `security-node-windows` set (in `workspace/security-node-windows/`), implemented in PowerShell. Install those into `%USERPROFILE%\.openclaw\workspace\`. MCP credentials/TLS, the node MCP server, the report client, the service, and the firewall rule all apply with Windows equivalents (PowerShell, `icacls`, a Windows service via Task Scheduler or NSSM). The automated installer below does the fleet-specific setup; this section also covers the tooling prerequisites the Windows `sys-guard-*` skills expect.
+
+### Tooling Prerequisites (Windows)
+
+Windows built-ins cover most of triage, scanning, and remediation with no install required: PowerShell 5.1+, `Get-NetTCPConnection`, `Get-WinEvent`, `Get-Service` / `Get-CimInstance`, `Get-NetFirewallRule`, `Get-ScheduledTask`, `Get-FileHash`, `Get-AuthenticodeSignature`, `sfc` / `DISM`, and Microsoft Defender (`Get-MpComputerStatus`, `Start-MpScan`, `Get-MpThreat`). Update Defender signatures once with `Update-MpSignature`. Node.js is provided by the OpenClaw install and is not installed separately.
+
+The forensic and deep-analysis skills additionally require the following, which are not present by default:
+
+- **Sysinternals Suite** (autorunsc, sigcheck, strings, procmon, handle, PsSuspend) — used by scanning, disk-forensics, and remediation. Install: `winget install --id Microsoft.Sysinternals -e`.
+- **WinPMEM**, or DumpIt / Magnet RAM Capture — raw memory acquisition for memory-forensics. Download from the tool's releases page.
+- **Volatility 3** — memory-image analysis (`windows.*` plugins; Windows symbol tables auto-download, so no per-kernel ISF is needed as on Linux). Install: `winget install --id Python.Python.3.13 -e`, then `pipx install volatility3`.
+- **Eric Zimmerman's tools** (PECmd, MFTECmd) — prefetch, MFT, and USN journal timeline for disk-forensics. Install with `Get-ZimmermanTools` or from ericzimmerman.github.io.
+- **pe-sieve / Get-InjectedThread** — process injection and hollowing detection for memory-forensics. Download from the hasherezade / community releases.
+
+Bootstrap (run in an elevated PowerShell session):
+
+```powershell
+winget install --id Microsoft.Sysinternals -e
+winget install --id Python.Python.3.13 -e
+pipx install volatility3
+Update-MpSignature
+```
+
+### Automated Install (PowerShell)
+
+The repository ships a PowerShell installer, [`deploy/install-security-node-windows.ps1`](../deploy/install-security-node-windows.ps1), that performs the fleet-specific setup automatically, mirroring the Ubuntu `install-security-node.sh`. It does **not** install OpenClaw or configure a model provider: install and onboard OpenClaw first (the script aborts via `openclaw -V` otherwise), and ensure Node.js is on PATH. Because the fleet CA lives on the Linux provisioning host, generate this node's certificate bundle there (`node.crt`, `node.key`, `ca.crt`) and copy it to this host before running; the installer imports the bundle rather than issuing it.
+
+Run it from an elevated PowerShell, from a checkout of this repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\install-security-node-windows.ps1
+```
+
+The installer prompts for every placeholder (service account, host name, IP, orchestrator IP, fleet subnet, invoke token, and report-ingest token), then:
+
+- imports the TLS bundle into `C:\ProgramData\openclaw\mcp-tls` and restricts its ACLs;
+- deploys the shared Node.js MCP investigate server and report client, pointing them at the Windows paths through the `MCP_TLS_DIR` and `TASK_SPOOL_DIR` environment variables;
+- registers the server as the `openclaw-node-mcp` scheduled task, which starts at boot and restarts on failure;
+- sets the `NODE_EXTRA_CA_CERTS` machine variable so the gateway trusts the fleet CA;
+- opens the Windows Firewall for the fleet subnet to tcp/8771;
+- deploys the `security-node-windows` workspace files and skills; and
+- best-effort installs the base tooling via winget (the specialized forensic tools listed above remain manual prerequisites).
+
+> **Two points need attention afterward.** First, if you supply no service-account password, the scheduled task runs only while that account is logged on; provide a password to have it run at boot independently. Second, the gateway must be restarted in a session that sees the new `NODE_EXTRA_CA_CERTS` machine variable, so fully stop and start it if it was already running. Finally, register the node on the orchestrator with the server name, the `https://<CLIENT_IP>:8771/mcp` URL, and the invoke token the installer prints, then verify from the orchestrator with `openclaw mcp probe --json`.

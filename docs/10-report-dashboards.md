@@ -151,7 +151,9 @@ imports just the data view if you want only that.)
    - **Report table** — a table of `@timestamp`, `node_id`, `severity`,
      `rule_names`, `status`, `origin`, `task_id`, and `findings_preview.keyword`.
 
-Save the panels to the dashboard.
+Save the panels to the dashboard. A populated dashboard looks like this:
+
+![Agentic SOC — Investigation Reports dashboard](figures/agentic-soc-investigations-dashboard.png)
 
 **Keep the raw finding one click away.** Add a saved Discover search on the same
 data view showing the full `findings` field, and link it from the dashboard, so

@@ -159,7 +159,16 @@ if ($winget) {
     } catch { Warn "winget install $id failed or already present ($($_.Exception.Message))" }
   }
   if ($INSTALL_MEMORY) {
-    try { Log 'pip install volatility3'; & python -m pip install --quiet volatility3 } catch { Warn "volatility3 install failed: $_" }
+    # Prefer the 'py' launcher: winget-installed Python is often shadowed by the
+    # Microsoft Store 'python.exe' app-execution alias, which breaks 'python'.
+    $pyExe = if (Get-Command py -ErrorAction SilentlyContinue) { 'py' }
+             elseif (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { $null }
+    if ($pyExe) {
+      try { Log "$pyExe -m pip install volatility3"; & $pyExe -m pip install --quiet volatility3 }
+      catch { Warn "volatility3 install failed: $_ (try '$pyExe -m pip install volatility3' in a new shell)" }
+    } else {
+      Warn "Python not found on PATH (Store alias may be shadowing it); install Python, open a new shell, then run 'py -m pip install volatility3'."
+    }
     Info 'WinPMEM, Eric Zimmerman tools (PECmd/MFTECmd), and pe-sieve are GitHub-release downloads: install per deployment guide 4.9.'
   }
 } else {

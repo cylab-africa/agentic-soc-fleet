@@ -340,6 +340,11 @@ python -m pip install volatility3
 Update-MpSignature
 ```
 
+> **Windows gotchas.**
+> - If `python` prints *"Python was not found …"* even after installing Python, the Microsoft Store **app-execution alias** is shadowing the real interpreter. Use the `py` launcher in a **new** shell — `py -m pip install volatility3` — or disable the aliases under *Settings → Apps → Advanced app settings → App execution aliases* (`python.exe`, `python3.exe`).
+> - If the Sysinternals install fails with `0x80070020` (*file in use*), close any running Sysinternals tools (procexp, procmon, autoruns, handle) and retry with `--force`, or install the Microsoft Store build: `winget install 9P7KNL5RWT25`.
+
+
 ### Automated Install (PowerShell)
 
 The repository ships a PowerShell installer, [`deploy/install-security-node-windows.ps1`](../deploy/install-security-node-windows.ps1), that performs the fleet-specific setup automatically, mirroring the Ubuntu `install-security-node.sh`. It does **not** install OpenClaw or configure a model provider: install and onboard OpenClaw first (the script aborts via `openclaw -V` otherwise), and ensure Node.js is on PATH. Because the fleet CA lives on the Linux provisioning host, generate this node's certificate bundle there (`node.crt`, `node.key`, `ca.crt`) and copy it to this host before running; the installer imports the bundle rather than issuing it.

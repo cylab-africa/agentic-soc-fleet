@@ -325,18 +325,18 @@ Windows built-ins cover most of triage, scanning, and remediation with no instal
 
 The forensic and deep-analysis skills additionally require the following, which are not present by default:
 
-- **Sysinternals Suite** (autorunsc, sigcheck, strings, procmon, handle, PsSuspend) — used by scanning, disk-forensics, and remediation. Install: `winget install --id Microsoft.Sysinternals -e`.
+- **Sysinternals Suite** (autorunsc, sigcheck, strings, procmon, handle, PsSuspend) — used by scanning, disk-forensics, and remediation. Install: `winget install --id Microsoft.Sysinternals.Suite -e`.
 - **WinPMEM**, or DumpIt / Magnet RAM Capture — raw memory acquisition for memory-forensics. Download from the tool's releases page.
-- **Volatility 3** — memory-image analysis (`windows.*` plugins; Windows symbol tables auto-download, so no per-kernel ISF is needed as on Linux). Install: `winget install --id Python.Python.3.13 -e`, then `pipx install volatility3`.
+- **Volatility 3** — memory-image analysis (`windows.*` plugins; Windows symbol tables auto-download, so no per-kernel ISF is needed as on Linux). Install: `winget install --id Python.Python.3.13 -e`, then `python -m pip install volatility3`.
 - **Eric Zimmerman's tools** (PECmd, MFTECmd) — prefetch, MFT, and USN journal timeline for disk-forensics. Install with `Get-ZimmermanTools` or from ericzimmerman.github.io.
 - **pe-sieve / Get-InjectedThread** — process injection and hollowing detection for memory-forensics. Download from the hasherezade / community releases.
 
 Bootstrap (run in an elevated PowerShell session):
 
 ```powershell
-winget install --id Microsoft.Sysinternals -e
+winget install --id Microsoft.Sysinternals.Suite -e
 winget install --id Python.Python.3.13 -e
-pipx install volatility3
+python -m pip install volatility3
 Update-MpSignature
 ```
 

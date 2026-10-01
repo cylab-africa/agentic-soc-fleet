@@ -19,6 +19,35 @@ const OPENCLAW_BIN = '<OPENCLAW_BINARY_PATH>';
 const TLS_DIR = process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls';
 const SPOOL_DIR = process.env.TASK_SPOOL_DIR || '/tmp';
 
+function resolveLauncher() {
+  // Linux/macOS: OPENCLAW_BIN is a real binary; spawn it directly.
+  // Windows: `Get-Command openclaw` resolves to a .cmd/.bat npm shim, and
+  // Node refuses to spawn() a .cmd/.bat directly (throws spawn EFTYPE/EINVAL
+  // since the CVE-2024-27980 fix). Running it through a shell is not an option
+  // here because the directive is multi-line with shell metacharacters. So we
+  // parse the shim for its Node CLI entry (.js) and spawn THAT via this Node
+  // runtime: no shell, and the directive still passes as a clean argv element.
+  if (/\.(cmd|bat)$/i.test(OPENCLAW_BIN)) {
+    try {
+      const shim = fs.readFileSync(OPENCLAW_BIN, 'utf8');
+      // npm shims invoke `"%dp0%\...\cli.js"` (or `%~dp0`); capture it relative
+      // to the shim's own directory.
+      const m = shim.match(/%~?dp0%?[\\/]+([^"\s()]+?\.js)\b/i)
+             || shim.match(/([A-Za-z]:\\[^"\s()]+?\.js)\b/);
+      if (m) {
+        const js = path.isAbsolute(m[1])
+          ? m[1] : path.join(path.dirname(OPENCLAW_BIN), m[1]);
+        if (fs.existsSync(js)) return { cmd: process.execPath, pre: [js] };
+      }
+      console.error(`Could not resolve a Node CLI entry from shim ${OPENCLAW_BIN}; `
+        + `spawning it directly will fail. Set OPENCLAW_BIN to the real .exe or CLI .js.`);
+    } catch (err) {
+      console.error(`Failed to read OpenClaw shim ${OPENCLAW_BIN}:`, err);
+    }
+  }
+  return { cmd: OPENCLAW_BIN, pre: [] };
+}
+
 function runInvestigation(taskId, directive) {
   // Forward the directive into the local OpenClaw agent session.
   // The agent loads sys-guard-triage, escalates autonomously, compiles
@@ -26,7 +55,8 @@ function runInvestigation(taskId, directive) {
   // agent's own stdout/stderr to a log file — without this, a task
   // that fails after being 'accepted' fails silently with no trace.
   const logFd = fs.openSync(path.join(SPOOL_DIR, `${taskId}.spawn.log`), 'a');
-  const p = spawn(OPENCLAW_BIN, ['agent','--agent','main','-m',
+  const { cmd, pre } = resolveLauncher();
+  const p = spawn(cmd, [...pre, 'agent','--agent','main','-m',
     `ORCHESTRATOR DIRECTIVE (task ${taskId}):\n${directive}\n\n` +
     `When your report is complete, run: node ` +
     `${path.join(__dirname, 'report-client.js')} ` +

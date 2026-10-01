@@ -92,7 +92,7 @@ if (-not $ver) { Die "``openclaw -V`` failed. Ensure OpenClaw is installed and o
 $OPENCLAW_BIN = $openclawCmd.Source
 Info "OpenClaw $ver at $OPENCLAW_BIN"
 if ($OPENCLAW_BIN -notmatch '\.exe$') {
-  Warn "Resolved openclaw is a shim ($([IO.Path]::GetExtension($OPENCLAW_BIN))), not an .exe. The Node MCP server spawns it directly; if tasks never produce a report, check the spawn log in $((Join-Path $env:ProgramData 'openclaw\spool')) and set OPENCLAW_BIN in node-server.js to the real executable."
+  Warn "Resolved openclaw is a shim ($([IO.Path]::GetExtension($OPENCLAW_BIN))), not an .exe. Node cannot spawn a .cmd/.bat directly (spawn EFTYPE/EINVAL), so node-server.js parses the shim for its Node CLI entry and launches that instead. If investigate still errors with spawn EFTYPE/EINVAL, resolution failed: check the spawn log in $((Join-Path $env:ProgramData 'openclaw\spool')) and set OPENCLAW_BIN in node-server.js to the real .exe or the CLI .js."
 }
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue

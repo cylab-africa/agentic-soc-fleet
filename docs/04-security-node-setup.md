@@ -87,37 +87,40 @@ On the provisioning host that holds the CA, issue the node certificate:
 ```
 sudo mkdir -p /etc/openclaw/ca && sudo chown $USER:$USER /etc/openclaw/ca && cd /etc/openclaw/ca
 cat > node.ext <<'EOF'
+[<CLIENT_HOSTNAME>]
 basicConstraints     = CA:FALSE
 keyUsage             = critical, digitalSignature, keyEncipherment
 extendedKeyUsage     = serverAuth, clientAuth
-subjectAltName       = @alt_names
+subjectAltName       = @alt_<CLIENT_HOSTNAME>
 ```
 
 ```
-[alt_names]
+[alt_<CLIENT_HOSTNAME>]
 IP.1  = <CLIENT_IP>
 DNS.1 = <CLIENT_HOSTNAME>
 EOF
 ```
 
 ```
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out node.key
-openssl req -new -key node.key -out node.csr -subj "/CN=<CLIENT_HOSTNAME>"
-openssl x509 -req -in node.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out node.crt -days 825 -sha256 -extfile node.ext
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out node_<CLIENT_HOSTNAME>.key
+openssl req -new -key node_<CLIENT_HOSTNAME>.key -out node_<CLIENT_HOSTNAME>.csr -subj "/CN=<CLIENT_HOSTNAME>"
+openssl x509 -req -in node_<CLIENT_HOSTNAME>.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out node_<CLIENT_HOSTNAME>.crt -days 825 -sha256 -extfile node.ext -extensions <CLIENT_HOSTNAME>
 ```
 
 ```
-openssl verify -CAfile ca.crt node.crt
-openssl x509 -in node.crt -noout -ext subjectAltName
+openssl verify -CAfile ca.crt node_<CLIENT_HOSTNAME>.crt
+openssl x509 -in node_<CLIENT_HOSTNAME>.crt -noout -ext subjectAltName
 ```
 
-Give every node its own key pair. Reusing one certificate across nodes means a single compromised host can impersonate any other, and it removes your ability to revoke one node without reissuing the whole fleet.
+Give every node its own key pair. The shared `node.ext` carries a `[<CLIENT_HOSTNAME>]` section (and matching `[alt_<CLIENT_HOSTNAME>]`) per node, selected at signing with `-extensions <CLIENT_HOSTNAME>`; the key, CSR, and certificate are per-node files (`node_<CLIENT_HOSTNAME>.*`). Reusing one certificate across nodes means a single compromised host can impersonate any other, and it removes your ability to revoke one node without reissuing the whole fleet.
 
-Transfer `node.crt`, `node.key` and `ca.crt` to the node over a channel you trust, then install them:
+Transfer `node_<CLIENT_HOSTNAME>.crt`, `node_<CLIENT_HOSTNAME>.key` and `ca.crt` to the node over a channel you trust, then install them under the canonical names the node services read (`node.crt` / `node.key`):
 
 ```
 sudo mkdir -p /etc/openclaw/mcp-tls
-sudo cp node.crt node.key ca.crt /etc/openclaw/mcp-tls/
+sudo cp node_<CLIENT_HOSTNAME>.crt /etc/openclaw/mcp-tls/node.crt
+sudo cp node_<CLIENT_HOSTNAME>.key /etc/openclaw/mcp-tls/node.key
+sudo cp ca.crt /etc/openclaw/mcp-tls/
 sudo chown -R $USER /etc/openclaw/mcp-tls
 sudo chmod 600 /etc/openclaw/mcp-tls/node.key
 sudo chmod 644 /etc/openclaw/mcp-tls/node.crt /etc/openclaw/mcp-tls/ca.crt

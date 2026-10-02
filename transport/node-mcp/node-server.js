@@ -1,5 +1,5 @@
 import express from 'express';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs'; import https from 'node:https';
 import path from 'node:path';
@@ -13,7 +13,23 @@ import { z } from 'zod';
 const TOKEN = process.env.CLIENT_INVOKE_TOKEN;
 const NODE_ID = process.env.NODE_ID || os.hostname();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OPENCLAW_BIN = '<OPENCLAW_BINARY_PATH>';
+let OPENCLAW_BIN = '<OPENCLAW_BINARY_PATH>';
+if (OPENCLAW_BIN.startsWith('<')) {
+  // Unsubstituted install placeholder (e.g. node-server.js was copied verbatim
+  // rather than templated by the installer). Fall back to resolving `openclaw`
+  // from PATH so the server still works instead of dying with spawn ENOENT.
+  try {
+    const list = process.platform === 'win32'
+      ? execFileSync('where', ['openclaw'], { encoding: 'utf8' })
+      : execFileSync('/bin/sh', ['-c', 'command -v openclaw'], { encoding: 'utf8' });
+    const lines = list.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    // Prefer an executable form resolveLauncher() understands (.cmd/.bat/.exe).
+    OPENCLAW_BIN = lines.find(l => /\.(cmd|bat|exe)$/i.test(l)) || lines[0];
+    console.error(`OPENCLAW_BIN was not substituted at install; resolved from PATH: ${OPENCLAW_BIN}`);
+  } catch (err) {
+    console.error('OPENCLAW_BIN is unsubstituted and `openclaw` was not found on PATH:', err.message);
+  }
+}
 // Platform paths. Default to the Ubuntu layout; the Windows installer overrides
 // both via the service environment (e.g. C:\ProgramData\openclaw\mcp-tls).
 const TLS_DIR = process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls';

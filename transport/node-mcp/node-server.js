@@ -47,10 +47,11 @@ function resolveLauncher() {
   if (/\.(cmd|bat|ps1)$/i.test(OPENCLAW_BIN)) {
     try {
       const shim = fs.readFileSync(OPENCLAW_BIN, 'utf8');
-      // The shim invokes `<base>/.../cli.js`, where <base> is `%dp0%`/`%~dp0`
-      // (.cmd/.bat) or `$basedir` (.ps1). Collect .js tokens and prefer the CLI
-      // entry (under bin/ or node_modules/), then resolve relative to the shim.
-      const cand = [...shim.matchAll(/[^"'\s()]+?\.js\b/gi)].map(x => x[0]);
+      // The shim invokes `<base>/.../<entry>.(mjs|cjs|js)`, where <base> is
+      // `%dp0%`/`%~dp0` (.cmd/.bat) or `$basedir` (.ps1). Collect JS entry
+      // tokens and prefer the CLI entry (under bin/ or node_modules/), then
+      // resolve relative to the shim's own directory.
+      const cand = [...shim.matchAll(/[^"'\s()]+?\.(?:c|m)?js\b/gi)].map(x => x[0]);
       let rel = cand.find(c => /(^|[\\/])bin[\\/]/i.test(c) || /node_modules/i.test(c))
              || cand[0];
       if (rel) {

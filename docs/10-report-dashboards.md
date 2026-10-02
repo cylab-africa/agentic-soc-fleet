@@ -204,6 +204,28 @@ Behaviour and guarantees:
 - **Cost.** One small agent turn per report. Bound it with `ATTACK_MAP_TIMEOUT_MS`
   and leave the feature off on cost-sensitive deployments.
 
+**Making the fields appear in Kibana.** The index template (Section 2) maps the
+`attack.*` fields, but a template only applies to **newly created** indices. If
+`agentic-soc-reports` already exists, retrofit the mapping once so the fields
+exist and are aggregatable:
+
+```bash
+curl -k -sS -X PUT "${ELASTIC_URL}/agentic-soc-reports/_mapping" \
+  -H "Authorization: ApiKey ${ELASTIC_ADMIN_API_KEY}" -H 'Content-Type: application/json' \
+  -d '{"properties":{"attack":{"properties":{
+        "techniques":{"type":"keyword"},
+        "technique_names":{"type":"keyword"},
+        "tactics":{"type":"keyword"}}}}}'
+```
+
+Then **refresh the data view** (Stack Management > Data Views > `agentic-soc-reports*`).
+This is needed because Elasticsearch does not create a field for an empty array:
+a benign report ships `"techniques": []`, which maps nothing, so the field never
+appears until either this retrofit runs or a report populates it. (`attack.mitigations`
+and `attack.version`, which usually have values, get mapped dynamically; aggregate
+on `attack.mitigations.keyword`.) Confirm a mapping ran without touching
+Elasticsearch by watching the sink log: `attack-map: <task_id> -> N technique(s), M tactic(s)`.
+
 ## Security notes
 
 - The dashboard-ingest key is **write-only and index-scoped**: it can create and

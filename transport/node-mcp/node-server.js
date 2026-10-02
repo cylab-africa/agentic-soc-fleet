@@ -30,10 +30,15 @@ if (OPENCLAW_BIN.startsWith('<')) {
     console.error('OPENCLAW_BIN is unsubstituted and `openclaw` was not found on PATH:', err.message);
   }
 }
-// Platform paths. Default to the Ubuntu layout; the Windows installer overrides
-// both via the service environment (e.g. C:\ProgramData\openclaw\mcp-tls).
-const TLS_DIR = process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls';
-const SPOOL_DIR = process.env.TASK_SPOOL_DIR || '/tmp';
+// Platform paths. The Windows installer sets these via the service environment;
+// defaults are platform-aware so the server still resolves sane paths if the
+// env is missing (e.g. a verbatim-copied deployment on Windows).
+const WIN = process.platform === 'win32';
+const PROGRAMDATA = process.env.ProgramData || 'C:\\ProgramData';
+const TLS_DIR = process.env.MCP_TLS_DIR
+  || (WIN ? path.join(PROGRAMDATA, 'openclaw', 'mcp-tls') : '/etc/openclaw/mcp-tls');
+const SPOOL_DIR = process.env.TASK_SPOOL_DIR
+  || (WIN ? path.join(PROGRAMDATA, 'openclaw', 'spool') : '/tmp');
 
 function resolveLauncher() {
   // Linux/macOS: OPENCLAW_BIN is a real binary; spawn it directly.
@@ -81,7 +86,7 @@ function runInvestigation(taskId, directive) {
     `ORCHESTRATOR DIRECTIVE (task ${taskId}):\n${directive}\n\n` +
     `When your report is complete, run: node ` +
     `${path.join(__dirname, 'report-client.js')} ` +
-    `${taskId} complete ${path.join(SPOOL_DIR, `${taskId}.txt`)}`],
+    `${taskId} complete ${path.join(SPOOL_DIR, `${taskId}.txt`)} ${TLS_DIR}`],
     { detached: true, stdio: ['ignore', logFd, logFd] });
   p.on('error', (err) => {
     console.error(`Failed to spawn openclaw agent for task ${taskId}:`, err);

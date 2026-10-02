@@ -3,11 +3,18 @@ import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
 
-const [ , , taskId, status, file ] = process.argv;
+const [ , , taskId, status, file, tlsDirArg ] = process.argv;
 const findings = fs.readFileSync(file, 'utf8');
 const NODE_ID = process.env.NODE_ID || os.hostname();
-// Default to the Ubuntu layout; the Windows installer overrides via MCP_TLS_DIR.
-const TLS_DIR = process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls';
+// report-client is launched by the agent/gateway, which does not inherit the
+// node-server service environment, so MCP_TLS_DIR may be unset here. Prefer an
+// explicit TLS dir passed as argv (node-server knows it), then the env var,
+// then a platform-aware default — never the bare Ubuntu path on Windows (that
+// resolves to C:\etc\openclaw\mcp-tls and the token read fails).
+const DEFAULT_TLS_DIR = process.platform === 'win32'
+  ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'openclaw', 'mcp-tls')
+  : '/etc/openclaw/mcp-tls';
+const TLS_DIR = tlsDirArg || process.env.MCP_TLS_DIR || DEFAULT_TLS_DIR;
 const REPORT_INGEST_TOKEN = fs.readFileSync(path.join(TLS_DIR, 'report-ingest.token'), 'utf8').trim();
 
 const payload = JSON.stringify({

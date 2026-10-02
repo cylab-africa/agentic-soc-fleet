@@ -18,6 +18,13 @@
         "findings":          { "type": "text" },
         "findings_preview":  { "type": "text",
                                "fields": { "keyword": { "type": "keyword", "ignore_above": 320 } } },
+        "attack":            { "properties": {
+                                 "version":         { "type": "keyword" },
+                                 "techniques":      { "type": "keyword" },
+                                 "technique_names": { "type": "keyword" },
+                                 "tactics":         { "type": "keyword" },
+                                 "mitigations":     { "type": "keyword" }
+                               } },
         "ingest":            { "type": "keyword" }
       }
     }

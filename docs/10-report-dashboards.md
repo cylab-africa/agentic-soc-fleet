@@ -95,7 +95,9 @@ document: `@timestamp` (received time), `task_id`, `node_id`, `status`
 derived from the task id), `rule_names` (the SIEM alert rules that triggered
 the investigation), `severity` (the highest severity in the group), `findings`
 (full report text), and `findings_preview` (first 300 characters, for table
-columns).
+columns). When MITRE ATT&CK mapping is enabled (Section 6) an `attack` object is
+also indexed: `attack.techniques`, `attack.technique_names`, `attack.tactics`,
+`attack.mitigations`, and `attack.version`.
 
 `rule_names` and `severity` are not known to the report-sink from the report
 itself — the node returns only its finding. The orchestrator records them in
@@ -150,6 +152,9 @@ imports just the data view if you want only that.)
      glanceable number.
    - **Report table** — a table of `@timestamp`, `node_id`, `severity`,
      `rule_names`, `status`, `origin`, `task_id`, and `findings_preview.keyword`.
+   - **ATT&CK coverage** (only if Section 6 is enabled) — a bar chart or table of
+     count by `attack.techniques` (top N) and a pie/donut by `attack.tactics`, so
+     the tactics and techniques seen across investigations are visible at a glance.
 
 Save the panels to the dashboard. A populated dashboard looks like this:
 
@@ -159,6 +164,45 @@ Save the panels to the dashboard. A populated dashboard looks like this:
 data view showing the full `findings` field, and link it from the dashboard, so
 an analyst can always read the complete report behind any row — the report text,
 not just the preview, is the evidence.
+
+## 6. MITRE ATT&CK mapping (optional)
+
+The orchestrator can map each report to **MITRE ATT&CK Enterprise** before it is
+shipped, so the dashboards pivot findings by tactic and technique. This is an
+LLM step, not a lookup: when a report arrives, the report-sink runs an
+orchestrator agent turn with the [`attack-map`](../workspace/orchestrator/skills/attack-map/SKILL.md)
+skill, which maps the report's findings to techniques and its response steps to
+mitigations, emitting a strict JSON object. The sink validates the IDs, attaches
+them to the document as the `attack.*` fields above, and then indexes it.
+
+It is **off by default** and depends on dashboard shipping (the mapping has
+nowhere to go otherwise). Enable it by adding to the report-sink service:
+
+```ini
+Environment=ATTACK_MAP_ENABLED=1
+Environment=OPENCLAW_BIN=/usr/bin/openclaw   # path to the orchestrator's openclaw binary
+Environment=ATTACK_MAP_TIMEOUT_MS=120000     # per-report budget (default 120s)
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl restart openclaw-report-sink
+journalctl -u openclaw-report-sink -n 5   # expect: "ATT&CK mapping enabled (skill attack-map ...)"
+```
+
+Behaviour and guarantees:
+
+- **Off the ack path.** The node is acknowledged as soon as the spool file is
+  written; the agent turn and shipping happen afterward, so mapping never blocks
+  the node's `submit_report`.
+- **Fail-open.** A spawn error, a timeout, or unparseable/empty JSON is logged
+  and the report still ships — just without `attack.*` fields. The spool file
+  remains the source of truth regardless.
+- **Precision over recall.** The skill is instructed to omit uncertain mappings
+  rather than invent technique IDs, and to skip alerts the node judged
+  uncorroborated, false-positive, or attributable to the fleet's own automation.
+  A benign report correctly yields no techniques.
+- **Cost.** One small agent turn per report. Bound it with `ATTACK_MAP_TIMEOUT_MS`
+  and leave the feature off on cost-sensitive deployments.
 
 ## Security notes
 

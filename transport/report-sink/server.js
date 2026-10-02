@@ -1,6 +1,9 @@
 import express from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import https from 'node:https';
+import { spawn } from 'node:child_process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport }
   from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -36,6 +39,81 @@ console.log(DASH_ON
 // the SIEM elsewhere. Trust the Elastic HTTP CA instead in production.
 const DASH_AGENT = new https.Agent({ rejectUnauthorized: false });
 
+// --- Optional MITRE ATT&CK mapping ----------------------------------------
+// When enabled, each report is mapped to ATT&CK tactics/techniques by an
+// orchestrator agent turn (the `attack-map` skill) BEFORE it is shipped to the
+// dashboards. This is the orchestrator reasoning over free-text findings, so it
+// is an LLM step, not a lookup. It only runs when dashboard shipping is on
+// (the mapping has nowhere to go otherwise) and ATTACK_MAP_ENABLED is set.
+// Fail-open: any spawn error, timeout, or unparseable output logs and the
+// report still ships, just without ATT&CK fields.
+const ATTACK_MAP_ON   = DASH_ON
+  && ['1', 'true', 'yes'].includes(String(process.env.ATTACK_MAP_ENABLED || '').toLowerCase());
+const OPENCLAW_BIN    = process.env.OPENCLAW_BIN || 'openclaw';
+const ATTACK_SKILL    = process.env.ATTACK_MAP_SKILL || 'attack-map';
+const ATTACK_TIMEOUT  = Number(process.env.ATTACK_MAP_TIMEOUT_MS || 120000);
+console.log(ATTACK_MAP_ON
+  ? `ATT&CK mapping enabled (skill ${ATTACK_SKILL}, ${ATTACK_TIMEOUT}ms budget)`
+  : 'ATT&CK mapping disabled (set ATTACK_MAP_ENABLED=1 with dashboard shipping to enable)');
+
+const TID = /^T\d{4}(?:\.\d{3})?$/;   // ATT&CK Enterprise technique / sub-technique
+const MID = /^M\d{4}$/;               // ATT&CK mitigation
+
+// Flatten the skill's JSON into dashboard-filterable keyword arrays, dropping
+// anything malformed. Returns null when nothing valid survives.
+function sanitizeAttack(j) {
+  if (!j || typeof j !== 'object') return null;
+  const ids = [], names = [], tactics = new Set(), mitigations = [];
+  for (const t of Array.isArray(j.techniques) ? j.techniques : []) {
+    if (!t || !TID.test(String(t.id || ''))) continue;
+    ids.push(t.id);
+    if (t.name) names.push(String(t.name));
+    for (const ta of Array.isArray(t.tactics) ? t.tactics : []) tactics.add(String(ta));
+  }
+  for (const m of Array.isArray(j.mitigations) ? j.mitigations : []) {
+    if (!m || !MID.test(String(m.id || ''))) continue;
+    mitigations.push(m.name ? `${m.id} ${m.name}` : String(m.id));
+  }
+  if (!ids.length && !mitigations.length) return null;
+  const out = { techniques: ids, technique_names: names,
+                tactics: [...tactics], mitigations };
+  if (j.attack_version) out.version = String(j.attack_version);
+  return out;
+}
+
+// Run the attack-map skill over one report via a bounded agent turn. Resolves
+// to the sanitized ATT&CK object, or null on any failure (never rejects).
+function mapAttack(rec) {
+  return new Promise((resolve) => {
+    let outFile, settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    try {
+      outFile = path.join(os.tmpdir(), `attack-${rec.task_id}.json`);
+      try { fs.rmSync(outFile, { force: true }); } catch { /* ignore */ }
+      const directive =
+        `ATT&CK MAPPING (task ${rec.task_id}): a security node produced the ` +
+        `investigation report below. Load the ${ATTACK_SKILL} skill and map its ` +
+        `findings and response steps to MITRE ATT&CK. Write ONLY the JSON object ` +
+        `that skill specifies to ${outFile} and output nothing else.\n\n` +
+        `----- REPORT -----\n${rec.findings}`;
+      const p = spawn(OPENCLAW_BIN, ['agent', '--agent', 'main', '-m', directive],
+                      { stdio: 'ignore' });
+      const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* */ }
+        console.error(`attack-map timed out for ${rec.task_id}`); done(null); }, ATTACK_TIMEOUT);
+      p.on('error', (e) => { clearTimeout(timer);
+        console.error(`attack-map spawn error for ${rec.task_id}:`, e.message); done(null); });
+      p.on('exit', () => {
+        clearTimeout(timer);
+        let attack = null;
+        try { attack = sanitizeAttack(JSON.parse(fs.readFileSync(outFile, 'utf8'))); }
+        catch (e) { console.error(`attack-map output unusable for ${rec.task_id}:`, e.message); }
+        try { fs.rmSync(outFile, { force: true }); } catch { /* ignore */ }
+        done(attack);
+      });
+    } catch (e) { console.error(`attack-map error for ${rec.task_id}:`, e.message); done(null); }
+  });
+}
+
 function reportOrigin(taskId) {
   if (taskId.startsWith('siem-poll-')) return 'poll';
   if (/remediat/i.test(taskId))        return 'remediation';
@@ -60,7 +138,7 @@ function dispatchMeta(taskId) {
   return {};
 }
 
-function shipToDashboard(rec) {
+function shipToDashboard(rec, attack) {
   if (!DASH_ON) return;
   const doc = JSON.stringify({
     '@timestamp': rec.received,
@@ -69,6 +147,7 @@ function shipToDashboard(rec) {
     status:   rec.status,
     origin:   reportOrigin(rec.task_id),
     ...dispatchMeta(rec.task_id),   // rule_names, severity (when available)
+    ...(attack ? { attack } : {}),  // MITRE ATT&CK tactics/techniques (when mapped)
     findings: rec.findings,
     findings_preview: rec.findings.replace(/\s+/g, ' ').slice(0, 300),
     ingest:   'report-sink',
@@ -107,7 +186,14 @@ function createMcpServer() {
                     received: new Date().toISOString() };
       fs.writeFileSync(`${SPOOL}/${task_id}.json`,
                        JSON.stringify(rec, null, 2));
-      shipToDashboard(rec);   // best-effort; spool remains the source of truth
+      // Ack the node immediately; enrich + ship off the response path so the
+      // ATT&CK agent turn never blocks the node's submit. Spool is the source
+      // of truth and is already written.
+      if (ATTACK_MAP_ON) {
+        mapAttack(rec).then((attack) => shipToDashboard(rec, attack));
+      } else {
+        shipToDashboard(rec, null);   // best-effort; spool remains the source of truth
+      }
       return { content: [{ type: 'text',
                text: `stored ${task_id}` }] };
     }

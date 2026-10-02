@@ -190,7 +190,12 @@ function createMcpServer() {
       // ATT&CK agent turn never blocks the node's submit. Spool is the source
       // of truth and is already written.
       if (ATTACK_MAP_ON) {
-        mapAttack(rec).then((attack) => shipToDashboard(rec, attack));
+        mapAttack(rec).then((attack) => {
+          console.log(attack
+            ? `attack-map: ${rec.task_id} -> ${attack.techniques.length} technique(s), ${attack.tactics.length} tactic(s)`
+            : `attack-map: ${rec.task_id} -> no techniques (shipping without attack fields)`);
+          shipToDashboard(rec, attack);
+        });
       } else {
         shipToDashboard(rec, null);   // best-effort; spool remains the source of truth
       }

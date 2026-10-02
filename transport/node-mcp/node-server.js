@@ -37,22 +37,26 @@ const SPOOL_DIR = process.env.TASK_SPOOL_DIR || '/tmp';
 
 function resolveLauncher() {
   // Linux/macOS: OPENCLAW_BIN is a real binary; spawn it directly.
-  // Windows: `Get-Command openclaw` resolves to a .cmd/.bat npm shim, and
-  // Node refuses to spawn() a .cmd/.bat directly (throws spawn EFTYPE/EINVAL
-  // since the CVE-2024-27980 fix). Running it through a shell is not an option
-  // here because the directive is multi-line with shell metacharacters. So we
-  // parse the shim for its Node CLI entry (.js) and spawn THAT via this Node
-  // runtime: no shell, and the directive still passes as a clean argv element.
-  if (/\.(cmd|bat)$/i.test(OPENCLAW_BIN)) {
+  // Windows: `Get-Command openclaw` resolves to one of the npm shims
+  // (.cmd/.bat/.ps1), and Node refuses to spawn() any of those directly (throws
+  // spawn EFTYPE/EINVAL since the CVE-2024-27980 fix). Running it through a
+  // shell is not an option here because the directive is multi-line with shell
+  // metacharacters. So we parse the shim for its Node CLI entry (.js) and spawn
+  // THAT via this Node runtime: no shell, and the directive still passes as a
+  // clean argv element.
+  if (/\.(cmd|bat|ps1)$/i.test(OPENCLAW_BIN)) {
     try {
       const shim = fs.readFileSync(OPENCLAW_BIN, 'utf8');
-      // npm shims invoke `"%dp0%\...\cli.js"` (or `%~dp0`); capture it relative
-      // to the shim's own directory.
-      const m = shim.match(/%~?dp0%?[\\/]+([^"\s()]+?\.js)\b/i)
-             || shim.match(/([A-Za-z]:\\[^"\s()]+?\.js)\b/);
-      if (m) {
-        const js = path.isAbsolute(m[1])
-          ? m[1] : path.join(path.dirname(OPENCLAW_BIN), m[1]);
+      // The shim invokes `<base>/.../cli.js`, where <base> is `%dp0%`/`%~dp0`
+      // (.cmd/.bat) or `$basedir` (.ps1). Collect .js tokens and prefer the CLI
+      // entry (under bin/ or node_modules/), then resolve relative to the shim.
+      const cand = [...shim.matchAll(/[^"'\s()]+?\.js\b/gi)].map(x => x[0]);
+      let rel = cand.find(c => /(^|[\\/])bin[\\/]/i.test(c) || /node_modules/i.test(c))
+             || cand[0];
+      if (rel) {
+        rel = rel.replace(/^(\$basedir|%~?dp0%?)[\\/]*/i, '').replace(/^["'\\/]+/, '');
+        const js = path.isAbsolute(rel)
+          ? rel : path.join(path.dirname(OPENCLAW_BIN), rel);
         if (fs.existsSync(js)) return { cmd: process.execPath, pre: [js] };
       }
       console.error(`Could not resolve a Node CLI entry from shim ${OPENCLAW_BIN}; `

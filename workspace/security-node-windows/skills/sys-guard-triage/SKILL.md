@@ -97,7 +97,47 @@ Get-NetTCPConnection -State Established |
 Get-NetFirewallRule -Enabled True |
   Select-Object DisplayName, Direction, Action,
     @{n='RemoteAddress';e={($_ | Get-NetFirewallAddressFilter).RemoteAddress}}
+# Is per-packet logging on? (LogAllowed/LogBlocked True => pfirewall.log is usable)
+Get-NetFirewallProfile -Profile Domain,Private,Public |
+  Select-Object Name, LogAllowed, LogBlocked, LogFileName, LogMaxSizeKilobytes
 ```
+
+### Historical Flow Reconstruction (pfirewall.log)
+When Windows Firewall per-packet logging is enabled (`LogAllowed`/`LogBlocked`
+True), `C:\Windows\System32\LogFiles\Firewall\pfirewall.log` is the endpoint's
+own record of inbound/outbound connection attempts and their **ALLOW/DROP
+disposition** — the one source that lets this host reconstruct a past scan or
+confirm whether a flagged source completed a handshake, which live `Get-NetTCPConnection`
+snapshots cannot. When an alert concerns network activity, parse it for the
+alert window instead of declaring packet history unavailable. Parse by the
+`#Fields:` header (column order varies by build), not fixed positions:
+
+```powershell
+$log = 'C:\Windows\System32\LogFiles\Firewall\pfirewall.log'
+$cols = ((Select-String -Path $log -Pattern '^#Fields:' | Select-Object -First 1).Line `
+         -replace '^#Fields:\s*','') -split '\s+'
+$rows = Get-Content $log | Where-Object { $_ -and $_[0] -ne '#' } | ForEach-Object {
+  $v=$_ -split '\s+'; $o=[ordered]@{}; for($i=0;$i -lt $cols.Count;$i++){ $o[$cols[$i]]=$v[$i] }
+  [pscustomobject]$o
+}
+# NOTE: pfirewall.log timestamps are HOST-LOCAL time; convert the SIEM alert
+# window (usually UTC) to local before filtering.
+$start=[datetime]'{{START_LOCAL}}'; $end=[datetime]'{{END_LOCAL}}'
+$win = $rows | Where-Object { [datetime]("$($_.'date') $($_.'time')") -ge $start -and
+                             [datetime]("$($_.'date') $($_.'time')") -le $end }
+# Disposition for the flagged peer / port:
+$win | Where-Object { $_.'src-ip' -eq '{{REMOTE_IP}}' -or $_.'dst-port' -eq '{{PORT}}' } |
+  Group-Object action | Select-Object Name, Count
+# Scan indicator: one source touching many distinct destination ports:
+$win | Group-Object 'src-ip' | Sort-Object Count -Descending | Select-Object -First 15 `
+  Name, Count, @{n='DistinctDstPorts';e={($_.Group.'dst-port' | Sort-Object -Unique).Count}}
+```
+
+A single `ALLOW` to the destination port with matching TCP flags corroborates a
+completed connection; many `DROP`s or many distinct destination ports from one
+source indicate scanning. Report the disposition counts and the top sources;
+only state that reconstruction is impossible if the log is absent or the window
+predates its retention (`LogMaxSizeKilobytes` rollover).
 
 ### Conservative Port Reachability Check (no external scanner)
 ```powershell
@@ -193,16 +233,24 @@ When investigating a SIEM alert:
    anchor when the alerted activity occurred before assessing whether it is
    malicious.
 
-3. **Separate observable facts from inference.** Report what commands
+3. **For network alerts, reconstruct the flow from `pfirewall.log`.** Before
+   concluding that packet history is unavailable, check whether firewall
+   logging is on (`LogAllowed`/`LogBlocked`) and, if so, parse
+   `pfirewall.log` for the alert window (see "Historical Flow Reconstruction"
+   above) to attribute the source, count ALLOW vs DROP disposition, and judge
+   whether a flagged source merely scanned or completed a connection. Only
+   report the history as unavailable if the log is absent or has rolled over.
+
+4. **Separate observable facts from inference.** Report what commands
    returned, then assess. Do not conclude legitimacy from file metadata or a
    file description string alone — those are trivially spoofed.
 
-4. **Verify signatures and hash binaries.** Use `Get-AuthenticodeSignature`
+5. **Verify signatures and hash binaries.** Use `Get-AuthenticodeSignature`
    and `Get-FileHash -Algorithm SHA256` on any executable referenced in an
    alert. An unsigned or invalidly-signed binary in a system path is a strong
    signal; cross-reference the hash against known-good/IOC sources.
 
-5. **Check for persistence beyond the alert.** A single artifact may be one
+6. **Check for persistence beyond the alert.** A single artifact may be one
    link in a chain — check scheduled tasks, Run keys, services, and startup
    folders:
    ```powershell
@@ -213,7 +261,7 @@ When investigating a SIEM alert:
      Select-Object Name, PathName, StartName, State
    ```
 
-6. **Escalate to additional skills when warranted.** If triage findings
+7. **Escalate to additional skills when warranted.** If triage findings
    produce concrete evidence of disk artifacts, unsigned/injected binaries, or
    memory-resident threats, load the appropriate read-only skill autonomously
    and continue the investigation within the same task. Refer to the

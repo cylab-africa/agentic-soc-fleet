@@ -322,6 +322,22 @@ openclaw gateway restart
 
 A security node can also run natively on Windows 10/11 or Windows Server (2016+). It uses the same skill names and the same MCP transport as the Ubuntu node; its policy and skill files are the `security-node-windows` set (in `workspace/security-node-windows/`), implemented in PowerShell. Install those into `%USERPROFILE%\.openclaw\workspace\`. MCP credentials/TLS, the node MCP server, the report client, the service, and the firewall rule all apply with Windows equivalents (PowerShell, `icacls`, a Windows service via Task Scheduler or NSSM). The automated installer below does the fleet-specific setup; this section also covers the tooling prerequisites the Windows `sys-guard-*` skills expect.
 
+> **Recommended: enable Windows Firewall logging.** The `sys-guard-triage` skill
+> reconstructs historical network flows (scan sources, ALLOW/DROP disposition,
+> whether a flagged source completed a handshake) from
+> `C:\Windows\System32\LogFiles\Firewall\pfirewall.log`. Without per-packet
+> logging the node can only report *current* connection state and will note the
+> packet history as unavailable. Enable it (elevated PowerShell):
+> ```powershell
+> Set-NetFirewallProfile -Profile Domain,Private,Public -LogBlocked True
+> Set-NetFirewallProfile -Profile Domain,Private,Public -LogAllowed True
+> Set-NetFirewallProfile -Profile Domain,Private,Public -LogMaxSize 32767
+> ```
+> `LogAllowed True` is verbose; `LogMaxSize` (KB) bounds the file, which rolls
+> over when full — investigations of windows older than the retained log fall
+> back to current-state evidence. Confirm `pfirewall.log` is populating before
+> relying on it.
+
 ### Tooling Prerequisites (Windows)
 
 Windows built-ins cover most of triage, scanning, and remediation with no install required: PowerShell 5.1+, `Get-NetTCPConnection`, `Get-WinEvent`, `Get-Service` / `Get-CimInstance`, `Get-NetFirewallRule`, `Get-ScheduledTask`, `Get-FileHash`, `Get-AuthenticodeSignature`, `sfc` / `DISM`, and Microsoft Defender (`Get-MpComputerStatus`, `Start-MpScan`, `Get-MpThreat`). Update Defender signatures once with `Update-MpSignature`. Node.js is provided by the OpenClaw install and is not installed separately.

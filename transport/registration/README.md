@@ -76,8 +76,43 @@ it never trusts the registration server blindly.
   the cert. Revocation and enrollment-secret rotation procedures are TBD
   (tracked in the design doc's open questions).
 
+## Polling (steady state)
+
+After enrollment the node talks to the orchestrator only over the **mutual-TLS
+polling port**, outbound, on a schedule — no inbound listener on the monitored
+host. Identity comes from the node's issued client certificate (mapped to
+`node_uid` by the binding's cert fingerprint); routing IPs come from what the
+node reports, not the TCP source address, so NAT does not confuse routing.
+
+- **`poll-server.js`** (orchestrator, mutual TLS, default `:8773`) — maps the
+  client cert to a `node_uid`, updates the binding's `ips`/`macs`/`last_seen`,
+  removes directives the node acked, and returns the rest. Env: `POLL_PORT`,
+  `POLL_TLS_DIR`, `POLL_BINDINGS`, `POLL_QUEUE`, `POLL_INTERVAL_HINT`.
+- **`enqueue-directive.js`** (orchestrator) — queues a directive for a
+  `node_uid` or `hostname`; the v0.2 stand-in for v0.1 push dispatch.
+- **`poll-client.js`** (node) — outbound mutual-TLS poll loop: reports current
+  IP/MAC, acks directives it has taken, runs each by spawning the local
+  OpenClaw agent (which reports via `report-client`, as in v0.1). `--once` for a
+  single cycle; `--interval` for the loop.
+
+Delivery is **at-least-once** with idempotent directive ids: a directive stays
+queued until the node acks it, and the node tracks started ids so a redelivery
+is not run twice. Execution *completion* is still reported through the existing
+report-sink path, so completion reliability is unchanged from v0.1.
+
+```bash
+# orchestrator
+node transport/registration/poll-server.js
+node transport/registration/enqueue-directive.js --hostname oc-ubuntu-server --directive "Investigate ..."
+# node
+node transport/registration/poll-client.js --url https://<orchestrator>:8773/poll --tls-dir /etc/openclaw/mcp-tls
+```
+
 ## Not yet implemented
 
-The mutual-TLS **polling port** (node reports current IP/MAC, receives queued
-directives) and the orchestrator's directive queue + alert→`node_uid` routing
-are the next v0.2 increments.
+- **`soc-alert-poll` integration** — the orchestrator still *pushes* in v0.1;
+  wiring it to `enqueue-directive` (resolving each alert to a `node_uid`) is the
+  next increment.
+- **Alert→`node_uid` routing** by the binding table (hostname → MAC → IP
+  precedence) and **DHCP-index correlation** per the design doc.
+- Certificate **revocation** and enrollment-secret **rotation** procedures.

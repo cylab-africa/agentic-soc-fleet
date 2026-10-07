@@ -27,9 +27,22 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   the secret in constant time and sets SANs itself; the node verifies the
   server by pre-seeded CA or pinned fingerprint. See
   `transport/registration/README.md`.
+- **Mutual-TLS polling port** (`transport/registration/poll-server.js`): a
+  registered node connects outbound with its issued client certificate (no
+  inbound listener on the monitored host), reports current IP/MAC, acks taken
+  directives, and receives queued ones. Identity is the client cert mapped to
+  `node_uid`; routing IPs are node-reported (NAT-safe). Updates the binding's
+  `ips`/`macs`/`last_seen`.
+- **Directive queue + enqueue helper** (`enqueue-directive.js`) and the node
+  **poll client** (`poll-client.js`): at-least-once delivery with idempotent
+  directive ids; the client runs each directive via the local OpenClaw agent
+  (reporting through the existing report-sink path) and acks it. Shared
+  cross-platform launcher resolution in `transport/common/launcher.js`.
 
 ### Not yet implemented
-- Mutual-TLS polling port, directive queue, and alert→`node_uid` routing.
+- `soc-alert-poll` integration (enqueue instead of push), alert→`node_uid`
+  routing (hostname→MAC→IP), DHCP-index correlation, cert revocation / secret
+  rotation.
 
 ## [v0.1.1] — 2026-10-07
 

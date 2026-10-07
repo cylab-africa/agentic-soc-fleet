@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to the Agentic SOC Fleet are recorded here. The format
+follows [Keep a Changelog](https://keepachangelog.com/), and the project aims to
+follow semantic versioning.
+
+- **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
+  orchestrator pushes investigate directives to each security node's inbound
+  MCP server; alerts route by `host.name` and by IP.
+- **v0.2 line** (in progress) — switches to a node-*fetch* (poll) architecture
+  with Wazuh-style registration. Design record:
+  [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [Unreleased] — v0.2 (node-fetch)
+
+Work begins against the frozen `v0.1.1` baseline. Planned per the design record:
+two-port TLS (server-TLS registration, mutual-TLS polling), node-issued client
+certificates (3-year default), outbound polling that removes inbound listeners
+from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
+No v0.2 code has landed yet.
+
+## [v0.1.1] — 2026-10-07
+
+Frozen baseline of the v0.1 (orchestrator-push) line. Hardens the fleet into
+full cross-OS operation and adds reporting enrichment; no architecture change
+from v0.1.
+
+### Added
+- **Windows security node (native).** PowerShell installer
+  (`deploy/install-security-node-windows.ps1`), `security-node-windows`
+  workspace and `sys-guard-*` skills, scheduled-task service, firewall rule,
+  and tooling prerequisites — the node now runs end to end on Windows 10/11 /
+  Server (2016+).
+- **MITRE ATT&CK mapping.** An optional orchestrator `attack-map` skill maps
+  each report's findings to ATT&CK techniques/tactics and response steps to
+  mitigations before the report-sink ships it to Kibana; indexed as the
+  `attack.*` fields. Off by default, fail-open, precision-over-recall. See
+  `docs/10-report-dashboards.md` §6.
+- **Windows historical flow reconstruction.** `sys-guard-triage` parses
+  `pfirewall.log` (header-aware) to attribute scan sources and ALLOW/DROP
+  disposition for network alerts instead of deferring to the SIEM.
+
+### Fixed
+- **Windows node dispatch.** Node server resolves the `openclaw` `.cmd`/`.bat`/
+  `.ps1` npm shim to its Node CLI entry (`.js`/`.mjs`/`.cjs`) before spawning
+  (Node refuses to `spawn()` a shim since CVE-2024-27980), and self-heals an
+  unsubstituted `OPENCLAW_BIN` placeholder from `PATH`.
+- **Report delivery on Windows.** `report-client` receives the TLS directory
+  explicitly from the node server and falls back to platform-aware defaults, so
+  the report-ingest token is found rather than resolved to the Ubuntu path.
+- **Per-node TLS material.** `docs`/guide §4.2 issue each node its own
+  `node_<CLIENT_HOSTNAME>.{key,csr,crt}` from a shared `node.ext` with per-host
+  `[<CLIENT_HOSTNAME>]` sections selected via `-extensions`, preventing SAN
+  cross-contamination.
+- Windows bootstrap commands (`Microsoft.Sysinternals.Suite`, `python -m pip`,
+  `py` launcher) and the dead `docs/01` README link.
+
+### Changed
+- Report-sink logs a per-report `attack-map` outcome line for operator
+  confirmation.
+- Index template gains the `attack.*` keyword fields; `docs/10` documents the
+  retrofit for a pre-existing `agentic-soc-reports` index.
+
+## [v0.1] — 2026-09-30
+
+Initial tagged release: the distributed orchestrator-push fleet.
+
+### Added
+- Orchestrator, security node, and pentest agent over MCP Pattern 2 with mutual
+  TLS (fleet CA + per-request bearer token).
+- `soc-alert-poll`: cursor-based Elastic SIEM alert polling, per-asset grouping,
+  host-name and IP routing with fail-closed `unroutable` handling.
+- Report-sink with optional Kibana report dashboards (scoped write-only ingest
+  key, idempotent indexing, rule/severity join from `inflight.json`).
+- Deployment guide, per-component `docs/`, and the Ubuntu security-node setup.

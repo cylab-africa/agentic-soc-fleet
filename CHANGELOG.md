@@ -39,6 +39,15 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   (reporting through the existing report-sink path) and acks it. Shared
   cross-platform launcher resolution in `transport/common/launcher.js`.
 
+### Fixed
+- **Report-sink retries failed dashboard ships.** If the SIEM is offline when a
+  report is shipped, the fully-enriched document (ATT&CK, rule_names, severity)
+  is persisted to `DASHBOARD_PENDING_DIR` and retried on the next
+  `shipToDashboard` (idempotent PUT by `task_id`), so reports completed during
+  an outage are no longer lost. Backlog is drained up to `DASHBOARD_FLUSH_MAX`
+  per ship; permanent `4xx` responses are dropped rather than retried forever.
+  Previously a single failed PUT was logged and discarded.
+
 ### Not yet implemented
 - `soc-alert-poll` integration (enqueue instead of push), alert→`node_uid`
   routing (hostname→MAC→IP), DHCP-index correlation, cert revocation / secret

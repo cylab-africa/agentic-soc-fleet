@@ -138,6 +138,64 @@ function dispatchMeta(taskId) {
   return {};
 }
 
+// Failed ships are persisted here (the full, already-enriched document) and
+// retried on the next shipToDashboard, so a report completed while the SIEM is
+// offline is not lost and keeps its ATT&CK / rule / severity fields. PUTs are
+// idempotent on task_id, so replaying is safe.
+const PENDING_DIR = process.env.DASHBOARD_PENDING_DIR
+  || path.join(path.dirname(SPOOL), 'dashboard-pending');
+const FLUSH_MAX = Number(process.env.DASHBOARD_FLUSH_MAX || 50);   // backlog docs retried per ship
+
+// A failure is retryable if the SIEM was unreachable or transiently refused
+// (network error, 5xx, 429, 408). A 4xx such as a malformed document will
+// never succeed on replay, so it is dropped rather than retried forever.
+function putDoc(taskId, doc, onResult) {
+  const u = new URL(`${DASH_URL}/${DASH_INDEX}/_doc/${encodeURIComponent(taskId)}`);
+  const req = https.request(u, {
+    method: 'PUT', agent: DASH_AGENT,
+    headers: { 'Content-Type': 'application/json',
+               'Authorization': `ApiKey ${DASH_KEY}`,
+               'Content-Length': Buffer.byteLength(doc) },
+  }, (r) => {
+    if (r.statusCode >= 200 && r.statusCode < 300) { r.resume(); onResult(true); }
+    else {
+      let b = ''; r.on('data', c => b += c);
+      r.on('end', () => {
+        const retryable = r.statusCode >= 500 || r.statusCode === 429 || r.statusCode === 408;
+        console.error(`dashboard index failed for ${taskId}: HTTP ${r.statusCode} ${b}`);
+        onResult(false, retryable);
+      });
+    }
+  });
+  req.on('error', (e) => { console.error(`dashboard index error for ${taskId}:`, e.message); onResult(false, true); });
+  req.write(doc); req.end();
+}
+
+function pendingPath(taskId) { return path.join(PENDING_DIR, `${encodeURIComponent(taskId)}.json`); }
+function enqueuePending(taskId, doc) {
+  try { fs.mkdirSync(PENDING_DIR, { recursive: true }); fs.writeFileSync(pendingPath(taskId), doc); }
+  catch (e) { console.error(`could not persist pending report ${taskId}:`, e.message); }
+}
+function dropPending(taskId) { try { fs.rmSync(pendingPath(taskId), { force: true }); } catch { /* ignore */ } }
+
+// Retry the persisted backlog. Called at the top of every shipToDashboard, so a
+// report that lands after the SIEM recovers drains everything queued during the
+// outage. Bounded per call to avoid a thundering herd on a large backlog.
+function flushPending() {
+  let files;
+  try { files = fs.readdirSync(PENDING_DIR).filter(f => f.endsWith('.json')); }
+  catch { return; }   // no pending dir yet
+  for (const f of files.slice(0, FLUSH_MAX)) {
+    const taskId = decodeURIComponent(f.slice(0, -5));
+    let doc; try { doc = fs.readFileSync(path.join(PENDING_DIR, f), 'utf8'); } catch { continue; }
+    putDoc(taskId, doc, (ok, retryable) => {
+      if (ok) { dropPending(taskId); console.log(`dashboard backfill ok: ${taskId}`); }
+      else if (!retryable) { dropPending(taskId); console.error(`dashboard backfill dropped (permanent): ${taskId}`); }
+      // retryable failure: leave the file for the next flush
+    });
+  }
+}
+
 function shipToDashboard(rec, attack) {
   if (!DASH_ON) return;
   const doc = JSON.stringify({
@@ -152,21 +210,13 @@ function shipToDashboard(rec, attack) {
     findings_preview: rec.findings.replace(/\s+/g, ' ').slice(0, 300),
     ingest:   'report-sink',
   });
+  flushPending();   // retry anything that failed while the SIEM was offline
   // idempotent: task_id is the document id, so a re-submit updates in place.
-  const u = new URL(`${DASH_URL}/${DASH_INDEX}/_doc/${encodeURIComponent(rec.task_id)}`);
-  const req = https.request(u, {
-    method: 'PUT', agent: DASH_AGENT,
-    headers: { 'Content-Type': 'application/json',
-               'Authorization': `ApiKey ${DASH_KEY}`,
-               'Content-Length': Buffer.byteLength(doc) },
-  }, (r) => {
-    if (r.statusCode >= 300) {
-      let b = ''; r.on('data', c => b += c);
-      r.on('end', () => console.error(`dashboard index failed for ${rec.task_id}: HTTP ${r.statusCode} ${b}`));
-    } else { r.resume(); }
+  putDoc(rec.task_id, doc, (ok, retryable) => {
+    if (ok) dropPending(rec.task_id);            // in case a prior attempt had queued it
+    else if (retryable) enqueuePending(rec.task_id, doc);
+    else console.error(`dashboard index dropped (permanent): ${rec.task_id}`);
   });
-  req.on('error', (e) => console.error(`dashboard index error for ${rec.task_id}:`, e.message));
-  req.write(doc); req.end();
 }
 
 function createMcpServer() {
@@ -229,9 +279,16 @@ app.all('/mcp', async (req, res) => {
     }
   }
 });
-https.createServer({
-  key:  fs.readFileSync('/etc/openclaw/mcp-tls/orchestrator.key'),
-  cert: fs.readFileSync('/etc/openclaw/mcp-tls/orchestrator.crt'),
-  ca:   fs.readFileSync('/etc/openclaw/mcp-tls/ca.crt'),
-  requestCert: true, rejectUnauthorized: true,
-}, app).listen(8770, () => console.log('report-sink on :8770'));
+// Exported for tests; the dashboard retry/backfill logic is unit-testable
+// without the TLS/MCP server (which the guard below skips under REPORT_SINK_NO_LISTEN).
+export { shipToDashboard, flushPending, enqueuePending, putDoc };
+
+if (process.env.REPORT_SINK_NO_LISTEN !== '1') {
+  const TLS = process.env.REPORT_TLS_DIR || '/etc/openclaw/mcp-tls';
+  https.createServer({
+    key:  fs.readFileSync(path.join(TLS, 'orchestrator.key')),
+    cert: fs.readFileSync(path.join(TLS, 'orchestrator.crt')),
+    ca:   fs.readFileSync(path.join(TLS, 'ca.crt')),
+    requestCert: true, rejectUnauthorized: true,
+  }, app).listen(8770, () => console.log('report-sink on :8770'));
+}

@@ -23,6 +23,15 @@ Shipping is **off by default** and fail-safe: the spool file is always written
 first, and an indexing error is logged, never fatal. The feature turns on only
 when both the target URL and a readable scoped key file are configured.
 
+If Elasticsearch is unreachable when a report ships, the fully-enriched
+document (including `attack.*`, `rule_names`, and `severity`) is persisted to a
+pending directory and **retried on the next ship**, so reports completed during
+a SIEM outage are not lost. Backlog is drained up to `DASHBOARD_FLUSH_MAX`
+(default 50) documents per ship; a permanent `4xx` is dropped rather than
+retried indefinitely. Set `DASHBOARD_PENDING_DIR` to control where pending
+documents are held (default: a `dashboard-pending` directory beside the report
+spool). PUTs are idempotent on `task_id`, so replay never duplicates.
+
 ## 1. Create the scoped write API key
 
 Reuse the least-privilege idea from the acknowledge design: a **separate** key

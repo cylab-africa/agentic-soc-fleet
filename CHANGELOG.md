@@ -17,7 +17,19 @@ Work begins against the frozen `v0.1.1` baseline. Planned per the design record:
 two-port TLS (server-TLS registration, mutual-TLS polling), node-issued client
 certificates (3-year default), outbound polling that removes inbound listeners
 from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
-No v0.2 code has landed yet.
+
+### Added
+- **Registration (enrollment) flow** (`transport/registration/`): server-TLS
+  enrollment where a node generates its key/CSR locally, authenticates with an
+  operator-set enrollment secret, and receives the fleet CA plus a
+  fleet-CA-signed 3-year client certificate; the orchestrator records a
+  `node_uid` binding (hostname, MACs, IPs, cert fingerprint). Server verifies
+  the secret in constant time and sets SANs itself; the node verifies the
+  server by pre-seeded CA or pinned fingerprint. See
+  `transport/registration/README.md`.
+
+### Not yet implemented
+- Mutual-TLS polling port, directive queue, and alert→`node_uid` routing.
 
 ## [v0.1.1] — 2026-10-07
 

@@ -91,14 +91,23 @@ node reports, not the TCP source address, so NAT does not confuse routing.
 - **`enqueue-directive.js`** (orchestrator) — queues a directive for a
   `node_uid` or `hostname`; the v0.2 stand-in for v0.1 push dispatch.
 - **`poll-client.js`** (node) — outbound mutual-TLS poll loop: reports current
-  IP/MAC, acks directives it has taken, runs each by spawning the local
-  OpenClaw agent (which reports via `report-client`, as in v0.1). `--once` for a
-  single cycle; `--interval` for the loop.
+  IP/MAC, runs each directive by spawning the local OpenClaw agent, **submits
+  the agent's report itself** via `report-client`, and acks the directive only
+  after a confirmed submit. `--once` for a single cycle; `--interval` for the loop.
 
 Delivery is **at-least-once** with idempotent directive ids: a directive stays
-queued until the node acks it, and the node tracks started ids so a redelivery
-is not run twice. Execution *completion* is still reported through the existing
-report-sink path, so completion reliability is unchanged from v0.1.
+queued until the node acks it, and the node tracks dispatched ids so a
+redelivery is not run twice.
+
+**Report transmission is the poll client's responsibility, not the agent's.**
+The agent only writes its report to `<spool>/<task>.txt` (and an optional
+one-word `<task>.status` of `complete`/`escalation`/`failed`); the poll client
+reconciles each dispatched directive against that file and submits it, acking
+only on success. This removes the failure class where an agent finishes but
+cannot transmit (lost tool access, turn limit, crash): the report file is
+enough, and an un-submitted directive is retried on the next poll. A directive
+that produces no report within `POLL_REPORT_DEADLINE_MS` (default 30 min) is
+escalated so a silent failure still surfaces rather than looping forever.
 
 ```bash
 # orchestrator

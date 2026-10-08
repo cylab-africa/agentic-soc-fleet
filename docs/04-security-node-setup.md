@@ -337,6 +337,21 @@ A security node can also run natively on Windows 10/11 or Windows Server (2016+)
 > over when full — investigations of windows older than the retained log fall
 > back to current-state evidence. Confirm `pfirewall.log` is populating before
 > relying on it.
+>
+> **Grant the node account read access.** Enabling logging is not enough: by
+> default `pfirewall.log` grants read only to `SYSTEM` and the firewall service,
+> so the node's account (even elevated) gets *Access is denied* and the skill
+> cannot parse it. Grant read on the file and its directory (so rotated logs
+> inherit it), replacing `sysadmin` with the node's service account:
+> ```powershell
+> icacls C:\Windows\System32\LogFiles\Firewall\pfirewall.log /grant sysadmin:R
+> icacls C:\Windows\System32\LogFiles\Firewall /grant "sysadmin:(OI)(CI)R"
+> ```
+> Only *add* the read grant — do not change the owner or remove the firewall
+> service's access, or logging stops silently. Re-check read access after the
+> first `LogMaxSize` rollover; if the recreated file resets its ACL, re-grant
+> (scheduled task) or relocate the log with `-LogFileName` to a directory where
+> the firewall service (`mpssvc`) keeps write and the node account has read.
 
 ### Tooling Prerequisites (Windows)
 

@@ -40,6 +40,18 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   cross-platform launcher resolution in `transport/common/launcher.js`.
 
 ### Fixed
+- **Poll client owns report transmission.** The node poll client now submits
+  each directive's report itself and acks only after a confirmed submit, instead
+  of relying on the agent to call `report-client`. The agent only writes
+  `<task>.txt` (+ optional `<task>.status`); if it finishes but cannot transmit
+  (lost tool access, turn limit, crash), the report file is enough and the
+  directive is retried on the next poll. A directive with no report by
+  `POLL_REPORT_DEADLINE_MS` (default 30 min) is escalated rather than looping.
+- **Windows firewall-log readability.** `sys-guard-triage` now distinguishes
+  *logging disabled* from *log present but not readable by the node account*
+  (default `pfirewall.log` ACL grants only SYSTEM / the firewall service), and
+  reports the latter as a fixable permission issue rather than missing data.
+  `docs/04` documents granting the node account read (or relocating the log).
 - **Report-sink retries failed dashboard ships.** If the SIEM is offline when a
   report is shipped, the fully-enriched document (ATT&CK, rule_names, severity)
   is persisted to `DASHBOARD_PENDING_DIR` and retried on the next

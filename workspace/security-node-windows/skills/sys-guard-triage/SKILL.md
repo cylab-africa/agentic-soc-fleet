@@ -135,9 +135,32 @@ $win | Group-Object 'src-ip' | Sort-Object Count -Descending | Select-Object -Fi
 
 A single `ALLOW` to the destination port with matching TCP flags corroborates a
 completed connection; many `DROP`s or many distinct destination ports from one
-source indicate scanning. Report the disposition counts and the top sources;
-only state that reconstruction is impossible if the log is absent or the window
-predates its retention (`LogMaxSizeKilobytes` rollover).
+source indicate scanning. Report the disposition counts and the top sources.
+
+**Distinguish three "no data" cases precisely in the report** — they call for
+different operator action:
+
+- **Logging disabled** (`LogAllowed`/`LogBlocked` both `False`): recommend
+  enabling firewall logging; no history exists to read.
+- **Log present but not readable**: the read throws
+  `UnauthorizedAccessException` / *Access is denied*. By default
+  `pfirewall.log` grants read only to `SYSTEM` and the firewall service, so an
+  elevated-admin node account is still denied. Report this as *"firewall logging
+  is enabled but `pfirewall.log` is not readable by the node account (ACL);
+  grant read or relocate the log"* — not as "no history." This is a fixable
+  permission issue, not missing data.
+- **Absent or rolled over**: the file does not exist, or the alert window
+  predates the retained log (`LogMaxSizeKilobytes` rollover). Only here is the
+  history genuinely unavailable.
+
+Detect the unreadable case explicitly, e.g.:
+
+```powershell
+$log = 'C:\Windows\System32\LogFiles\Firewall\pfirewall.log'
+try { Get-Content $log -TotalCount 1 -ErrorAction Stop | Out-Null; 'readable' }
+catch [System.UnauthorizedAccessException] { 'access-denied' }
+catch { if (Test-Path $log) { 'other-error' } else { 'absent' } }
+```
 
 ### Conservative Port Reachability Check (no external scanner)
 ```powershell

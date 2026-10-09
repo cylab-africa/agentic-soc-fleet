@@ -83,30 +83,50 @@ exactly as many values as there are sort fields, so if the two commands ever
 sort differently the cursor written in Section 6 will not match the next query
 and Elasticsearch returns HTTP 400.
  
-Both commands scope network alerts to the fleet. A host-based alert (one with
-`host.name`) is retrieved regardless of address. A network alert (no
-`host.name`, only IPs) is retrieved only when its `source.ip` or
-`destination.ip` is a fleet node address, so that external-to-external IDS
-traffic — which could never resolve to a node and would only be surfaced as
-unroutable noise — is never pulled in the first place. The fleet IP set is
-derived from the same MCP registry used for routing (Section 4), so it needs no
-separate maintenance; if it is empty, only host-based alerts are retrieved,
-which is the correct fail-safe.
+Both commands scope the poll to alerts that can resolve to a fleet node, so
+unroutable noise never consumes the page budget. An alert is retrieved only if
+it carries a **known fleet identifier**: a `host.name` registered to a node, a
+fleet node IP in `source.ip`/`destination.ip`, or a fleet node MAC in
+`host.mac`/`source.mac`/`destination.mac`. The identifier sets are drawn from
+the v0.2 binding table (hostname / IPs / MACs per node) unioned with the v0.1
+MCP registry and the override lists, so they need no separate maintenance.
+MAC values are matched in the SIEM's format — **uppercase, hyphen-separated**
+(e.g. `66-D6-A7-99-30-79`) — and the binding table's values are normalised to
+that form before the query. If no identifiers are known (no nodes registered),
+the poll returns nothing, which is correct: there is nowhere to dispatch. This
+replaces the earlier behaviour of retrieving every alert that merely *had* a
+`host.name`, which filled the page with alerts for hosts no node covers.
+
+Scoping the query to routable identifiers and resolving the asset (Section 4)
+must use the **same** identifier set, or an alert pulled on one identifier (say
+a MAC) could still fail to resolve. Section 4 therefore resolves by
+`host.name → MAC → IP`, the MAC path mapping to a node's hostname via the
+binding table, so everything pulled here resolves there.
  
 **Command (subsequent runs — cursor present):**
 ```bash
 set -a; . /etc/openclaw/siem/siem.env; set +a
  
-# Build the set of fleet node IPs from the MCP registry (and any
-# IP_NODE_OVERRIDES). Network alerts are retrieved only when they touch one of
-# these; host-based alerts (with host.name) are unaffected. Empty -> [] -> only
-# host-based alerts are retrieved.
-FLEET_IPS_JSON=$( { openclaw config get mcp.servers \
-    | jq -r 'to_entries[] | select(.value.url)
+# Fleet identifiers for routable-only scoping, sourced from the v0.2 binding
+# table (hostname / ips / macs per node) unioned with the v0.1 MCP registry and
+# overrides. The poll pulls only alerts carrying one of these, so unroutable
+# noise never consumes the page budget. Any empty set simply contributes
+# nothing; if ALL are empty (no nodes known) the poll returns nothing, which is
+# correct — there is nowhere to dispatch.
+BINDINGS="${POLL_BINDINGS:-$HOME/.openclaw/workspace/state/bindings.json}"
+FLEET_HOSTS_JSON=$( { jq -r '.[].hostname // empty' "$BINDINGS" 2>/dev/null; \
+    openclaw config get mcp.servers | jq -r 'keys[]'; \
+    printf '%s\n' "${HOST_NODE_OVERRIDES:-}" | tr ',' '\n' | cut -d= -f1; \
+  } | sed '/^$/d' | sort -u | jq -R . | jq -sc . )
+FLEET_IPS_JSON=$( { jq -r '.[].ips[]? // empty' "$BINDINGS" 2>/dev/null; \
+    openclaw config get mcp.servers | jq -r 'to_entries[] | select(.value.url)
              | (.value.url | capture("//(?<ip>[0-9]{1,3}(\\.[0-9]{1,3}){3}):")).ip'; \
     printf '%s\n' "${IP_NODE_OVERRIDES:-}" | tr ',' '\n' | cut -d= -f1; \
   } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u | jq -R . | jq -sc . )
-echo "fleet_ips=$FLEET_IPS_JSON"
+# MACs normalised to the SIEM's format: UPPERCASE, hyphen-separated (e.g. 66-D6-A7-99-30-79).
+FLEET_MACS_JSON=$( jq -r '.[].macs[]? // empty' "$BINDINGS" 2>/dev/null \
+  | tr 'a-f:' 'A-F-' | grep -E '^([0-9A-F]{2}-){5}[0-9A-F]{2}$' | sort -u | jq -R . | jq -sc . )
+echo "fleet_hosts=$FLEET_HOSTS_JSON ips=$FLEET_IPS_JSON macs=$FLEET_MACS_JSON"
  
 curl -k -sS --fail-with-body \
   -H "Authorization: ApiKey ${ELASTIC_API_KEY}" \
@@ -119,11 +139,15 @@ curl -k -sS --fail-with-body \
          "filter":[{"terms":{"kibana.alert.workflow_status":["open","acknowledged"]}}],
          "minimum_should_match":1,
          "should":[
-           {"exists":{"field":"host.name"}},
+           {"terms":{"host.name":'"${FLEET_HOSTS_JSON}"'}},
+           {"terms":{"host.mac":'"${FLEET_MACS_JSON}"'}},
            {"terms":{"destination.ip":'"${FLEET_IPS_JSON}"'}},
-           {"terms":{"source.ip":'"${FLEET_IPS_JSON}"'}}
+           {"terms":{"source.ip":'"${FLEET_IPS_JSON}"'}},
+           {"terms":{"destination.mac":'"${FLEET_MACS_JSON}"'}},
+           {"terms":{"source.mac":'"${FLEET_MACS_JSON}"'}}
          ]}},
-       "_source":["@timestamp","host.name","source.ip","destination.ip",
+       "_source":["@timestamp","host.name","host.mac",
+                  "source.ip","destination.ip","source.mac","destination.mac",
                   "event.category","kibana.alert.uuid",
                   "kibana.alert.rule.name","kibana.alert.severity",
                   "kibana.alert.reason"]}' > /tmp/alert-poll.json
@@ -133,16 +157,26 @@ curl -k -sS --fail-with-body \
 ```bash
 set -a; . /etc/openclaw/siem/siem.env; set +a
  
-# Build the set of fleet node IPs from the MCP registry (and any
-# IP_NODE_OVERRIDES). Network alerts are retrieved only when they touch one of
-# these; host-based alerts (with host.name) are unaffected. Empty -> [] -> only
-# host-based alerts are retrieved.
-FLEET_IPS_JSON=$( { openclaw config get mcp.servers \
-    | jq -r 'to_entries[] | select(.value.url)
+# Fleet identifiers for routable-only scoping, sourced from the v0.2 binding
+# table (hostname / ips / macs per node) unioned with the v0.1 MCP registry and
+# overrides. The poll pulls only alerts carrying one of these, so unroutable
+# noise never consumes the page budget. Any empty set simply contributes
+# nothing; if ALL are empty (no nodes known) the poll returns nothing, which is
+# correct — there is nowhere to dispatch.
+BINDINGS="${POLL_BINDINGS:-$HOME/.openclaw/workspace/state/bindings.json}"
+FLEET_HOSTS_JSON=$( { jq -r '.[].hostname // empty' "$BINDINGS" 2>/dev/null; \
+    openclaw config get mcp.servers | jq -r 'keys[]'; \
+    printf '%s\n' "${HOST_NODE_OVERRIDES:-}" | tr ',' '\n' | cut -d= -f1; \
+  } | sed '/^$/d' | sort -u | jq -R . | jq -sc . )
+FLEET_IPS_JSON=$( { jq -r '.[].ips[]? // empty' "$BINDINGS" 2>/dev/null; \
+    openclaw config get mcp.servers | jq -r 'to_entries[] | select(.value.url)
              | (.value.url | capture("//(?<ip>[0-9]{1,3}(\\.[0-9]{1,3}){3}):")).ip'; \
     printf '%s\n' "${IP_NODE_OVERRIDES:-}" | tr ',' '\n' | cut -d= -f1; \
   } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u | jq -R . | jq -sc . )
-echo "fleet_ips=$FLEET_IPS_JSON"
+# MACs normalised to the SIEM's format: UPPERCASE, hyphen-separated (e.g. 66-D6-A7-99-30-79).
+FLEET_MACS_JSON=$( jq -r '.[].macs[]? // empty' "$BINDINGS" 2>/dev/null \
+  | tr 'a-f:' 'A-F-' | grep -E '^([0-9A-F]{2}-){5}[0-9A-F]{2}$' | sort -u | jq -R . | jq -sc . )
+echo "fleet_hosts=$FLEET_HOSTS_JSON ips=$FLEET_IPS_JSON macs=$FLEET_MACS_JSON"
  
 curl -k -sS --fail-with-body \
   -H "Authorization: ApiKey ${ELASTIC_API_KEY}" \
@@ -157,11 +191,15 @@ curl -k -sS --fail-with-body \
          ],
          "minimum_should_match":1,
          "should":[
-           {"exists":{"field":"host.name"}},
+           {"terms":{"host.name":'"${FLEET_HOSTS_JSON}"'}},
+           {"terms":{"host.mac":'"${FLEET_MACS_JSON}"'}},
            {"terms":{"destination.ip":'"${FLEET_IPS_JSON}"'}},
-           {"terms":{"source.ip":'"${FLEET_IPS_JSON}"'}}
+           {"terms":{"source.ip":'"${FLEET_IPS_JSON}"'}},
+           {"terms":{"destination.mac":'"${FLEET_MACS_JSON}"'}},
+           {"terms":{"source.mac":'"${FLEET_MACS_JSON}"'}}
          ]}},
-       "_source":["@timestamp","host.name","source.ip","destination.ip",
+       "_source":["@timestamp","host.name","host.mac",
+                  "source.ip","destination.ip","source.mac","destination.mac",
                   "event.category","kibana.alert.uuid",
                   "kibana.alert.rule.name","kibana.alert.severity",
                   "kibana.alert.reason"]}' > /tmp/alert-poll.json
@@ -198,13 +236,24 @@ support that reasoning.
  
 **Command:**
 ```bash
-jq -r '[.hits.hits[]
+# MAC -> hostname map from the binding table, keyed in the SIEM's MAC format
+# (uppercase, hyphen-separated), so a MAC-only alert resolves to its node.
+BINDINGS="${POLL_BINDINGS:-$HOME/.openclaw/workspace/state/bindings.json}"
+MAC2HOST_JSON=$(jq -c '[ .[] | . as $n | ($n.macs[]? // empty)
+    | {key:(.|ascii_upcase|gsub(":";"-")), value:$n.hostname} ] | from_entries' \
+  "$BINDINGS" 2>/dev/null || echo '{}')
+
+jq -r --argjson mac2host "$MAC2HOST_JSON" '[.hits.hits[]
+        | ( (._source.host.mac // ._source.destination.mac // ._source.source.mac // "")
+            | ascii_upcase | gsub(":";"-") ) as $mac
         | {id: ._id,
            ts: ._source["@timestamp"],
            asset: (._source.host.name
+                   // $mac2host[$mac]
                    // ._source.destination.ip
                    // ._source.source.ip // "unknown"),
            kind: (if ._source.host.name then "host"
+                  elif $mac2host[$mac] then "host-mac"
                   elif ._source.destination.ip then "dst-ip"
                   elif ._source.source.ip then "src-ip"
                   else "unknown" end),
@@ -267,6 +316,13 @@ paths, chosen by the asset `kind`:
 **Host-based (`kind = host`).** Nodes are registered under a server name equal
 to the host's `host.name` value (Section 3.5), so resolution is a direct
 lookup. For an asset key `web-01`, the target is the MCP server named `web-01`.
+
+**Host-by-MAC (`kind = host-mac`).** The alert has no `host.name` but carries a
+fleet MAC. Section 3 has already mapped that MAC to the node's hostname via the
+binding table, so the asset key is a hostname and resolves exactly as the
+host-based case. This realises the `host.name → MAC → IP` precedence: a MAC
+match is treated as a (weaker) hostname identification, never as a direct
+dispatch target of its own.
  
 **Network-based (`kind = dst-ip` or `src-ip`).** The alert has no host, only
 IPs. Each node's `mcp.servers` URL already contains that node's IP

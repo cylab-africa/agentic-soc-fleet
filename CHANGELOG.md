@@ -19,6 +19,17 @@ certificates (3-year default), outbound polling that removes inbound listeners
 from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
 
 ### Added
+- **Routable-only SIEM poll scoping.** `soc-alert-poll` now scopes the poll
+  query to alerts that carry a known fleet identifier — `host.name`, node IP
+  (`source.ip`/`destination.ip`), or node MAC (`host.mac`/`source.mac`/
+  `destination.mac`) — instead of pulling every alert that merely had a
+  `host.name`. Identifier sets are sourced from the v0.2 binding table unioned
+  with the v0.1 registry/overrides; MACs are matched in the SIEM's format
+  (uppercase hyphen-separated, e.g. `66-D6-A7-99-30-79`) with binding values
+  normalised to match. Asset resolution gains a `host.name → MAC → IP`
+  precedence (a MAC maps to the node's hostname via the binding table), so the
+  query filter and the router use the same identifier set. This stops
+  unroutable noise from consuming the 200-alert page budget.
 - **Registration (enrollment) flow** (`transport/registration/`): server-TLS
   enrollment where a node generates its key/CSR locally, authenticates with an
   operator-set enrollment secret, and receives the fleet CA plus a

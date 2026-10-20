@@ -353,6 +353,43 @@ A security node can also run natively on Windows 10/11 or Windows Server (2016+)
 > (scheduled task) or relocate the log with `-LogFileName` to a directory where
 > the firewall service (`mpssvc`) keeps write and the node account has read.
 
+### Install Mode: Native PowerShell (not Windows Hub)
+
+The fleet uses the **native PowerShell installer**, which runs the OpenClaw
+Gateway directly on Windows as a Scheduled Task — no WSL:
+
+```powershell
+iwr -useb https://openclaw.ai/install.ps1 | iex
+openclaw --version
+openclaw gateway status --json
+```
+
+> **Do not use Windows Hub "Set up locally".** The OpenClaw desktop app
+> (OpenClaw Companion / Windows Hub) is a native app, but its *Set up locally*
+> path provisions an app-owned `OpenClawGateway` **WSL distro** and runs the
+> Gateway there. On a native node that creates a **second Gateway** competing
+> for port 18789, and the agent workspace would live inside the distro rather
+> than at `%USERPROFILE%\.openclaw\workspace`, where the fleet's installer and
+> skills expect it. If the Hub is installed for its tray/status view, point it
+> at the existing native Gateway instead.
+
+**Applying workspace edits.** `AGENTS.md`, `SOUL.md`, and `USER.md` are loaded
+at the start of every session, and the node starts a new agent session per
+directive, so edits to workspace `.md` files (including `skills/*/SKILL.md`)
+take effect on the next investigation without a restart. For config changes
+(`openclaw.json`) or a session that does not pick up an edit, restart the
+Gateway — the documented native sequence is stop, then start:
+
+```powershell
+schtasks /end /tn "OpenClaw Gateway"
+openclaw gateway start
+openclaw gateway status --json
+```
+
+After an OpenClaw update, refresh the launcher with
+`openclaw gateway install --force`; `openclaw doctor --fix` repairs a disabled
+task. See the [OpenClaw Windows docs](https://docs.openclaw.ai/platforms/windows).
+
 ### Tooling Prerequisites (Windows)
 
 Windows built-ins cover most of triage, scanning, and remediation with no install required: PowerShell 5.1+, `Get-NetTCPConnection`, `Get-WinEvent`, `Get-Service` / `Get-CimInstance`, `Get-NetFirewallRule`, `Get-ScheduledTask`, `Get-FileHash`, `Get-AuthenticodeSignature`, `sfc` / `DISM`, and Microsoft Defender (`Get-MpComputerStatus`, `Start-MpScan`, `Get-MpThreat`). Update Defender signatures once with `Update-MpSignature`. Node.js is provided by the OpenClaw install and is not installed separately.

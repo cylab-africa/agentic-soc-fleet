@@ -1,8 +1,10 @@
 # In-place upgrade: v0.1.1 → v0.2 (`v0.2-dev`)
 
 Step-by-step upgrade of a running **v0.1.1** fleet to the `v0.2-dev` feature
-set. Every step is additive or a file swap with a backup, and the v0.1 push
-path keeps running throughout, so the fleet never loses its live alert flow.
+set. **The orchestrator and nodes need no git** — they receive prebuilt bundles
+by `scp` and unpack them with `tar` (Ubuntu) or `Expand-Archive` (Windows).
+Every step is additive or a file swap with a backup, and the v0.1 push path
+keeps running throughout.
 
 ## What changes
 
@@ -18,7 +20,7 @@ path keeps running throughout, so the fleet never loses its live alert flow.
 > **Dispatch is still v0.1 push in `v0.2-dev`.** `soc-alert-poll` routes and
 > pushes to `:8771` as before; it does not enqueue yet. Keep each node's v0.1
 > `openclaw-node-mcp` service running — it is still the live alert path. The
-> poll path receives only directives you enqueue manually (Step 6), so running
+> poll path receives only directives you enqueue manually (Step 7), so running
 > both on a node does not duplicate investigations.
 
 Placeholders: `<ORCH_IP>`, `<ORCH_USER>` (orchestrator service account),
@@ -26,19 +28,45 @@ Placeholders: `<ORCH_IP>`, `<ORCH_USER>` (orchestrator service account),
 
 ---
 
-## Step 0 — Prepare (build host)
+## Step 0 — Build the bundles (build host only)
+
+On any machine with a clone of the repo (not the orchestrator or nodes):
 
 ```bash
-git fetch origin && git checkout v0.2-dev
-tar czf v02-transport.tgz transport/common transport/registration
+git fetch origin
+deploy/make-upgrade-bundles.sh origin/v0.2-dev dist
 ```
 
-Copy `v02-transport.tgz`, `transport/report-sink/server.js`, and the two skill
-files below to each target as the steps require.
+This writes `dist/v0.2-<sha>/` containing:
+
+| Bundle | Target | Contents |
+|---|---|---|
+| `orchestrator.tgz` | Orchestrator | `report-sink/server.js`, `skills/soc-alert-poll/SKILL.md`, `openclaw-v02/{common,registration}/` (registration server, poll server, enqueue helper) |
+| `ubuntu-node.tgz` | Ubuntu nodes | `openclaw-v02/{common,registration}/` (register-node, poll-client) |
+| `windows-node.zip` | Windows nodes | same `openclaw-v02/` tree + `skills/sys-guard-triage/SKILL.md` |
+| `SHA256SUMS` | — | checksums for all three |
+
+Copy each bundle and `SHA256SUMS` to its target:
+
+```bash
+scp dist/v0.2-*/orchestrator.tgz dist/v0.2-*/SHA256SUMS <ORCH_USER>@<ORCH_IP>:~/
+scp dist/v0.2-*/ubuntu-node.tgz  dist/v0.2-*/SHA256SUMS <NODE_USER>@<UBUNTU_NODE_IP>:~/
+scp dist/v0.2-*/windows-node.zip dist/v0.2-*/SHA256SUMS sysadmin@<WINDOWS_NODE_IP>:/Users/sysadmin/
+```
+
+You will also transfer the enrollment secret (created in Step 4c) to each node
+over a trusted channel.
 
 ---
 
-## Step 1 — Back up (orchestrator)
+## Step 1 — Verify and stage (orchestrator)
+
+```bash
+cd ~ && sha256sum -c --ignore-missing SHA256SUMS      # expect: orchestrator.tgz: OK
+mkdir -p ~/v02-bundle && tar xzf orchestrator.tgz -C ~/v02-bundle
+```
+
+**Back up** the files being replaced:
 
 ```bash
 B=~/v01-backup-$(date +%Y%m%d); mkdir -p "$B"
@@ -52,7 +80,7 @@ cp ~/.openclaw/workspace/state/{alert-cursor,inflight}.json  "$B/" 2>/dev/null
 ## Step 2 — Report-sink retry/backfill (orchestrator)
 
 ```bash
-cp server.js ~/openclaw-report-sink/server.js       # from transport/report-sink/
+cp ~/v02-bundle/report-sink/server.js ~/openclaw-report-sink/server.js
 sudo mkdir -p /var/lib/openclaw/dashboard-pending
 sudo chown <ORCH_USER>: /var/lib/openclaw/dashboard-pending
 ```
@@ -73,7 +101,7 @@ journalctl -u openclaw-report-sink -n 5    # expect "report-sink on :8770"
 ## Step 3 — Routable-only poll scoping (orchestrator)
 
 ```bash
-cp SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md   # workspace/orchestrator/skills/soc-alert-poll/
+cp ~/v02-bundle/skills/soc-alert-poll/SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
 ```
 
 No restart — the agent reads the skill each run. On the next hourly poll the run
@@ -92,18 +120,17 @@ registered nodes are no longer pulled (they previously surfaced as
 
 ## Step 4 — Registration and poll servers (orchestrator)
 
-**4a. Install the code and dependency.**
+**4a. Install the code and dependency.** `npm` is already present from the
+v0.1 install:
 
 ```bash
-mkdir -p ~/openclaw-v02 && tar xzf v02-transport.tgz -C ~/openclaw-v02 --strip-components=1
+cp -r ~/v02-bundle/openclaw-v02 ~/openclaw-v02
 cd ~/openclaw-v02 && npm init -y >/dev/null && npm install express@^4.19.0
 ```
 
-This yields `~/openclaw-v02/{common,registration}/`.
-
 **4b. Fleet CA on the orchestrator.** The registration server signs client
 certificates, so it needs the CA **key**. If the CA lives on a separate
-provisioning host, copy it over a trusted channel:
+provisioning host, copy it over a trusted channel, then:
 
 ```bash
 sudo mkdir -p /etc/openclaw/ca
@@ -176,12 +203,15 @@ openssl x509 -in /etc/openclaw/mcp-tls/orchestrator.crt -noout -fingerprint -sha
 
 ## Step 5 — Ubuntu node
 
-**5a. Install the code** in a tree that mirrors `transport/` (the poll client
-imports `../common/` and calls `../node-mcp/report-client.js`). Reuse the node's
-already-substituted v0.1 report client:
+**5a. Verify and install.** The poll client imports `../common/` and calls
+`../node-mcp/report-client.js`, so the tree must keep `registration/`,
+`common/`, and `node-mcp/` as siblings. Reuse the node's already-configured
+v0.1 report client:
 
 ```bash
-mkdir -p ~/openclaw-v02/node-mcp && tar xzf v02-transport.tgz -C ~/openclaw-v02 --strip-components=1
+cd ~ && sha256sum -c --ignore-missing SHA256SUMS      # expect: ubuntu-node.tgz: OK
+tar xzf ubuntu-node.tgz -C ~                           # creates ~/openclaw-v02/{common,registration}
+mkdir -p ~/openclaw-v02/node-mcp
 cp ~/openclaw-node-mcp/report-client.js ~/openclaw-v02/node-mcp/
 ```
 
@@ -193,8 +223,7 @@ sudo install -d -m 700 -o <NODE_USER> /etc/openclaw/mcp-tls-v02
 sudo install -m 600 -o <NODE_USER> /etc/openclaw/mcp-tls/report-ingest.token /etc/openclaw/mcp-tls-v02/
 ```
 
-**5c. Enroll once.** Copy the enrollment secret to the node over a trusted
-channel, enroll, then delete it (it is only for first contact):
+**5c. Enroll once.** With the enrollment secret copied to `~/enrollment.secret`:
 
 ```bash
 node ~/openclaw-v02/registration/register-node.js \
@@ -234,7 +263,16 @@ journalctl -u openclaw-poll-client -n 5    # expect "poll ok as node-…"
 
 ## Step 6 — Windows node (elevated PowerShell)
 
-**6a. Firewall-log read access** (skip if already done):
+**6a. Verify and unpack.**
+
+```powershell
+cd $env:USERPROFILE
+(Get-FileHash .\windows-node.zip -Algorithm SHA256).Hash.ToLower()
+Select-String windows-node.zip .\SHA256SUMS            # hashes must match
+Expand-Archive .\windows-node.zip -DestinationPath .\v02-bundle -Force
+```
+
+**6b. Firewall-log read access** (skip if already done):
 
 ```powershell
 Set-NetFirewallProfile -Profile Domain,Private,Public -LogBlocked True -LogAllowed True -LogMaxSize 32767
@@ -242,25 +280,25 @@ icacls C:\Windows\System32\LogFiles\Firewall\pfirewall.log /grant sysadmin:R
 icacls C:\Windows\System32\LogFiles\Firewall /grant "sysadmin:(OI)(CI)R"
 ```
 
-**6b. Updated triage skill.** Back up, then copy
-`workspace/security-node-windows/skills/sys-guard-triage/SKILL.md` over:
+**6c. Updated triage skill** (back up first; takes effect on the next
+investigation — no Gateway restart needed):
 
 ```powershell
 $sk = "$env:USERPROFILE\.openclaw\workspace\skills\sys-guard-triage\SKILL.md"
 Copy-Item $sk "$sk.v01.bak"
-# then scp/copy the new SKILL.md to $sk
+Copy-Item .\v02-bundle\skills\sys-guard-triage\SKILL.md $sk -Force
 ```
 
-**6c. Install the code** (same sibling layout as Step 5a):
+**6d. Install the code** (sibling layout, as in 5a):
 
 ```powershell
 $V = "$env:USERPROFILE\openclaw-v02"
+Copy-Item .\v02-bundle\openclaw-v02 $V -Recurse -Force
 New-Item -ItemType Directory -Force "$V\node-mcp" | Out-Null
-tar -xzf v02-transport.tgz -C $V --strip-components=1
 Copy-Item "$env:USERPROFILE\openclaw-node-mcp\report-client.js" "$V\node-mcp\"
 ```
 
-**6d. Separate v0.2 TLS dir:**
+**6e. Separate v0.2 TLS dir:**
 
 ```powershell
 $T = 'C:\ProgramData\openclaw\mcp-tls-v02'
@@ -269,19 +307,19 @@ icacls $T /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" 
 Copy-Item C:\ProgramData\openclaw\mcp-tls\report-ingest.token $T\
 ```
 
-**6e. OpenSSL.** `register-node.js` shells out to `openssl`, which Windows does
+**6f. OpenSSL.** `register-node.js` shells out to `openssl`, which Windows does
 not ship. Check first:
 
 ```powershell
 openssl version
 ```
 
-If that fails, use the copy bundled with Git for Windows
-(`C:\Program Files\Git\usr\bin\openssl.exe`) by adding its directory to `PATH`
-for this session, or install OpenSSL — confirm the package id with
-`winget search openssl` before installing.
+If that fails and Git for Windows is not installed either, install OpenSSL —
+confirm the package id with `winget search openssl` before installing — and open
+a new PowerShell so it is on `PATH`.
 
-**6f. Enroll once**, then delete the secret:
+**6g. Enroll once**, with the enrollment secret copied to
+`C:\ProgramData\openclaw\enrollment.secret`:
 
 ```powershell
 node "$V\registration\register-node.js" `
@@ -292,7 +330,7 @@ node "$V\registration\register-node.js" `
 Remove-Item C:\ProgramData\openclaw\enrollment.secret
 ```
 
-**6g. Poll client as a Scheduled Task.**
+**6h. Poll client as a Scheduled Task.**
 
 ```powershell
 $node = (Get-Command node).Source
@@ -354,5 +392,5 @@ Copy-Item "$sk.v01.bak" $sk -Force
 ```
 
 The v0.1 TLS material, node servers, and push path were never modified, so
-nothing else needs restoring. The `mcp-tls-v02` dirs and `~/openclaw-v02` can be
-removed at leisure.
+nothing else needs restoring. The `mcp-tls-v02` dirs, `~/openclaw-v02`, and
+`~/v02-bundle` can be removed at leisure.

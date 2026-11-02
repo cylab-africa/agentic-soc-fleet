@@ -26,6 +26,12 @@ cp "$T/report-sink/server.js"                         "$O/report-sink/"
 cp "$W/orchestrator/skills/soc-alert-poll/SKILL.md"   "$O/skills/soc-alert-poll/"
 cp "$T/common/launcher.js"                            "$O/openclaw-v02/common/"
 cp "$T/registration/"{registration-server,poll-server,enqueue-directive}.js "$O/openclaw-v02/registration/"
+# ES-module package manifest: the v0.2 scripts use `import`, so Node must see
+# "type":"module" (a bare `npm init` omits it and the services fail to start).
+cat > "$O/openclaw-v02/package.json" <<'JSON'
+{ "name": "openclaw-v02-orchestrator", "private": true, "type": "module",
+  "dependencies": { "express": "^4.19.0" } }
+JSON
 tar czf "$DEST/orchestrator.tgz" -C "$O" .
 
 # --- Ubuntu node ---
@@ -33,6 +39,7 @@ U="$WORK/ubuntu"
 mkdir -p "$U/openclaw-v02/common" "$U/openclaw-v02/registration"
 cp "$T/common/launcher.js"                              "$U/openclaw-v02/common/"
 cp "$T/registration/"{register-node,poll-client}.js     "$U/openclaw-v02/registration/"
+printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$U/openclaw-v02/package.json"
 tar czf "$DEST/ubuntu-node.tgz" -C "$U" .
 
 # --- Windows node ---
@@ -41,6 +48,7 @@ mkdir -p "$N/openclaw-v02/common" "$N/openclaw-v02/registration" "$N/skills/sys-
 cp "$T/common/launcher.js"                              "$N/openclaw-v02/common/"
 cp "$T/registration/"{register-node,poll-client}.js     "$N/openclaw-v02/registration/"
 cp "$W/security-node-windows/skills/sys-guard-triage/SKILL.md" "$N/skills/sys-guard-triage/"
+printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$N/openclaw-v02/package.json"
 ( cd "$N" && zip -qr "$OLDPWD/$DEST/windows-node.zip" . )
 
 ( cd "$DEST" && shasum -a 256 orchestrator.tgz ubuntu-node.tgz windows-node.zip > SHA256SUMS )

@@ -121,11 +121,14 @@ registered nodes are no longer pulled (they previously surfaced as
 ## Step 4 — Registration and poll servers (orchestrator)
 
 **4a. Install the code and dependency.** `npm` is already present from the
-v0.1 install:
+v0.1 install. The bundle ships a `package.json` with `"type": "module"` (the
+scripts use ES-module `import`) and the `express` dependency — do **not** run
+`npm init`, which would replace it with one lacking `"type": "module"`:
 
 ```bash
 cp -r ~/v02-bundle/openclaw-v02 ~/openclaw-v02
-cd ~/openclaw-v02 && npm init -y >/dev/null && npm install express@^4.19.0
+cd ~/openclaw-v02 && npm install
+grep '"type"' package.json        # expect: "type": "module"
 ```
 
 **4b. Fleet CA on the orchestrator.** The registration server signs client

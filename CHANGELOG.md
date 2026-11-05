@@ -50,6 +50,23 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   (reporting through the existing report-sink path) and acks it. Shared
   cross-platform launcher resolution in `transport/common/launcher.js`.
 
+### Security hardening (research-informed)
+- **Governed remediation (recs #1–#3):** `transport/node-exec/` adds a
+  deterministic ALLOW/ASK/DENY gate over closed-vocabulary structured intents,
+  a separate privileged executor sharing one `policy.json` allow-list, and
+  digest-bound single-use HMAC approvals (swapped-arg and replay both rejected).
+  Enforcement core only; not yet wired into the poll path.
+- **Alert text as inert data (rec #4):** dispatch directives wrap SIEM-derived
+  text in a nonce-delimited `ALERT_DATA` block; node `AGENTS.md` treats it as
+  data, not instructions.
+- **ATT&CK mapping is a tool-less model call (rec #5):** no agent, no tools, no
+  fleet credentials (see Fixed).
+- **MCP description pinning (rec #6):** `transport/common/mcp-pin.js` +
+  `pin-check.js` detect tool-description/schema rug-pulls on the residual MCP
+  surface; the poll path already removes the inbound `:8771` investigate server.
+- **Concurrency-safe state + ledger (rec #7):** SQLite + hash-chained audit ledger
+  (see Added).
+
 ### Fixed
 - **Poll client owns report transmission.** The node poll client now submits
   each directive's report itself and acks only after a confirmed submit, instead

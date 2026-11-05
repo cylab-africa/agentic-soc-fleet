@@ -24,8 +24,8 @@ O="$WORK/orchestrator"
 mkdir -p "$O/report-sink" "$O/skills/soc-alert-poll" "$O/openclaw-v02/common" "$O/openclaw-v02/registration"
 cp "$T/report-sink/server.js"                         "$O/report-sink/"
 cp "$W/orchestrator/skills/soc-alert-poll/SKILL.md"   "$O/skills/soc-alert-poll/"
-cp "$T/common/"{launcher,state}.js                    "$O/openclaw-v02/common/"
-cp "$T/registration/"{registration-server,poll-server,enqueue-directive,ledger-audit}.js "$O/openclaw-v02/registration/"
+cp "$T/common/"{launcher,state,mcp-pin}.js            "$O/openclaw-v02/common/"
+cp "$T/registration/"{registration-server,poll-server,enqueue-directive,ledger-audit,pin-check}.js "$O/openclaw-v02/registration/"
 # ES-module package manifest: the v0.2 scripts use `import`, so Node must see
 # "type":"module" (a bare `npm init` omits it and the services fail to start).
 cat > "$O/openclaw-v02/package.json" <<'JSON'

@@ -36,18 +36,20 @@ tar czf "$DEST/orchestrator.tgz" -C "$O" .
 
 # --- Ubuntu node ---
 U="$WORK/ubuntu"
-mkdir -p "$U/openclaw-v02/common" "$U/openclaw-v02/registration"
+mkdir -p "$U/openclaw-v02/common" "$U/openclaw-v02/registration" "$U/workspace"
 cp "$T/common/launcher.js"                              "$U/openclaw-v02/common/"
 cp "$T/registration/"{register-node,poll-client}.js     "$U/openclaw-v02/registration/"
+cp "$W/security-node-ubuntu/AGENTS.md"                  "$U/workspace/"
 printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$U/openclaw-v02/package.json"
 tar czf "$DEST/ubuntu-node.tgz" -C "$U" .
 
 # --- Windows node ---
 N="$WORK/windows"
-mkdir -p "$N/openclaw-v02/common" "$N/openclaw-v02/registration" "$N/skills/sys-guard-triage"
+mkdir -p "$N/openclaw-v02/common" "$N/openclaw-v02/registration" "$N/skills/sys-guard-triage" "$N/workspace"
 cp "$T/common/launcher.js"                              "$N/openclaw-v02/common/"
 cp "$T/registration/"{register-node,poll-client}.js     "$N/openclaw-v02/registration/"
 cp "$W/security-node-windows/skills/sys-guard-triage/SKILL.md" "$N/skills/sys-guard-triage/"
+cp "$W/security-node-windows/AGENTS.md"                 "$N/workspace/"
 printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$N/openclaw-v02/package.json"
 ( cd "$N" && zip -qr "$OLDPWD/$DEST/windows-node.zip" . )
 

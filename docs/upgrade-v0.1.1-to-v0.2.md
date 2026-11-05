@@ -521,7 +521,15 @@ Set-ScheduledTask -TaskName 'OpenClaw Gateway' -Principal $p `
 Start-ScheduledTask -TaskName 'OpenClaw Gateway'
 ```
 
-If the task already carried a stored password (an earlier `-Password`
+Convert the v0.1 node-MCP task the same way. It already has a startup
+trigger:
+
+```powershell
+Set-ScheduledTask -TaskName 'openclaw-node-mcp' -Principal $p
+(Get-ScheduledTask -TaskName 'openclaw-node-mcp').Principal.LogonType   # expect: S4U
+```
+
+If a task already carried a stored password (an earlier `-Password`
 registration), changing the principal to S4U removes it.
 
 What S4U does not give the task: Windows **network credentials** and access to

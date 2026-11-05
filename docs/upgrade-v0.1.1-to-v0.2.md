@@ -387,7 +387,14 @@ account:
 id -nG | grep -wo -e adm -e systemd-journal       # both listed
 tail -n1 /var/log/auth.log && journalctl -n1 --no-pager   # readable without sudo
 openclaw gateway status && systemctl status openclaw-node-mcp --no-pager | head -3
+loginctl show-user "$USER" -p Linger                      # expect Linger=yes
 ```
+
+The Linux equivalent of 6a needs no password either. System units such as
+`openclaw-node-mcp` and `openclaw-poll-client` run as `User=<NODE_USER>`, and
+systemd starts them at boot. If the Gateway is a systemd **user** unit, lingering
+keeps it running without a login. If the check above shows `Linger=no`, enable
+it with `sudo loginctl enable-linger <NODE_USER>`.
 
 What changes for investigations: the skills run privileged steps as
 `sudo -n`, which now fails fast; the agent records "elevated access
@@ -496,25 +503,38 @@ Administrator password is stored anywhere.
 **6a. Keep the Gateway running when nobody is logged on** *(admin)*. If the
 OpenClaw Gateway task has only a logon trigger, the Gateway stops whenever the
 account logs off, and every dispatch fails with `ECONNREFUSED` at
-`127.0.0.1:18789`. Find the task, then give it a startup trigger and store the
-account's password so it runs whether or not the user is logged on:
+`127.0.0.1:18789`. Run it as an **S4U** task with boot and logon triggers. S4U
+runs the task as `sysadmin` whether or not anyone is logged on, and **no
+password is stored**. Current OpenClaw releases use this design for the managed
+Gateway task, so this step mainly converts an older interactive-only task. You
+register it from the elevated session because an over-the-shoulder UAC session
+runs as the Administrator, not as `sysadmin`:
 
 ```powershell
-Get-ScheduledTask | Where-Object TaskName -like '*OpenClaw*' | Select TaskName, State
-Set-ScheduledTask -TaskName 'OpenClaw Gateway' -Trigger (New-ScheduledTaskTrigger -AtStartup) `
-  -User "$env:COMPUTERNAME\sysadmin" -Password (Read-Host 'sysadmin password')
+$U = "$env:COMPUTERNAME\sysadmin"
+Get-ScheduledTask | Where-Object TaskName -like '*OpenClaw*' |
+  Select TaskName, State, @{n='LogonType';e={$_.Principal.LogonType}}, @{n='User';e={$_.Principal.UserId}}
+$p = New-ScheduledTaskPrincipal -UserId $U -LogonType S4U
+Set-ScheduledTask -TaskName 'OpenClaw Gateway' -Principal $p `
+  -Trigger @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $U))
+(Get-ScheduledTask -TaskName 'OpenClaw Gateway').Principal.LogonType    # expect: S4U
 Start-ScheduledTask -TaskName 'OpenClaw Gateway'
 ```
 
-`-Password` stores the node account's **own** logon password (not the
-Administrator password) in the Task Scheduler credential store. That is what
-"run whether the user is logged on or not" requires.
+If the task already carried a stored password (an earlier `-Password`
+registration), changing the principal to S4U removes it.
 
-If the task then fails with `0x80070569` (logon type not granted), give the
-account **Log on as a batch job** (`secpol.msc` → Local Policies → User Rights
-Assignment) and start the task again. Verify by signing the account out and
-checking from another session that `openclaw gateway status` still reports it
-running.
+What S4U does not give the task: Windows **network credentials** and access to
+EFS-**encrypted files**. The fleet needs neither. The Gateway's model calls and
+the poll client's mutual-TLS connection are ordinary outbound TLS and are not
+affected. Only SMB shares or domain-authenticated resources would fail.
+
+If the task fails with `0x80070569` (logon type not granted), give `sysadmin`
+**Log on as a batch job** (`secpol.msc` → Local Policies → User Rights
+Assignment) and start it again. Verify by signing the account out, then from
+another session check that `openclaw gateway status --json` still reports it
+running. After an OpenClaw update or `openclaw gateway install --force`,
+re-check that `LogonType` is still `S4U`.
 
 **6b. Unpack.**
 
@@ -614,7 +634,7 @@ Remove-Item C:\ProgramData\openclaw\enrollment.secret
 ```
 
 **6j. Poll client as a Scheduled Task** *(admin to register; runs as the node
-account at startup)*:
+account at startup, S4U, no stored password)*:
 
 ```powershell
 $node = (Get-Command node).Source
@@ -629,8 +649,8 @@ $a = New-ScheduledTaskAction -Execute 'powershell.exe' `
        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$V\start-poll-client.ps1`""
 $t = New-ScheduledTaskTrigger -AtStartup
 $s = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
-Register-ScheduledTask -TaskName openclaw-poll-client -Action $a -Trigger $t -Settings $s `
-  -User "$env:COMPUTERNAME\sysadmin" -Password (Read-Host 'sysadmin password')
+$p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\sysadmin" -LogonType S4U    # no stored password (see 6a)
+Register-ScheduledTask -TaskName openclaw-poll-client -Action $a -Trigger $t -Settings $s -Principal $p
 Start-ScheduledTask -TaskName openclaw-poll-client
 ```
 

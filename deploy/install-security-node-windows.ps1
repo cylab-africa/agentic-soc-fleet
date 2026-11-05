@@ -118,8 +118,6 @@ $CLIENT_INVOKE_TOKEN = Prompt-OrGenerate "This node's invoke token (register it 
 $REPORT_INGEST_TOKEN = Prompt-Secret 'Report-ingest token (the shared secret from the orchestrator)'
 if ([string]::IsNullOrWhiteSpace($ORCHESTRATOR_IP)) { Die 'ORCHESTRATOR_IP is required.' }
 
-# service-account password: blank => task runs only while that user is logged on
-$svcPwd = Prompt-Secret "Password for $SERVICE_USER (blank = run only when logged on)"
 
 $INSTALL_MEMORY = Confirm-Step 'Install the memory-forensics toolchain (WinPMEM + Volatility 3)?'
 
@@ -246,15 +244,12 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
   -StartWhenAvailable
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 
-if ([string]::IsNullOrWhiteSpace($svcPwd)) {
-  Warn "No password given: task runs as $SERVICE_USER only while that user is logged on (LogonType Interactive)."
-  $principalTask = New-ScheduledTaskPrincipal -UserId $SERVICE_USER -LogonType Interactive -RunLevel Highest
-  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
-    -Settings $settings -Principal $principalTask | Out-Null
-} else {
-  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
-    -Settings $settings -User $SERVICE_USER -Password $svcPwd -RunLevel Highest | Out-Null
-}
+# S4U: runs as $SERVICE_USER at boot whether or not anyone is logged on, with no
+# stored password (no Windows network credentials / EFS access, which the node
+# server does not need). Requires "Log on as a batch job" for the account.
+$principalTask = New-ScheduledTaskPrincipal -UserId $SERVICE_USER -LogonType S4U
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
+  -Settings $settings -Principal $principalTask | Out-Null
 Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 2
 $state = (Get-ScheduledTask -TaskName $taskName).State

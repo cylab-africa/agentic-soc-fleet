@@ -67,6 +67,12 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   the orchestrator, so it needs the operator's sudo password. Installs dry-run;
   remediation dispatch over the poll path is not wired yet. Shared logic moved
   to `exec-core.js`.
+- **No stored passwords on Windows:** the Gateway, poll-client, and
+  node-MCP scheduled tasks run as the node account with the **S4U** logon type
+  (boot trigger, no stored password), the design OpenClaw itself uses for the
+  managed Gateway task. The installer no longer prompts for the account
+  password. Linux units already need none; the guide checks lingering for a
+  user-unit Gateway.
 - **Optional sudo hardening:** the upgrade guide recommends
   `Defaults:<NODE_USER> timestamp_timeout=0`, since the operator and the agent
   share the node account.

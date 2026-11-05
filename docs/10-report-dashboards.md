@@ -178,40 +178,50 @@ not just the preview, is the evidence.
 
 The orchestrator can map each report to **MITRE ATT&CK Enterprise** before it is
 shipped, so the dashboards pivot findings by tactic and technique. This is an
-LLM step, not a lookup: when a report arrives, the report-sink runs an
-orchestrator agent turn with the [`attack-map`](../workspace/orchestrator/skills/attack-map/SKILL.md)
-skill, which maps the report's findings to techniques and its response steps to
-mitigations, emitting a strict JSON object. The sink validates the IDs, attaches
-them to the document as the `attack.*` fields above, and then indexes it.
+LLM step, not a lookup, but it is a **direct, tool-less model call** — not an
+agent turn. The report-sink sends the report as the *user* message of a
+chat-completion whose *system* message carries the mapping instructions, with
+**no tools, no filesystem, and no fleet credentials**. The report text (which
+can echo attacker-controlled host content) is therefore classified as data, not
+executed as instructions: a prompt injection in a finding can at worst corrupt
+its own labels, which the ID sanitiser discards. The sink validates the returned
+IDs and attaches them as the `attack.*` fields above. (The instructions mirror
+[`attack-map/SKILL.md`](../workspace/orchestrator/skills/attack-map/SKILL.md),
+kept as the reference prompt.)
 
 It is **off by default** and depends on dashboard shipping (the mapping has
-nowhere to go otherwise). Enable it by adding to the report-sink service:
+nowhere to go otherwise). Enable it by adding to the report-sink service,
+pointing it at the LiteLLM/OpenAI-compatible gateway with a scoped key:
 
 ```ini
 Environment=ATTACK_MAP_ENABLED=1
-Environment=OPENCLAW_BIN=/usr/bin/openclaw   # path to the orchestrator's openclaw binary
-Environment=ATTACK_MAP_TIMEOUT_MS=120000     # per-report budget (default 120s)
+Environment=ATTACK_MAP_API_URL=<GATEWAY_URL>/v1/chat/completions
+Environment=ATTACK_MAP_API_KEY_FILE=/etc/openclaw/mcp-tls/attack-map.apikey
+Environment=ATTACK_MAP_MODEL=gpt-6-luna       # default gpt-6-luna
+Environment=ATTACK_MAP_TIMEOUT_MS=60000       # per-report budget (default 60s)
 ```
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl restart openclaw-report-sink
-journalctl -u openclaw-report-sink -n 5   # expect: "ATT&CK mapping enabled (skill attack-map ...)"
+journalctl -u openclaw-report-sink -n 5   # expect: "ATT&CK mapping enabled (direct model call, ...)"
 ```
 
 Behaviour and guarantees:
 
 - **Off the ack path.** The node is acknowledged as soon as the spool file is
-  written; the agent turn and shipping happen afterward, so mapping never blocks
+  written; the model call and shipping happen afterward, so mapping never blocks
   the node's `submit_report`.
-- **Fail-open.** A spawn error, a timeout, or unparseable/empty JSON is logged
+- **No execution surface.** The call has no tools and no credentials other than
+  the model API key, so report content cannot drive any action.
+- **Fail-open.** A non-2xx response, a timeout, or unparseable JSON is logged
   and the report still ships — just without `attack.*` fields. The spool file
   remains the source of truth regardless.
-- **Precision over recall.** The skill is instructed to omit uncertain mappings
-  rather than invent technique IDs, and to skip alerts the node judged
-  uncorroborated, false-positive, or attributable to the fleet's own automation.
-  A benign report correctly yields no techniques.
-- **Cost.** One small agent turn per report. Bound it with `ATTACK_MAP_TIMEOUT_MS`
-  and leave the feature off on cost-sensitive deployments.
+- **Precision over recall.** The prompt omits uncertain mappings rather than
+  inventing technique IDs, and skips alerts the report judged uncorroborated,
+  false-positive, or attributable to the fleet's own automation. A benign report
+  correctly yields no techniques.
+- **Cost.** One small completion per report (no agent context). Bound it with
+  `ATTACK_MAP_TIMEOUT_MS` and leave the feature off on cost-sensitive deployments.
 
 **Making the fields appear in Kibana.** The index template (Section 2) maps the
 `attack.*` fields, but a template only applies to **newly created** indices. If

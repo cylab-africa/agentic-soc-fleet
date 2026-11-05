@@ -92,10 +92,12 @@ Environment=NODE_EXTRA_CA_CERTS=/etc/openclaw/mcp-tls/ca.crt
 #Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/openclaw/mcp-tls/dashboard-ingest.apikey
 #Environment=DASHBOARD_INDEX=agentic-soc-reports
 # Optional MITRE ATT&CK mapping of each report before shipping (needs dashboard
-# shipping above; runs an orchestrator agent turn per report) — see docs/10:
+# shipping above; a direct, tool-less model call per report) — see docs/10:
 #Environment=ATTACK_MAP_ENABLED=1
-#Environment=OPENCLAW_BIN=$(command -v openclaw)
-#Environment=ATTACK_MAP_TIMEOUT_MS=120000
+#Environment=ATTACK_MAP_API_URL=<LITELLM_GATEWAY_URL>/v1/chat/completions
+#Environment=ATTACK_MAP_API_KEY_FILE=/etc/openclaw/mcp-tls/attack-map.apikey
+#Environment=ATTACK_MAP_MODEL=gpt-6-luna
+#Environment=ATTACK_MAP_TIMEOUT_MS=60000
 # Override only if the orchestrator workspace is not under this service user's HOME:
 #Environment=REPORT_INFLIGHT=$HOME/.openclaw/workspace/state/inflight.json
 ExecStart=$NODE_BIN $RS_DIR/server.js

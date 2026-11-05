@@ -11,6 +11,11 @@ metadata:
 
 # MITRE ATT&CK Mapping
 
+> **v0.2 note.** The report-sink no longer invokes this as an agent skill. It
+> now performs the mapping as a direct, tool-less model call whose system
+> prompt mirrors the rules below (see `docs/10-report-dashboards.md` §6). This
+> file is retained as the reference prompt and for any manual/agent use.
+
 This skill annotates an investigation report with MITRE ATT&CK so the dashboards
 can pivot findings by tactic and technique. It is a labelling step only: it does
 not investigate, re-open, or change the report, and it never performs

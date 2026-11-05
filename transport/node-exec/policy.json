@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "_comment": "Single source of truth for remediation adjudication AND execution: the gate reads the verdict, the executor reads args + the same op set. Verdicts: allow (auto), ask (human on the spot; refused in non-interactive), deny (never). Keep this file outside the agent's writable area.",
+  "ops": {
+    "block_ip": {
+      "verdict": "allow",
+      "args": { "ip": "ipv4", "direction": "enum:inbound,outbound,both" },
+      "describe": "Add a host firewall rule dropping traffic to/from an address."
+    },
+    "kill_process": {
+      "verdict": "ask",
+      "args": { "pid": "int" },
+      "describe": "Terminate a process by PID."
+    },
+    "disable_service": {
+      "verdict": "ask",
+      "args": { "name": "token" },
+      "describe": "Stop and disable a named service."
+    },
+    "quarantine_file_unix": {
+      "verdict": "ask",
+      "args": { "path": "abspath" },
+      "describe": "Move a file to the quarantine directory (recoverable)."
+    },
+    "quarantine_file_win": {
+      "verdict": "ask",
+      "args": { "path": "winpath" },
+      "describe": "Move a file to the quarantine directory (recoverable)."
+    },
+    "isolate_host": {
+      "verdict": "deny",
+      "args": {},
+      "describe": "Full network isolation. Denied by policy: operator must do this out of band."
+    }
+  }
+}

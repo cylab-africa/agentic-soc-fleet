@@ -39,6 +39,7 @@ U="$WORK/ubuntu"
 mkdir -p "$U/openclaw-v02/common" "$U/openclaw-v02/registration" "$U/workspace"
 cp "$T/common/launcher.js"                              "$U/openclaw-v02/common/"
 cp "$T/registration/"{register-node,poll-client}.js     "$U/openclaw-v02/registration/"
+mkdir -p "$U/openclaw-v02/node-exec"; cp "$T/node-exec/"{intent,gate,approvals,executor}.js "$T/node-exec/policy.json" "$U/openclaw-v02/node-exec/"
 cp "$W/security-node-ubuntu/AGENTS.md"                  "$U/workspace/"
 printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$U/openclaw-v02/package.json"
 tar czf "$DEST/ubuntu-node.tgz" -C "$U" .
@@ -50,6 +51,7 @@ cp "$T/common/launcher.js"                              "$N/openclaw-v02/common/
 cp "$T/registration/"{register-node,poll-client}.js     "$N/openclaw-v02/registration/"
 cp "$W/security-node-windows/skills/sys-guard-triage/SKILL.md" "$N/skills/sys-guard-triage/"
 cp "$W/security-node-windows/AGENTS.md"                 "$N/workspace/"
+mkdir -p "$N/openclaw-v02/node-exec"; cp "$T/node-exec/"{intent,gate,approvals,executor}.js "$T/node-exec/policy.json" "$N/openclaw-v02/node-exec/"
 printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$N/openclaw-v02/package.json"
 ( cd "$N" && zip -qr "$OLDPWD/$DEST/windows-node.zip" . )
 

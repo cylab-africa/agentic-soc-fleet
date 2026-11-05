@@ -27,6 +27,15 @@ export function openApprovals(dbPath) {
   return db;
 }
 
+// Read the shared remediation key. The file holds hex text (openssl rand -hex
+// 32); surrounding whitespace is ignored so a copy with or without a trailing
+// newline yields the same key on the orchestrator and the node.
+export function readKey(file) {
+  const k = fs.readFileSync(file, 'utf8').trim();
+  if (!/^[0-9a-fA-F]{64,}$/.test(k)) throw new Error(`remediation key in ${file} must be >= 64 hex chars`);
+  return Buffer.from(k.toLowerCase());
+}
+
 export function mintApproval(key, intent) {
   return crypto.createHmac('sha256', key).update(digest(intent)).digest('hex');
 }

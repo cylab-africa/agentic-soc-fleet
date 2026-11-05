@@ -1,0 +1,130 @@
+// Privileged remediation executor service (v0.2, rec #2: privilege split).
+//
+// The node account (<NODE_USER>) is shared by the operator and the agent: the
+// operator elevates by typing the sudo / Administrator password; the agent
+// cannot, and the password is never stored. This service is how a governed
+// action reaches root/SYSTEM without either a stored password or a second
+// account: the OS service manager starts it privileged (systemd as root on
+// Linux, Task Scheduler as SYSTEM on Windows), and the agent can only hand it a
+// request through a local endpoint. Every request goes through exec-core:
+// policy gate, digest-bound HMAC approval, single-use consumption, then argv.
+//
+// Endpoint:
+//   Linux    systemd socket activation (fd 3; /run/openclaw-exec.sock, mode
+//            0660, group = <NODE_USER>'s group), or --listen <path>.
+//   Windows  TCP on 127.0.0.1 (--listen <port>, default 8774). Loopback only.
+// The endpoint is not the security boundary: any request needs an approval
+// minted with the remediation key, which only this service and the
+// orchestrator hold.
+//
+// Protocol: one JSON line {intent, approval} per connection; one JSON line
+// {code, verdict, outcome, message} back. Requests over 64 KiB or slower than
+// 10 s are dropped.
+//
+// Config (flags override env):
+//   --policy   EXEC_POLICY    default <this dir>/policy.json
+//   --key-file EXEC_KEY_FILE  default $CREDENTIALS_DIRECTORY/approval-key
+//   --db       EXEC_DB        default /var/lib/openclaw-exec/remediation.db
+//                             (Windows: %ProgramData%\openclaw\exec\remediation.db)
+//   --listen   EXEC_LISTEN    socket path or loopback port
+//   --live     EXEC_LIVE=1    actually run mapped commands (default: dry-run)
+//
+// At start-up on Linux the service refuses to run if its code, policy, key, or
+// the Node binary can be modified by a non-root user — otherwise the agent
+// could rewrite what root executes. EXEC_SKIP_OWNERSHIP_CHECK=1 disables this
+// for tests only.
+
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadPolicy } from './gate.js';
+import { openApprovals, readKey } from './approvals.js';
+import { handle, CODES } from './exec-core.js';
+
+const MAX_BYTES = 64 * 1024;
+const TIMEOUT_MS = 10000;
+const WIN = process.platform === 'win32';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function arg(name, env, def) {
+  const i = process.argv.indexOf(`--${name}`);
+  if (i !== -1 && process.argv[i + 1]) return process.argv[i + 1];
+  return process.env[env] || def;
+}
+const POLICY = arg('policy', 'EXEC_POLICY', path.join(__dirname, 'policy.json'));
+const KEY_FILE = arg('key-file', 'EXEC_KEY_FILE',
+  process.env.CREDENTIALS_DIRECTORY ? path.join(process.env.CREDENTIALS_DIRECTORY, 'approval-key') : null);
+const DB = arg('db', 'EXEC_DB', WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'openclaw', 'exec', 'remediation.db')
+                                    : '/var/lib/openclaw-exec/remediation.db');
+const LISTEN = arg('listen', 'EXEC_LISTEN', WIN ? '8774' : null);
+const LIVE = process.argv.includes('--live') || process.env.EXEC_LIVE === '1';
+
+function fatal(msg) { console.error(`openclaw-exec: ${msg}`); process.exit(1); }
+
+// Linux: every path root executes or trusts must be root-owned and not writable
+// by group/other, all the way up to /.
+function assertRootOnly(p) {
+  let cur = fs.realpathSync(p);
+  for (;;) {
+    const st = fs.statSync(cur);
+    if (st.uid !== 0) fatal(`${cur} is not owned by root; refusing to run privileged code an unprivileged user can change`);
+    if ((st.mode & 0o022) && !(st.isDirectory() && (st.mode & 0o1000)))
+      fatal(`${cur} is group/other-writable; refusing to start`);
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    cur = up;
+  }
+}
+
+if (!KEY_FILE) fatal('no key: set --key-file / EXEC_KEY_FILE or LoadCredential=approval-key');
+if (!WIN && process.env.EXEC_SKIP_OWNERSHIP_CHECK !== '1') {
+  if (process.getuid() !== 0) fatal('must run as root (systemd unit openclaw-exec.service)');
+  for (const p of [process.execPath, __dirname, POLICY, KEY_FILE]) assertRootOnly(p);
+}
+
+const policy = loadPolicy(POLICY);
+const key = readKey(KEY_FILE);
+const db = openApprovals(DB);
+
+const server = net.createServer((sock) => {
+  let buf = '';
+  let done = false;
+  const reply = (r) => {
+    if (done) return;
+    done = true;
+    sock.end(JSON.stringify(r) + '\n');
+  };
+  sock.setTimeout(TIMEOUT_MS, () => { reply({ code: CODES.USAGE, outcome: 'refused', message: 'timeout' }); sock.destroy(); });
+  sock.on('error', () => {});
+  sock.on('data', (chunk) => {
+    if (done) return;
+    buf += chunk.toString('utf8');
+    if (buf.length > MAX_BYTES) { reply({ code: CODES.USAGE, outcome: 'refused', message: 'request too large' }); return; }
+    const nl = buf.indexOf('\n');
+    if (nl === -1) return;
+    let req;
+    try { req = JSON.parse(buf.slice(0, nl)); }
+    catch { reply({ code: CODES.USAGE, outcome: 'refused', message: 'request is not JSON' }); return; }
+    let r;
+    try { r = handle(req, { policy, key, db, live: LIVE, caller: 'service' }); }
+    catch (e) { r = { code: CODES.EXEC_ERROR, outcome: 'error', message: e.message }; }
+    console.log(`${new Date().toISOString()} ${req?.intent?.task_id || '-'} ${req?.intent?.op || '-'} -> ${r.outcome} (${r.code})`);
+    reply(r);
+  });
+});
+
+server.on('error', (e) => fatal(`listen failed: ${e.message}`));
+
+const activated = !WIN && process.env.LISTEN_FDS && Number(process.env.LISTEN_PID) === process.pid;
+const mode = LIVE ? 'LIVE' : 'dry-run';
+if (activated) {
+  server.listen({ fd: 3 }, () => console.log(`openclaw-exec listening on systemd socket (${mode})`));
+} else if (LISTEN && /^\d+$/.test(LISTEN)) {
+  server.listen({ host: '127.0.0.1', port: Number(LISTEN) }, () => console.log(`openclaw-exec listening on 127.0.0.1:${LISTEN} (${mode})`));
+} else if (LISTEN) {
+  try { fs.unlinkSync(LISTEN); } catch {}
+  server.listen(LISTEN, () => console.log(`openclaw-exec listening on ${LISTEN} (${mode})`));
+} else {
+  fatal('no endpoint: expected systemd socket activation or --listen');
+}

@@ -1,0 +1,105 @@
+// Governed-execution core (v0.2, recs #1–#3), shared by the executor CLI and
+// the executor service.
+//
+// handle() is the only path to an OS action. For one {intent, approval} it:
+// (1) re-adjudicates against policy.json; (2) verifies the approval is
+// HMAC-bound to this exact intent's digest; (3) consumes the approval exactly
+// once; and only then (4) runs the mapped argv with execFileSync — no shell,
+// args already typed and validated. DENY and ASK never auto-execute.
+//
+// Execution is DRY-RUN unless `live` is true AND a command mapping exists for
+// the op on this platform.
+
+import { execFileSync } from 'node:child_process';
+import { adjudicate } from './gate.js';
+import { verifyAndConsume, logExec } from './approvals.js';
+
+export const CODES = { OK: 0, USAGE: 2, DENY: 3, ASK: 4, BAD_APPROVAL: 5, REPLAY: 6, EXEC_ERROR: 7 };
+
+// Per-platform argv for each op. An op with no mapping stays dry-run.
+export function commandFor(op, a, platform = process.platform) {
+  if (platform === 'win32') {
+    switch (op) {
+      case 'block_ip': {
+        const dirs = a.direction === 'outbound' ? ['out'] : a.direction === 'both' ? ['in', 'out'] : ['in'];
+        return dirs.map(d => ['netsh', 'advfirewall', 'firewall', 'add', 'rule',
+          `name=openclaw-block-${a.ip}-${d}`, `dir=${d}`, 'action=block', `remoteip=${a.ip}`]);
+      }
+      case 'kill_process':    return [['taskkill', '/PID', String(a.pid)]];
+      case 'disable_service': return [['sc.exe', 'config', a.name, 'start=', 'disabled'],
+                                      ['sc.exe', 'stop', a.name]];
+      // quarantine_file_win intentionally unmapped pending a vetted quarantine dir.
+    }
+    return null;
+  }
+  switch (op) {
+    case 'block_ip': {
+      const r = [];
+      if (a.direction !== 'outbound') r.push(['iptables', '-I', 'INPUT', '-s', a.ip, '-j', 'DROP']);
+      if (a.direction !== 'inbound')  r.push(['iptables', '-I', 'OUTPUT', '-d', a.ip, '-j', 'DROP']);
+      return r;
+    }
+    case 'kill_process':    return [['kill', '-TERM', String(a.pid)]];
+    case 'disable_service': return [['systemctl', 'disable', '--now', a.name]];
+    // quarantine_file_unix intentionally unmapped pending a vetted quarantine dir.
+  }
+  return null;
+}
+
+// ctx: { policy, key (Buffer), db, live (bool), caller (string, for the log) }
+// Returns { code, verdict, outcome, message }.
+export function handle(req, ctx) {
+  const { policy, key, db, live = false, caller = null } = ctx;
+  const intent = req && req.intent;
+  const approval = req && req.approval;
+  const tag = caller ? ` [${caller}]` : '';
+  const log = (verdict, outcome, detail) =>
+    logExec(db, { task_id: intent && intent.task_id, op: intent && intent.op, verdict, outcome, detail: (detail || '') + tag });
+
+  if (!intent || typeof intent !== 'object' || typeof approval !== 'string') {
+    log('DENY', 'refused', 'malformed request');
+    return { code: CODES.USAGE, verdict: 'DENY', outcome: 'refused', message: 'request must be {intent:{...}, approval:"<hex>"}' };
+  }
+
+  // 1. Deterministic adjudication (outside the model).
+  const v = adjudicate(intent, policy);
+  if (v.verdict === 'DENY') {
+    log('DENY', 'refused', v.reason);
+    return { code: CODES.DENY, verdict: 'DENY', outcome: 'refused', message: `DENY: ${v.reason}` };
+  }
+  if (v.verdict === 'ASK') {
+    log('ASK', 'refused', 'non-interactive');
+    return { code: CODES.ASK, verdict: 'ASK', outcome: 'refused',
+             message: `ASK: ${intent.op} requires human approval; not auto-executed.` };
+  }
+
+  // 2 + 3. Approval must bind to THIS intent, and is consumed exactly once.
+  const res = verifyAndConsume(db, key, intent, approval);
+  if (res === 'bad-approval') {
+    log('ALLOW', 'refused', 'approval not bound to this intent');
+    return { code: CODES.BAD_APPROVAL, verdict: 'ALLOW', outcome: 'refused',
+             message: 'bad approval: not HMAC-bound to this exact intent (swapped bytes or wrong key).' };
+  }
+  if (res === 'replay') {
+    log('ALLOW', 'refused', 'approval already consumed');
+    return { code: CODES.REPLAY, verdict: 'ALLOW', outcome: 'refused',
+             message: 'replay: this approval was already consumed (single-use).' };
+  }
+
+  // 4. Execute or dry-run.
+  const cmds = commandFor(intent.op, intent.args || {});
+  if (!live || !cmds) {
+    const outcome = cmds ? 'dry-run' : 'dry-run(no-map)';
+    log('ALLOW', outcome, JSON.stringify(cmds || intent.args));
+    return { code: CODES.OK, verdict: 'ALLOW', outcome,
+             message: `DRY-RUN ${intent.op} (${live ? 'no command map on this platform' : 'executor not live'}): ${JSON.stringify(cmds || intent.args)}` };
+  }
+  try {
+    for (const [bin, ...a] of cmds) execFileSync(bin, a, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
+    log('ALLOW', 'executed', JSON.stringify(cmds));
+    return { code: CODES.OK, verdict: 'ALLOW', outcome: 'executed', message: `executed ${intent.op}` };
+  } catch (e) {
+    log('ALLOW', 'exec-error', e.message);
+    return { code: CODES.EXEC_ERROR, verdict: 'ALLOW', outcome: 'exec-error', message: `execution error: ${e.message}` };
+  }
+}

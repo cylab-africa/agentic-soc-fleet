@@ -23,8 +23,14 @@ password is required** — do not grant `NOPASSWD`. The investigating agent is a
 read-only collector; an agent that can become root without a password could also
 rewrite its own policy, read the remediation key, or remediate unattended, which
 defeats the separation between investigation and governed remediation
-(`transport/node-exec/`). Operators still use `sudo` interactively to install
-and configure services.
+(`transport/node-exec/`).
+
+The account stays in the `sudo` group. The operator signs in as it and elevates
+by typing its password, while the agent, running as the same account, cannot.
+Never store that password for automation (no `.env` files, scripts, or
+`sudo -S` pipes). Privileged remediation goes through the root executor service
+instead (upgrade guide, Step 5f). On Windows the equivalent is a standard
+account that elevates at the UAC prompt with the Administrator password.
 
 The agent runs every privileged command as `sudo -n`, which fails immediately
 with `sudo: a password is required` instead of waiting for input. The skills

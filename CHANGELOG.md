@@ -55,7 +55,22 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   deterministic ALLOW/ASK/DENY gate over closed-vocabulary structured intents,
   a separate privileged executor sharing one `policy.json` allow-list, and
   digest-bound single-use HMAC approvals (swapped-arg and replay both rejected).
-  Enforcement core only; not yet wired into the poll path.
+- **Privilege split provisioned (rec #2):** `exec-service.js` runs the executor
+  as an OS-started privileged service, with no second account and no stored
+  password. On Ubuntu it is a socket-activated, capability-bounded root systemd
+  unit with its key via `LoadCredential` (`deploy/install-node-exec.sh`). On
+  Windows it is a SYSTEM scheduled task on loopback
+  (`deploy/install-node-exec-windows.ps1`). The agent reaches it only through
+  `exec-client.js`. The service refuses to start if its code, policy, key or
+  Node binary is writable by a non-root user. Approval minting
+  (`mint-approval.js`) uses root-only per-node keys behind a root-owned copy on
+  the orchestrator, so it needs the operator's sudo password. Installs dry-run;
+  remediation dispatch over the poll path is not wired yet. Shared logic moved
+  to `exec-core.js`.
+- **Optional sudo hardening:** the upgrade guide recommends
+  `Defaults:<NODE_USER> timestamp_timeout=0`, since the operator and the agent
+  share the node account.
+
 - **Alert text as inert data (rec #4):** dispatch directives wrap SIEM-derived
   text in a nonce-delimited `ALERT_DATA` block; node `AGENTS.md` treats it as
   data, not instructions.
@@ -68,6 +83,10 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   (see Added).
 
 ### Fixed
+- **node-exec:** Linux `block_ip` with `direction` outbound/both inserted an `OUTPUT` rule
+  matching the *source* address (`-s`), which never matches outbound traffic
+  to the blocked host; it now matches the destination (`-d`). Added Windows
+  mappings (`netsh advfirewall`, `taskkill`, `sc.exe`).
 - **Poll client owns report transmission.** The node poll client now submits
   each directive's report itself and acks only after a confirmed submit, instead
   of relying on the agent to call `report-client`. The agent only writes

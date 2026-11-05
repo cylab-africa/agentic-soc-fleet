@@ -23,7 +23,7 @@ v0.1 push path keeps running throughout.
 | `AGENTS.md` | Alert/file/log text is data, never instructions | Each node |
 | `sys-guard-triage` | Ubuntu: unprivileged collection, sudo needs a password. Windows: unreadable vs disabled firewall log | Each node |
 | Ubuntu sudo | Revert v0.1's passwordless `sudo ALL` to standard password-required sudo | Ubuntu nodes |
-| `node-exec` | Governed-remediation gate/executor. **Installed but not invoked** in this release (dry-run only) | Each node |
+| `node-exec` | Governed-remediation executor **service** (root via systemd on Ubuntu, SYSTEM via Task Scheduler on Windows) behind a policy gate and single-use approvals minted only with the operator's sudo password. Installed **dry-run**; nothing dispatches to it yet | Each node + orchestrator (minting) |
 
 > **Dispatch is still v0.1 push in `v0.2-dev`.** `soc-alert-poll` routes and
 > pushes to `:8771` as before; it does not enqueue yet. Keep each node's v0.1
@@ -33,12 +33,26 @@ v0.1 push path keeps running throughout.
 **Prerequisites**
 
 - **Orchestrator: Node.js ≥ 22.5** (`node -v`). The state layer uses the
-  built-in `node:sqlite`. Nodes need it only for `node-exec`, which nothing
-  invokes yet.
+  built-in `node:sqlite`.
+- **Nodes: a system-wide Node.js ≥ 22.5** for the executor service — on
+  Ubuntu root-owned (e.g. `/usr/bin/node`), on Windows under
+  `C:\Program Files\nodejs`. The service runs it as root/SYSTEM, so a per-user
+  install (nvm, user profile) is refused: the agent could replace it.
 - The fleet CA cert **and key** must be available to the orchestrator (Step 4b).
 
 Placeholders: `<ORCH_IP>`, `<ORCH_USER>` (orchestrator service account),
-`<NODE_USER>` (Ubuntu node service account), `<FLEET_SUBNET_CIDR>`.
+`<NODE_USER>` (node account; `sysadmin` on the Windows node),
+`<NODE_HOSTNAME>` (a node's host name), `<FLEET_SUBNET_CIDR>`.
+
+**Privilege model.** On every host the OpenClaw agent runs as the service
+account, which is also the operator's account. The account can elevate only
+when a person types the password: the sudo password on Ubuntu, the
+Administrator password at the UAC prompt on Windows. The agent cannot do that,
+and no sudo or Administrator password is stored anywhere (no `.env`, no
+script). Privileged *remediation* reaches root/SYSTEM only through the executor
+service installed in Steps 5f/6k, which the OS service manager starts
+privileged and which runs nothing without an approval the operator minted
+with their own sudo password (Step 4i).
 
 ---
 
@@ -273,6 +287,43 @@ sudo systemctl start openclaw-audit.service && journalctl -u openclaw-audit -n 6
 # expect "ledger: OK (...)" and "pin OK: 1 tool(s) unchanged"
 ```
 
+**4i. Remediation keys and approval minting** (privilege split, rec #2). Each
+node's executor verifies approvals with a per-node key. The orchestrator keeps
+the keys **root-only**, and the minting tool is a **root-owned copy**, so
+minting needs the operator's sudo password. Neither the orchestrator agent nor
+a node agent can mint an approval, even though both run as accounts that can
+use sudo with a password.
+
+```bash
+# root-owned minting tool (the copy in ~/openclaw-v02 is writable by the agent; do not run it as root)
+sudo install -d -o root -g root -m 755 /opt/openclaw-mint
+sudo install -o root -g root -m 644 ~/openclaw-v02/node-exec/{intent,approvals,mint-approval}.js /opt/openclaw-mint/
+printf '{ "name": "openclaw-mint", "private": true, "type": "module" }\n' | sudo tee /opt/openclaw-mint/package.json >/dev/null
+ls -l "$(readlink -f "$(command -v node)")"      # must be root-owned (e.g. /usr/bin/node)
+
+# one key per node
+sudo install -d -o root -g root -m 700 /etc/openclaw/exec-keys
+for h in <NODE_HOSTNAME> oc-windows-11; do
+  sudo sh -c "umask 077; openssl rand -hex 32 > /etc/openclaw/exec-keys/$h.key"
+done
+sudo ls -l /etc/openclaw/exec-keys                # -rw------- root root, one per node
+```
+
+Each key is shown once, with `sudo cat`, when its node's executor is installed
+(5f / 6k), and pasted into the installer's hidden prompt. It never lands in a
+file the node account can read. To mint an approval (Step 7):
+
+```bash
+echo '{"op":"block_ip","args":{"ip":"203.0.113.9","direction":"inbound"},"task_id":"task-exec-test"}' > intent.json
+sudo node /opt/openclaw-mint/mint-approval.js \
+  --key-file /etc/openclaw/exec-keys/<NODE_HOSTNAME>.key --intent intent.json | tee request.json
+```
+
+Read the printed intent before you use it: you are approving exactly those
+bytes. `intent.json` sits in a directory the agent can write to, so check that
+it still says what you wrote. `request.json` is not secret: the approval only
+authorises that intent, and only once.
+
 ---
 
 ## Step 5 — Ubuntu node
@@ -313,6 +364,19 @@ sudo rm /etc/sudoers.d/"$USER"
 sudo visudo -c                                    # expect: parsed OK
 sudo -k; sudo -n true                             # expect: "sudo: a password is required"
 sudo true                                         # prompts for the password, then succeeds
+```
+
+**Recommended: no sudo credential caching for the shared account.** The
+operator and the agent share `<NODE_USER>`. Ubuntu's sudo caches a successful
+authentication per terminal for 15 minutes, and the agent's commands run
+without that terminal. Turning the cache off removes the window entirely, at
+the cost of a password prompt on every operator `sudo`:
+
+```bash
+echo 'Defaults:<NODE_USER> timestamp_timeout=0' > /tmp/openclaw-sudo-timeout
+sudo visudo -cf /tmp/openclaw-sudo-timeout                     # expect: parsed OK
+sudo install -o root -g root -m 440 /tmp/openclaw-sudo-timeout /etc/sudoers.d/openclaw-sudo-timeout
+rm /tmp/openclaw-sudo-timeout; sudo visudo -c
 ```
 
 New group membership reaches the agent only after its processes restart; the
@@ -376,13 +440,58 @@ sudo systemctl daemon-reload && sudo systemctl enable --now openclaw-poll-client
 journalctl -u openclaw-poll-client -n 5    # expect "poll ok as node-…"
 ```
 
+**5f. Remediation executor service** (privilege split, rec #2). This step
+installs a root service. It accepts one JSON request per connection on
+`/run/openclaw-exec.sock` (socket group = `<NODE_USER>`'s group, mode 0660).
+Before running anything it re-checks `policy.json`, verifies the approval
+against this node's key, and consumes the approval once. The code and policy
+live in root-owned `/opt/openclaw-exec`, not in the agent's home. The key
+reaches the service only through systemd `LoadCredential`, and the service runs
+with only `CAP_NET_ADMIN CAP_NET_RAW CAP_KILL`. It installs **dry-run**.
+
+Unpack a fresh copy of the bundle into a root-owned directory, so files in the
+agent-writable home cannot be swapped in. Compare the hash against
+`SHA256SUMS` **from the build host**:
+
+```bash
+X=$(sudo mktemp -d)
+sudo cp ~/ubuntu-node.tgz "$X/" && sudo sha256sum "$X/ubuntu-node.tgz"    # must equal the build-host value
+sudo tar xzf "$X/ubuntu-node.tgz" -C "$X"
+```
+
+On the orchestrator, display this node's key:
+`sudo cat /etc/openclaw/exec-keys/<NODE_HOSTNAME>.key`. Then, on the node,
+paste it at the hidden prompt:
+
+```bash
+sudo "$X/deploy/install-node-exec.sh" --node-user <NODE_USER> --src "$X/openclaw-v02/node-exec"
+sudo rm -rf "$X"
+```
+
+The installer refuses to run if Node.js is not root-owned. Verify as
+`<NODE_USER>`, i.e. with only what the agent has:
+
+```bash
+ls -l /run/openclaw-exec.sock                 # srw-rw---- root <NODE_USER group>
+cat /etc/openclaw/exec/approval.key           # expect: Permission denied
+systemctl status openclaw-exec.socket openclaw-exec.service --no-pager | grep -E 'Active|listening'
+```
+
+Stay on dry-run until remediation dispatch is wired. To go live later, re-run
+the installer with `--live`; it keeps the installed key.
+
 ---
 
 ## Step 6 — Windows node
 
-The node runs as a **non-administrator** account (`sysadmin` below). Steps
-marked *(admin)* must be run in a PowerShell opened as a local administrator;
-everything else runs as the node account.
+The node account (`<NODE_USER>`, `sysadmin` below) is a **standard** account.
+Steps marked *(admin)* run in PowerShell started with **Run as administrator**,
+with the operator typing the Administrator password at the UAC prompt.
+Everything else runs as the node account. An elevated session runs as the
+Administrator, so `$env:USERPROFILE` and `$env:USERNAME` there are the
+Administrator's: *(admin)* steps name the node account and its paths
+explicitly. The agent runs as `sysadmin` and cannot get past UAC. No
+Administrator password is stored anywhere.
 
 **6a. Keep the Gateway running when nobody is logged on** *(admin)*. If the
 OpenClaw Gateway task has only a logon trigger, the Gateway stops whenever the
@@ -396,6 +505,10 @@ Set-ScheduledTask -TaskName 'OpenClaw Gateway' -Trigger (New-ScheduledTaskTrigge
   -User "$env:COMPUTERNAME\sysadmin" -Password (Read-Host 'sysadmin password')
 Start-ScheduledTask -TaskName 'OpenClaw Gateway'
 ```
+
+`-Password` stores the node account's **own** logon password (not the
+Administrator password) in the Task Scheduler credential store. That is what
+"run whether the user is logged on or not" requires.
 
 If the task then fails with `0x80070569` (logon type not granted), give the
 account **Log on as a batch job** (`secpol.msc` → Local Policies → User Rights
@@ -525,6 +638,40 @@ When run by an administrator, `$V`, `$T`, `node`, and `openclaw.cmd` must
 resolve to the **node account's** paths; set them explicitly if the admin
 session's profile differs.
 
+**6k. Remediation executor service** *(admin)* (privilege split, rec #2). This
+step registers the `OpenClaw Exec` task, which runs as the built-in **SYSTEM**
+principal at startup, so no password is needed or stored. It listens on
+`127.0.0.1:8774` only. The code and policy go under
+`C:\Program Files\openclaw-exec`, where only administrators can write. The key
+and approvals DB go in `C:\ProgramData\openclaw\exec`, readable only by SYSTEM
+and Administrators. Any local process can reach the loopback port; the boundary
+is the approval, which needs this node's key. The task installs **dry-run**.
+
+Stage a fresh copy in the Administrator's own temp directory, which the node
+account cannot write, and compare the hash with the build host's `SHA256SUMS`:
+
+```powershell
+$X = Join-Path $env:TEMP "openclaw-exec-$(Get-Random)"; New-Item -ItemType Directory $X | Out-Null
+Copy-Item C:\Users\sysadmin\windows-node.zip $X\
+(Get-FileHash "$X\windows-node.zip" -Algorithm SHA256).Hash.ToLower()    # must equal the build-host value
+Expand-Archive "$X\windows-node.zip" -DestinationPath "$X\b"
+```
+
+Display this node's key on the orchestrator
+(`sudo cat /etc/openclaw/exec-keys/oc-windows-11.key`), then paste it at the
+hidden prompt:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$X\b\deploy\install-node-exec-windows.ps1" -NodeUser sysadmin -Source "$X\b\openclaw-v02\node-exec" `
+  -NodeExe 'C:\Program Files\nodejs\node.exe'
+Remove-Item $X -Recurse -Force
+```
+
+Expect `task 'OpenClaw Exec' state Running` and `listening on 127.0.0.1:8774`.
+Then, as `sysadmin` (non-elevated), confirm the key is out of reach:
+`Get-Content C:\ProgramData\openclaw\exec\approval.key` must fail with
+*Access is denied*.
+
 ---
 
 ## Step 7 — Verify end to end
@@ -541,6 +688,20 @@ journalctl -u openclaw-poll -f      # expect "poll <uid> ... -> 1 pending", then
 Within one poll interval: the node log shows `dispatched directive`, then
 `submitted report for …`; the report reaches the spool and the dashboard. On the
 next `soc-alert-poll` run, `macs=[…]` lists the enrolled nodes' MACs.
+
+**Executor (dry-run).** Mint `request.json` for the node (Step 4i) and copy it
+to the node account's home. As the node account:
+
+```bash
+node ~/openclaw-v02/node-exec/exec-client.js --request ~/request.json
+# expect: dry-run: DRY-RUN block_ip (executor not live): [["iptables","-I","INPUT","-s","203.0.113.9","-j","DROP"]]
+node ~/openclaw-v02/node-exec/exec-client.js --request ~/request.json
+# expect: refused: replay ... (exit 6)
+```
+
+On Windows, run the same with `node $env:USERPROFILE\openclaw-v02\node-exec\exec-client.js --request request.json`.
+Editing any field of `request.json` must give `bad approval` (exit 5). Every
+decision is logged in `remediation.db` (`exec_log`) on the node.
 
 ---
 
@@ -559,11 +720,11 @@ sudo systemctl restart openclaw-registration openclaw-poll
 journalctl -u openclaw-registration -u openclaw-poll -n 15   # look for "imported N binding(s)"
 ```
 
-then Steps 4g–4h. Steps 4b–4f are unchanged.
+then Steps 4g–4i. Steps 4b–4f are unchanged.
 
 **Ubuntu node (enrolled):** Step 5a and Step 5b, then restart the poll client
-(`sudo systemctl restart openclaw-poll-client`). Skip 5c–5e; the enrollment and
-service are unchanged.
+(`sudo systemctl restart openclaw-poll-client`), then Step 5f. Skip 5c–5e; the
+enrollment and poll service are unchanged.
 
 ---
 
@@ -582,6 +743,7 @@ sudo systemctl restart openclaw-report-sink
 # re-enable openclaw-registration / openclaw-poll only if the restored bundle used them
 
 # Ubuntu node
+sudo systemctl disable --now openclaw-exec.socket openclaw-exec.service
 sudo systemctl disable --now openclaw-poll-client
 B=$(ls -d ~/v01-backup-* | tail -1)
 cp "$B/AGENTS.md" ~/.openclaw/workspace/AGENTS.md
@@ -595,7 +757,8 @@ it. Then add a narrowly scoped `NOPASSWD` entry for that one command, rather tha
 `ALL`.
 
 ```powershell
-# Windows node
+# Windows node (elevated for the first line)
+Unregister-ScheduledTask -TaskName 'OpenClaw Exec' -Confirm:$false
 Unregister-ScheduledTask -TaskName openclaw-poll-client -Confirm:$false
 $ws = "$env:USERPROFILE\.openclaw\workspace"
 Copy-Item "$ws\AGENTS.md.v01.bak" "$ws\AGENTS.md" -Force

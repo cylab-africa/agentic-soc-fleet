@@ -19,15 +19,15 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { openState, getBindings, upsertBinding, findBindingByHostname, ledgerAppend }
+  from '../common/state.js';
 
 const PORT       = Number(process.env.REG_PORT || 8772);
 const TLS_DIR    = process.env.REG_TLS_DIR || '/etc/openclaw/mcp-tls';
 const CA_CERT    = process.env.REG_CA_CERT || '/etc/openclaw/ca/ca.crt';
 const CA_KEY     = process.env.REG_CA_KEY  || '/etc/openclaw/ca/ca.key';
 const CERT_DAYS  = Number(process.env.REG_CERT_DAYS || 1095);        // 3 years
-const BINDINGS   = process.env.REG_BINDINGS
-  || (process.env.HOME ? `${process.env.HOME}/.openclaw/workspace/state/bindings.json`
-                       : '/var/lib/openclaw/bindings.json');
+const db = openState();   // STATE_DB or ~/.openclaw/workspace/state/fleet.db
 
 // Enrollment secret (shared, operator-set). Read from a permission-restricted
 // file so it never appears in the unit file or the process list.
@@ -47,15 +47,7 @@ function constantTimeEquals(a, b) {
   return crypto.timingSafeEqual(ab, bb);
 }
 
-function loadBindings() {
-  try { return JSON.parse(fs.readFileSync(BINDINGS, 'utf8')); } catch { return {}; }
-}
-function saveBindings(b) {
-  fs.mkdirSync(path.dirname(BINDINGS), { recursive: true });
-  const tmp = `${BINDINGS}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(b, null, 2));
-  fs.renameSync(tmp, BINDINGS);   // atomic replace
-}
+const normFp = (fp) => String(fp || '').replace(/:/g, '').toLowerCase();
 
 // Sign a node-supplied CSR with the fleet CA. Returns the PEM certificate.
 // SANs come from the server's view (hostname + any IPs the node reported),
@@ -104,8 +96,11 @@ app.post('/register', (req, res) => {
     return res.status(400).json({ error: 'invalid hostname' });
   if (!csr_pem || !/-----BEGIN CERTIFICATE REQUEST-----/.test(csr_pem))
     return res.status(400).json({ error: 'missing or malformed csr_pem' });
+  // Normalise MACs to the SIEM format (uppercase, hyphen-separated) so they
+  // match what the orchestrator's routable-poll filter looks for.
   const macList = Array.isArray(macs)
-    ? macs.filter(m => /^[0-9A-Fa-f:.-]{11,17}$/.test(String(m))) : [];
+    ? macs.filter(m => /^[0-9A-Fa-f:.-]{11,17}$/.test(String(m)))
+          .map(m => m.toUpperCase().replace(/:/g, '-')) : [];
   // Trust the TCP source IP only as a hint; the node self-reports authoritative
   // IPs on each poll (NAT-safe). Record what we can see here for the SAN.
   const srcIp = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
@@ -115,22 +110,24 @@ app.post('/register', (req, res) => {
   try { cert = signCsr(csr_pem, hostname, ips); }
   catch (e) { console.error(`sign failed for ${hostname}:`, e.message); return res.status(500).json({ error: 'certificate issuance failed' }); }
 
-  const bindings = loadBindings();
+  const bindings = getBindings(db);
   // Re-enrollment: a hostname already bound keeps its UID and is re-issued.
-  let uid = Object.keys(bindings).find(k => bindings[k].hostname === hostname);
+  let uid = findBindingByHostname(db, hostname);
   const now = new Date().toISOString();
   if (!uid) uid = `node-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const prev = bindings[uid] || {};
-  bindings[uid] = {
+  const rec = {
     hostname,
     macs: [...new Set([...(prev.macs || []), ...macList])],
     ips:  [...new Set([...(prev.ips || []), ...ips])],
-    cert_fingerprint: fingerprint(cert),
+    cert_fingerprint: normFp(fingerprint(cert)),
     registered_at: prev.registered_at || now,
     last_seen: now,
   };
-  saveBindings(bindings);
-  console.log(`registered ${hostname} -> ${uid} (macs=${macList.length}, cert ${bindings[uid].cert_fingerprint.slice(0,24)}...)`);
+  upsertBinding(db, uid, rec);
+  ledgerAppend(db, { event: prev.hostname ? 're-enroll' : 'enroll', node_uid: uid,
+    data: { hostname, macs: rec.macs, cert_fingerprint: rec.cert_fingerprint } });
+  console.log(`registered ${hostname} -> ${uid} (macs=${macList.length}, cert ${rec.cert_fingerprint.slice(0,24)}...)`);
 
   res.json({
     node_uid: uid,
@@ -145,4 +142,4 @@ https.createServer({
   cert: fs.readFileSync(path.join(TLS_DIR, 'orchestrator.crt')),
   // Node has no client certificate yet at enrollment: server TLS only.
   requestCert: false,
-}, app).listen(PORT, () => console.log(`registration server on :${PORT} (enrollment -> ${BINDINGS})`));
+}, app).listen(PORT, () => console.log(`registration server on :${PORT} (state in SQLite)`));

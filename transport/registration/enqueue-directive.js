@@ -12,6 +12,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { openState, findBindingByHostname, enqueueDirective, pendingForNode, ledgerAppend }
+  from '../common/state.js';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -22,32 +24,20 @@ const UID      = arg('uid', null);
 const HOSTNAME = arg('hostname', null);
 const FILE     = arg('file', null);
 const DIRECT   = arg('directive', FILE ? fs.readFileSync(FILE, 'utf8') : null);
-const QUEUE    = arg('queue', process.env.POLL_QUEUE
-  || (process.env.HOME ? `${process.env.HOME}/.openclaw/workspace/state/queue.json` : '/var/lib/openclaw/queue.json'));
-const BINDINGS = arg('bindings', process.env.POLL_BINDINGS
-  || (process.env.HOME ? `${process.env.HOME}/.openclaw/workspace/state/bindings.json` : '/var/lib/openclaw/bindings.json'));
 
 if ((!UID && !HOSTNAME) || !DIRECT) {
   console.error('usage: enqueue-directive.js (--uid <id> | --hostname <name>) (--directive "text" | --file path)');
   process.exit(2);
 }
 
-function loadJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return {}; } }
-function saveJson(p, obj) {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.tmp`; fs.writeFileSync(tmp, JSON.stringify(obj, null, 2)); fs.renameSync(tmp, p);
-}
-
+const db = openState();   // STATE_DB or ~/.openclaw/workspace/state/fleet.db
 let uid = UID;
 if (!uid) {
-  const bindings = loadJson(BINDINGS);
-  uid = Object.keys(bindings).find(k => bindings[k].hostname === HOSTNAME);
+  uid = findBindingByHostname(db, HOSTNAME);
   if (!uid) { console.error(`no registered node with hostname ${HOSTNAME}`); process.exit(1); }
 }
 
-const queue = loadJson(QUEUE);
-if (!Array.isArray(queue[uid])) queue[uid] = [];
 const id = randomUUID();
-queue[uid].push({ id, directive: DIRECT, enqueued_at: new Date().toISOString() });
-saveJson(QUEUE, queue);
-console.log(`enqueued ${id} for ${uid} (${queue[uid].length} pending)`);
+enqueueDirective(db, uid, id, DIRECT);
+ledgerAppend(db, { event: 'enqueue', node_uid: uid, task_id: id });
+console.log(`enqueued ${id} for ${uid} (${pendingForNode(db, uid).length} pending)`);

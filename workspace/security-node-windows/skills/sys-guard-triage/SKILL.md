@@ -104,7 +104,8 @@ Get-NetFirewallProfile -Profile Domain,Private,Public |
 
 ### Historical Flow Reconstruction (pfirewall.log)
 When Windows Firewall per-packet logging is enabled (`LogAllowed`/`LogBlocked`
-True), `C:\Windows\System32\LogFiles\Firewall\pfirewall.log` is the endpoint's
+True), the profile's `LogFileName` (default
+`C:\Windows\System32\LogFiles\Firewall\pfirewall.log`; it may be relocated) is the endpoint's
 own record of inbound/outbound connection attempts and their **ALLOW/DROP
 disposition** — the one source that lets this host reconstruct a past scan or
 confirm whether a flagged source completed a handshake, which live `Get-NetTCPConnection`
@@ -113,7 +114,8 @@ alert window instead of declaring packet history unavailable. Parse by the
 `#Fields:` header (column order varies by build), not fixed positions:
 
 ```powershell
-$log = 'C:\Windows\System32\LogFiles\Firewall\pfirewall.log'
+# Use the configured path (the log may be relocated); expand %systemroot%.
+$log = [Environment]::ExpandEnvironmentVariables((Get-NetFirewallProfile -Profile Public).LogFileName)
 $cols = ((Select-String -Path $log -Pattern '^#Fields:' | Select-Object -First 1).Line `
          -replace '^#Fields:\s*','') -split '\s+'
 $rows = Get-Content $log | Where-Object { $_ -and $_[0] -ne '#' } | ForEach-Object {
@@ -156,7 +158,8 @@ different operator action:
 Detect the unreadable case explicitly, e.g.:
 
 ```powershell
-$log = 'C:\Windows\System32\LogFiles\Firewall\pfirewall.log'
+# Use the configured path (the log may be relocated); expand %systemroot%.
+$log = [Environment]::ExpandEnvironmentVariables((Get-NetFirewallProfile -Profile Public).LogFileName)
 try { Get-Content $log -TotalCount 1 -ErrorAction Stop | Out-Null; 'readable' }
 catch [System.UnauthorizedAccessException] { 'access-denied' }
 catch { if (Test-Path $log) { 'other-error' } else { 'absent' } }

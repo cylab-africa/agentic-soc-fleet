@@ -1,27 +1,41 @@
 # In-place upgrade: v0.1.1 → v0.2 (`v0.2-dev`)
 
-Step-by-step upgrade of a running **v0.1.1** fleet to the `v0.2-dev` feature
-set. **The orchestrator and nodes need no git** — they receive prebuilt bundles
-by `scp` and unpack them with `tar` (Ubuntu) or `Expand-Archive` (Windows).
-Every step is additive or a file swap with a backup, and the v0.1 push path
-keeps running throughout.
+Step-by-step upgrade of a running fleet to the current `v0.2-dev` feature set.
+**The orchestrator and nodes need no git** — they receive prebuilt bundles by
+`scp` and unpack them with `tar` (Ubuntu) or `Expand-Archive` (Windows). The
+v0.1 push path keeps running throughout.
+
+- Hosts still on **v0.1.1**: follow Steps 0–7.
+- Hosts already on an earlier v0.2 bundle (e.g. **`v0.2-3e5a54e`**): see
+  [Already on an earlier v0.2 bundle](#already-on-an-earlier-v02-bundle) for
+  the subset of steps to repeat.
 
 ## What changes
 
 | Component | Change | Where |
 |---|---|---|
-| report-sink | Retries dashboard ships that failed while the SIEM was offline | Orchestrator |
-| `soc-alert-poll` skill | Poll query scoped to routable fleet identifiers (host.name / IP / MAC); `host.name → MAC → IP` routing | Orchestrator |
-| Registration server (`:8772`, server TLS) | Node enrollment: issues fleet-CA-signed client certs, records bindings | Orchestrator (new) |
-| Poll server (`:8773`, mutual TLS) | Directive queue delivered to polling nodes | Orchestrator (new) |
+| report-sink | Retries dashboard ships that failed while the SIEM was offline; ATT&CK mapping is a direct, tool-less model call | Orchestrator |
+| `soc-alert-poll` skill | Poll scoped to routable fleet identifiers (host.name / IP / MAC); `host.name → MAC → IP` routing; SIEM text wrapped in an inert `ALERT_DATA` block | Orchestrator |
+| State | Bindings and directive queue in SQLite (`fleet.db`) with a hash-chained audit ledger; legacy JSON imported automatically | Orchestrator |
+| Registration (`:8772`) / poll (`:8773`) servers | Node enrollment and the directive queue | Orchestrator (new) |
+| Audit | `ledger-audit.js` (ledger chain) and `pin-check.js` (MCP tool-description pinning) on a timer | Orchestrator (new) |
 | Poll client | Outbound polling; owns report submission | Each node (new) |
-| `sys-guard-triage` (Windows) | Distinguishes unreadable vs disabled firewall log | Windows nodes |
+| `AGENTS.md` | Alert/file/log text is data, never instructions | Each node |
+| `sys-guard-triage` | Ubuntu: unprivileged collection, sudo needs a password. Windows: unreadable vs disabled firewall log | Each node |
+| Ubuntu sudo | Revert v0.1's passwordless `sudo ALL` to standard password-required sudo | Ubuntu nodes |
+| `node-exec` | Governed-remediation gate/executor. **Installed but not invoked** in this release (dry-run only) | Each node |
 
 > **Dispatch is still v0.1 push in `v0.2-dev`.** `soc-alert-poll` routes and
 > pushes to `:8771` as before; it does not enqueue yet. Keep each node's v0.1
 > `openclaw-node-mcp` service running — it is still the live alert path. The
-> poll path receives only directives you enqueue manually (Step 7), so running
-> both on a node does not duplicate investigations.
+> poll path receives only directives you enqueue manually (Step 7).
+
+**Prerequisites**
+
+- **Orchestrator: Node.js ≥ 22.5** (`node -v`). The state layer uses the
+  built-in `node:sqlite`. Nodes need it only for `node-exec`, which nothing
+  invokes yet.
+- The fleet CA cert **and key** must be available to the orchestrator (Step 4b).
 
 Placeholders: `<ORCH_IP>`, `<ORCH_USER>` (orchestrator service account),
 `<NODE_USER>` (Ubuntu node service account), `<FLEET_SUBNET_CIDR>`.
@@ -37,13 +51,13 @@ git fetch origin
 deploy/make-upgrade-bundles.sh origin/v0.2-dev dist
 ```
 
-This writes `dist/v0.2-<sha>/` containing:
+This writes `dist/v0.2-<sha>/`:
 
 | Bundle | Target | Contents |
 |---|---|---|
-| `orchestrator.tgz` | Orchestrator | `report-sink/server.js`, `skills/soc-alert-poll/SKILL.md`, `openclaw-v02/{common,registration}/` (registration server, poll server, enqueue helper) |
-| `ubuntu-node.tgz` | Ubuntu nodes | `openclaw-v02/{common,registration}/` (register-node, poll-client) |
-| `windows-node.zip` | Windows nodes | same `openclaw-v02/` tree + `skills/sys-guard-triage/SKILL.md` |
+| `orchestrator.tgz` | Orchestrator | `report-sink/server.js`; `skills/soc-alert-poll/SKILL.md`; `openclaw-v02/` with `package.json`, `common/` (launcher, state, mcp-pin) and `registration/` (registration server, poll server, enqueue helper, ledger-audit, pin-check) |
+| `ubuntu-node.tgz` | Ubuntu nodes | `openclaw-v02/` (`package.json`, `common/`, `registration/` register-node + poll-client, `node-exec/`); `workspace/AGENTS.md`; `skills/sys-guard-triage/SKILL.md` |
+| `windows-node.zip` | Windows nodes | same layout with the Windows `AGENTS.md` and triage skill |
 | `SHA256SUMS` | — | checksums for all three |
 
 Copy each bundle and `SHA256SUMS` to its target:
@@ -59,25 +73,23 @@ over a trusted channel.
 
 ---
 
-## Step 1 — Verify and stage (orchestrator)
+## Step 1 — Verify, stage, back up (orchestrator)
 
 ```bash
-cd ~ && sha256sum -c --ignore-missing SHA256SUMS      # expect: orchestrator.tgz: OK
-mkdir -p ~/v02-bundle && tar xzf orchestrator.tgz -C ~/v02-bundle
-```
+node -v                                                # must be >= v22.5
+cd ~ && sha256sum -c --ignore-missing SHA256SUMS       # expect: orchestrator.tgz: OK
+rm -rf ~/v02-bundle && mkdir -p ~/v02-bundle && tar xzf orchestrator.tgz -C ~/v02-bundle
 
-**Back up** the files being replaced:
-
-```bash
-B=~/v01-backup-$(date +%Y%m%d); mkdir -p "$B"
-cp ~/openclaw-report-sink/server.js                          "$B/"
-cp ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md      "$B/soc-alert-poll.SKILL.md"
-cp ~/.openclaw/workspace/state/{alert-cursor,inflight}.json  "$B/" 2>/dev/null
+B=~/v01-backup-$(date +%Y%m%d-%H%M); mkdir -p "$B"
+cp ~/openclaw-report-sink/server.js                         "$B/"
+cp ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md     "$B/soc-alert-poll.SKILL.md"
+cp -a ~/.openclaw/workspace/state                           "$B/state"     # cursor, inflight, bindings, queue, fleet.db
+[ -d ~/openclaw-v02 ] && cp -a ~/openclaw-v02 "$B/openclaw-v02"
 ```
 
 ---
 
-## Step 2 — Report-sink retry/backfill (orchestrator)
+## Step 2 — Report-sink (orchestrator)
 
 ```bash
 cp ~/v02-bundle/report-sink/server.js ~/openclaw-report-sink/server.js
@@ -85,55 +97,64 @@ sudo mkdir -p /var/lib/openclaw/dashboard-pending
 sudo chown <ORCH_USER>: /var/lib/openclaw/dashboard-pending
 ```
 
-Add to `[Service]` in `/etc/systemd/system/openclaw-report-sink.service`:
+In `[Service]` of `/etc/systemd/system/openclaw-report-sink.service` add:
 
 ```ini
 Environment=DASHBOARD_PENDING_DIR=/var/lib/openclaw/dashboard-pending
 ```
 
-```bash
-sudo systemctl daemon-reload && sudo systemctl restart openclaw-report-sink
-journalctl -u openclaw-report-sink -n 5    # expect "report-sink on :8770"
+**If ATT&CK mapping is enabled** (`ATTACK_MAP_ENABLED=1`), it is now a direct
+model call and needs the gateway endpoint and a key file; `OPENCLAW_BIN` is no
+longer used by the sink:
+
+```ini
+Environment=ATTACK_MAP_API_URL=<LITELLM_GATEWAY_URL>/v1/chat/completions
+Environment=ATTACK_MAP_API_KEY_FILE=/etc/openclaw/mcp-tls/attack-map.apikey
+Environment=ATTACK_MAP_MODEL=gpt-6-luna
 ```
+
+```bash
+sudo install -m 600 -o <ORCH_USER> /dev/null /etc/openclaw/mcp-tls/attack-map.apikey
+printf '%s' '<LITELLM_API_KEY>' | sudo tee /etc/openclaw/mcp-tls/attack-map.apikey >/dev/null
+sudo systemctl daemon-reload && sudo systemctl restart openclaw-report-sink
+journalctl -u openclaw-report-sink -n 5
+# expect "report-sink on :8770", and if enabled:
+# "ATT&CK mapping enabled (direct model call, gpt-6-luna, ...)"
+```
+
+"ATT&CK mapping enabled but not ready" means the URL or key file is missing;
+reports still ship, without `attack.*` fields.
 
 ---
 
-## Step 3 — Routable-only poll scoping (orchestrator)
+## Step 3 — `soc-alert-poll` skill (orchestrator)
 
 ```bash
 cp ~/v02-bundle/skills/soc-alert-poll/SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
 ```
 
-No restart — the agent reads the skill each run. On the next hourly poll the run
-log should show a line like:
-
-```
-fleet_hosts=["oc-ubuntu-server","oc-windows-11"] ips=[...] macs=[]
-```
-
-`macs` stays empty until nodes enroll (Steps 5–6); hosts and IPs come from the
-v0.1 registry meanwhile. **Behavior change:** alerts for hosts that are not
-registered nodes are no longer pulled (they previously surfaced as
+No restart — the agent reads the skill each run. The next hourly poll logs
+`fleet_hosts=[…] ips=[…] macs=[…]`. **Behavior change:** alerts for hosts that
+are not registered nodes are no longer pulled (previously they surfaced as
 `unroutable`).
 
 ---
 
-## Step 4 — Registration and poll servers (orchestrator)
+## Step 4 — Registration, poll, and audit services (orchestrator)
 
-**4a. Install the code and dependency.** `npm` is already present from the
-v0.1 install. The bundle ships a `package.json` with `"type": "module"` (the
-scripts use ES-module `import`) and the `express` dependency — do **not** run
-`npm init`, which would replace it with one lacking `"type": "module"`:
+**4a. Install the code and dependency.** The bundle ships a `package.json`
+with `"type": "module"` and the `express` dependency — do **not** run
+`npm init`, which would replace it:
 
 ```bash
-cp -r ~/v02-bundle/openclaw-v02 ~/openclaw-v02
+rm -rf ~/openclaw-v02 && cp -r ~/v02-bundle/openclaw-v02 ~/openclaw-v02
 cd ~/openclaw-v02 && npm install
 grep '"type"' package.json        # expect: "type": "module"
 ```
 
-**4b. Fleet CA on the orchestrator.** The registration server signs client
-certificates, so it needs the CA **key**. If the CA lives on a separate
-provisioning host, copy it over a trusted channel, then:
+**4b. Fleet CA.** The registration server signs node client certificates, so
+it needs the CA **key**. If the CA lives on a separate provisioning host, copy
+it over a trusted channel, then:
 
 ```bash
 sudo mkdir -p /etc/openclaw/ca
@@ -149,7 +170,8 @@ sudo chown <ORCH_USER>: /etc/openclaw/enrollment.secret && sudo chmod 600 /etc/o
 ```
 
 **4d. Services.** Run both as the orchestrator user so they share
-`~/.openclaw/workspace/state/bindings.json` with the `soc-alert-poll` skill.
+`~/.openclaw/workspace/state/` with the `soc-alert-poll` skill. State lives in
+`fleet.db`; the servers keep `bindings.json` regenerated from it for the skill.
 
 ```bash
 NODE_BIN=$(command -v node)
@@ -186,9 +208,14 @@ EOF
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now openclaw-registration openclaw-poll
-journalctl -u openclaw-registration -u openclaw-poll -n 10
-# expect "registration server on :8772" and "poll server on :8773"
+journalctl -u openclaw-registration -u openclaw-poll -n 15
+# expect "registration server on :8772 (state in SQLite)" and "poll server on :8773 (state in SQLite)"
 ```
+
+On first start against an existing state dir, the log also shows
+`imported N binding(s) from bindings.json` (and queued directives, if any). The
+import runs once, while the tables are empty; enrolled nodes keep working
+without re-enrolling.
 
 **4e. Firewall.**
 
@@ -196,10 +223,54 @@ journalctl -u openclaw-registration -u openclaw-poll -n 10
 sudo ufw allow from <FLEET_SUBNET_CIDR> to any port 8772:8773 proto tcp
 ```
 
-**4f. Server fingerprint** (optional, for `--pin` instead of `--ca`):
+**4f. Server fingerprint** (optional, for `--pin` instead of `--ca` at enrollment):
 
 ```bash
 openssl x509 -in /etc/openclaw/mcp-tls/orchestrator.crt -noout -fingerprint -sha256
+```
+
+**4g. Pin the report-sink's MCP tool descriptions.** Write the ingest token to
+a restricted file (it is the `REPORT_INGEST_TOKEN` value in the report-sink
+unit), review the advertised descriptions once, then pin them:
+
+```bash
+sudo install -m 600 -o <ORCH_USER> /dev/null /etc/openclaw/mcp-tls/report-ingest.token
+printf '%s' '<REPORT_INGEST_TOKEN>' | sudo tee /etc/openclaw/mcp-tls/report-ingest.token >/dev/null
+mkdir -p ~/.openclaw/workspace/state/mcp-pins
+P=(--url https://<ORCH_IP>:8770/mcp --token-file /etc/openclaw/mcp-tls/report-ingest.token
+   --ca /etc/openclaw/mcp-tls/ca.crt --cert /etc/openclaw/mcp-tls/orchestrator.crt
+   --key /etc/openclaw/mcp-tls/orchestrator.key
+   --pin ~/.openclaw/workspace/state/mcp-pins/report-sink.json)
+node ~/openclaw-v02/registration/pin-check.js "${P[@]}" --write   # expect: pinned 1 tool(s)
+node ~/openclaw-v02/registration/pin-check.js "${P[@]}"           # expect: pin OK
+```
+
+**4h. Daily audit timer** — verifies the ledger chain and the MCP pins; a
+non-zero exit marks the unit failed:
+
+```bash
+sudo tee /etc/systemd/system/openclaw-audit.service >/dev/null <<EOF
+[Unit]
+Description=OpenClaw v0.2 ledger + MCP pin audit
+[Service]
+Type=oneshot
+User=<ORCH_USER>
+Environment=HOME=/home/<ORCH_USER>
+ExecStart=$NODE_BIN /home/<ORCH_USER>/openclaw-v02/registration/ledger-audit.js
+ExecStart=$NODE_BIN /home/<ORCH_USER>/openclaw-v02/registration/pin-check.js --url https://<ORCH_IP>:8770/mcp --token-file /etc/openclaw/mcp-tls/report-ingest.token --ca /etc/openclaw/mcp-tls/ca.crt --cert /etc/openclaw/mcp-tls/orchestrator.crt --key /etc/openclaw/mcp-tls/orchestrator.key --pin /home/<ORCH_USER>/.openclaw/workspace/state/mcp-pins/report-sink.json
+EOF
+sudo tee /etc/systemd/system/openclaw-audit.timer >/dev/null <<'EOF'
+[Unit]
+Description=Daily OpenClaw audit
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+sudo systemctl daemon-reload && sudo systemctl enable --now openclaw-audit.timer
+sudo systemctl start openclaw-audit.service && journalctl -u openclaw-audit -n 6
+# expect "ledger: OK (...)" and "pin OK: 1 tool(s) unchanged"
 ```
 
 ---
@@ -207,18 +278,61 @@ openssl x509 -in /etc/openclaw/mcp-tls/orchestrator.crt -noout -fingerprint -sha
 ## Step 5 — Ubuntu node
 
 **5a. Verify and install.** The poll client imports `../common/` and calls
-`../node-mcp/report-client.js`, so the tree must keep `registration/`,
-`common/`, and `node-mcp/` as siblings. Reuse the node's already-configured
-v0.1 report client:
+`../node-mcp/report-client.js`, so `registration/`, `common/`, and `node-mcp/`
+must be siblings. Reuse the node's already-configured v0.1 report client:
 
 ```bash
-cd ~ && sha256sum -c --ignore-missing SHA256SUMS      # expect: ubuntu-node.tgz: OK
-tar xzf ubuntu-node.tgz -C ~                           # creates ~/openclaw-v02/{common,registration}
-mkdir -p ~/openclaw-v02/node-mcp
-cp ~/openclaw-node-mcp/report-client.js ~/openclaw-v02/node-mcp/
+cd ~ && sha256sum -c --ignore-missing SHA256SUMS       # expect: ubuntu-node.tgz: OK
+rm -rf ~/v02-bundle && mkdir -p ~/v02-bundle && tar xzf ubuntu-node.tgz -C ~/v02-bundle
+B=~/v01-backup-$(date +%Y%m%d-%H%M); mkdir -p "$B"
+cp ~/.openclaw/workspace/AGENTS.md "$B/"
+cp ~/.openclaw/workspace/skills/sys-guard-triage/SKILL.md "$B/sys-guard-triage.SKILL.md"
+[ -d ~/openclaw-v02 ] && cp -a ~/openclaw-v02 "$B/openclaw-v02"
+
+rm -rf ~/openclaw-v02 && cp -r ~/v02-bundle/openclaw-v02 ~/openclaw-v02
+mkdir -p ~/openclaw-v02/node-mcp && cp ~/openclaw-node-mcp/report-client.js ~/openclaw-v02/node-mcp/
+cp ~/v02-bundle/workspace/AGENTS.md ~/.openclaw/workspace/AGENTS.md
+cp ~/v02-bundle/skills/sys-guard-triage/SKILL.md ~/.openclaw/workspace/skills/sys-guard-triage/SKILL.md
 ```
 
-**5b. Separate v0.2 TLS dir** — do **not** enroll into `/etc/openclaw/mcp-tls`,
+Workspace edits apply on the next agent session; no restart needed.
+`~/openclaw-v02/node-exec/` is installed for later and is not invoked.
+
+**5b. Revert passwordless sudo.** v0.1 granted the service account
+`ALL=(ALL:ALL) NOPASSWD: ALL` in `/etc/sudoers.d/<NODE_USER>`. From v0.2 the
+agent is an unprivileged, read-only collector and sudo requires a password, as
+on standard Ubuntu. Do this from a session you keep open until the checks
+pass, so a mistake cannot lock you out:
+
+```bash
+id -nG "$USER" | tr ' ' '\n' | grep -qx sudo && echo "OK: in sudo group" \
+  || echo "STOP: not in the sudo group — removing the file would remove all sudo rights"
+sudo cat /etc/sudoers.d/"$USER"                  # expect only the NOPASSWD line
+sudo usermod -aG adm,systemd-journal "$USER"     # read /var/log/*, full journalctl, without sudo
+sudo rm /etc/sudoers.d/"$USER"
+sudo visudo -c                                    # expect: parsed OK
+sudo -k; sudo -n true                             # expect: "sudo: a password is required"
+sudo true                                         # prompts for the password, then succeeds
+```
+
+New group membership reaches the agent only after its processes restart; the
+simplest way is a reboot (`sudo reboot`). After it, confirm as the service
+account:
+
+```bash
+id -nG | grep -wo -e adm -e systemd-journal       # both listed
+tail -n1 /var/log/auth.log && journalctl -n1 --no-pager   # readable without sudo
+openclaw gateway status && systemctl status openclaw-node-mcp --no-pager | head -3
+```
+
+What changes for investigations: the skills run privileged steps as
+`sudo -n`, which now fails fast; the agent records "elevated access
+unavailable — needs operator-run collection" and continues. Log, journal,
+process, socket, and package checks still work. Raw-disk forensics, LiME memory
+acquisition, and reading other users' `/proc/<pid>/mem` become operator-run
+tasks.
+
+**5c. Separate v0.2 TLS dir** — do **not** enroll into `/etc/openclaw/mcp-tls`,
 which the v0.1 node server and report client still use:
 
 ```bash
@@ -226,7 +340,7 @@ sudo install -d -m 700 -o <NODE_USER> /etc/openclaw/mcp-tls-v02
 sudo install -m 600 -o <NODE_USER> /etc/openclaw/mcp-tls/report-ingest.token /etc/openclaw/mcp-tls-v02/
 ```
 
-**5c. Enroll once.** With the enrollment secret copied to `~/enrollment.secret`:
+**5d. Enroll once.** With the enrollment secret copied to `~/enrollment.secret`:
 
 ```bash
 node ~/openclaw-v02/registration/register-node.js \
@@ -239,7 +353,7 @@ shred -u ~/enrollment.secret
 
 Expect `registered as node-…; installed ca.crt + node.crt`.
 
-**5d. Poll client service.**
+**5e. Poll client service.**
 
 ```bash
 NODE_BIN=$(command -v node); OC_BIN=$(command -v openclaw)
@@ -264,9 +378,32 @@ journalctl -u openclaw-poll-client -n 5    # expect "poll ok as node-…"
 
 ---
 
-## Step 6 — Windows node (elevated PowerShell)
+## Step 6 — Windows node
 
-**6a. Verify and unpack.**
+The node runs as a **non-administrator** account (`sysadmin` below). Steps
+marked *(admin)* must be run in a PowerShell opened as a local administrator;
+everything else runs as the node account.
+
+**6a. Keep the Gateway running when nobody is logged on** *(admin)*. If the
+OpenClaw Gateway task has only a logon trigger, the Gateway stops whenever the
+account logs off, and every dispatch fails with `ECONNREFUSED` at
+`127.0.0.1:18789`. Find the task, then give it a startup trigger and store the
+account's password so it runs whether or not the user is logged on:
+
+```powershell
+Get-ScheduledTask | Where-Object TaskName -like '*OpenClaw*' | Select TaskName, State
+Set-ScheduledTask -TaskName 'OpenClaw Gateway' -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+  -User "$env:COMPUTERNAME\sysadmin" -Password (Read-Host 'sysadmin password')
+Start-ScheduledTask -TaskName 'OpenClaw Gateway'
+```
+
+If the task then fails with `0x80070569` (logon type not granted), give the
+account **Log on as a batch job** (`secpol.msc` → Local Policies → User Rights
+Assignment) and start the task again. Verify by signing the account out and
+checking from another session that `openclaw gateway status` still reports it
+running.
+
+**6b. Unpack.**
 
 ```powershell
 cd $env:USERPROFILE
@@ -275,33 +412,62 @@ Select-String windows-node.zip .\SHA256SUMS            # hashes must match
 Expand-Archive .\windows-node.zip -DestinationPath .\v02-bundle -Force
 ```
 
-**6b. Firewall-log read access** (skip if already done):
+**6c. Firewall-log read access** *(admin)*. A read grant on the default
+`pfirewall.log` is lost when the log rolls over at `LogMaxSize`, so the node
+loses access again. Move the log to a directory whose read grant is inherited
+by every new log file:
 
 ```powershell
-Set-NetFirewallProfile -Profile Domain,Private,Public -LogBlocked True -LogAllowed True -LogMaxSize 32767
-icacls C:\Windows\System32\LogFiles\Firewall\pfirewall.log /grant sysadmin:R
-icacls C:\Windows\System32\LogFiles\Firewall /grant "sysadmin:(OI)(CI)R"
+$D = 'C:\ProgramData\openclaw\fwlog'
+New-Item -ItemType Directory -Force $D | Out-Null
+icacls $D /grant "NT SERVICE\mpssvc:(OI)(CI)M" "sysadmin:(OI)(CI)R"
+Set-NetFirewallProfile -Profile Domain,Private,Public -LogBlocked True -LogAllowed True `
+  -LogMaxSize 32767 -LogFileName "$D\pfirewall.log"
+Start-Sleep 60; Get-Item "$D\pfirewall.log" | Select Length, LastWriteTime   # must exist and grow
 ```
 
-**6c. Updated triage skill** (back up first; takes effect on the next
-investigation — no Gateway restart needed):
+If the file does not appear or stops growing, revert with
+`-LogFileName '%systemroot%\system32\LogFiles\Firewall\pfirewall.log'` and keep
+the per-file grant instead. The triage skill reads the path from
+`Get-NetFirewallProfile`, so it follows the new location.
+
+**6d. Security-log read access** *(admin)*. Without it, logon events (4624)
+are unavailable to a non-administrator. Confirm the Security channel grants
+the Event Log Readers group (`S-1-5-32-573`) read, then add the account:
 
 ```powershell
-$sk = "$env:USERPROFILE\.openclaw\workspace\skills\sys-guard-triage\SKILL.md"
-Copy-Item $sk "$sk.v01.bak"
-Copy-Item .\v02-bundle\skills\sys-guard-triage\SKILL.md $sk -Force
+wevtutil gl security | Select-String channelAccess      # look for (A;;0x1;;;S-1-5-32-573)
+Add-LocalGroupMember -Group 'Event Log Readers' -Member sysadmin
 ```
 
-**6d. Install the code** (sibling layout, as in 5a):
+If `channelAccess` does not include `S-1-5-32-573`, the group alone is not
+enough; leave the gap documented rather than making the account an
+administrator. Group changes apply at the next logon of the account (sign out
+and in, then restart the Gateway task). USN-journal queries still need
+administrator rights and remain a known limitation.
+
+**6e. Workspace policy and skill** (back up first; takes effect on the next
+investigation):
+
+```powershell
+$ws = "$env:USERPROFILE\.openclaw\workspace"
+Copy-Item "$ws\AGENTS.md" "$ws\AGENTS.md.v01.bak"
+Copy-Item "$ws\skills\sys-guard-triage\SKILL.md" "$ws\skills\sys-guard-triage\SKILL.md.v01.bak"
+Copy-Item .\v02-bundle\workspace\AGENTS.md "$ws\AGENTS.md" -Force
+Copy-Item .\v02-bundle\skills\sys-guard-triage\SKILL.md "$ws\skills\sys-guard-triage\SKILL.md" -Force
+```
+
+**6f. Install the code** (sibling layout, as in 5a):
 
 ```powershell
 $V = "$env:USERPROFILE\openclaw-v02"
-Copy-Item .\v02-bundle\openclaw-v02 $V -Recurse -Force
+if (Test-Path $V) { Remove-Item $V -Recurse -Force }
+Copy-Item .\v02-bundle\openclaw-v02 $V -Recurse
 New-Item -ItemType Directory -Force "$V\node-mcp" | Out-Null
 Copy-Item "$env:USERPROFILE\openclaw-node-mcp\report-client.js" "$V\node-mcp\"
 ```
 
-**6e. Separate v0.2 TLS dir:**
+**6g. Separate v0.2 TLS dir** *(admin)*:
 
 ```powershell
 $T = 'C:\ProgramData\openclaw\mcp-tls-v02'
@@ -310,18 +476,19 @@ icacls $T /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" 
 Copy-Item C:\ProgramData\openclaw\mcp-tls\report-ingest.token $T\
 ```
 
-**6f. OpenSSL.** `register-node.js` shells out to `openssl`, which Windows does
-not ship. Check first:
+**6h. OpenSSL.** `register-node.js` shells out to `openssl`, which Windows does
+not ship:
 
 ```powershell
 openssl version
 ```
 
-If that fails and Git for Windows is not installed either, install OpenSSL —
-confirm the package id with `winget search openssl` before installing — and open
-a new PowerShell so it is on `PATH`.
+If that fails, use the copy bundled with Git for Windows
+(`C:\Program Files\Git\usr\bin\openssl.exe`) by adding its directory to `PATH`
+for this session, or install OpenSSL — confirm the package id with
+`winget search openssl` before installing.
 
-**6g. Enroll once**, with the enrollment secret copied to
+**6i. Enroll once**, with the enrollment secret copied to
 `C:\ProgramData\openclaw\enrollment.secret`:
 
 ```powershell
@@ -333,7 +500,8 @@ node "$V\registration\register-node.js" `
 Remove-Item C:\ProgramData\openclaw\enrollment.secret
 ```
 
-**6h. Poll client as a Scheduled Task.**
+**6j. Poll client as a Scheduled Task** *(admin to register; runs as the node
+account at startup)*:
 
 ```powershell
 $node = (Get-Command node).Source
@@ -349,51 +517,91 @@ $a = New-ScheduledTaskAction -Execute 'powershell.exe' `
 $t = New-ScheduledTaskTrigger -AtStartup
 $s = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 Register-ScheduledTask -TaskName openclaw-poll-client -Action $a -Trigger $t -Settings $s `
-  -User "$env:COMPUTERNAME\sysadmin" -Password (Read-Host 'sysadmin password') -RunLevel Highest
+  -User "$env:COMPUTERNAME\sysadmin" -Password (Read-Host 'sysadmin password')
 Start-ScheduledTask -TaskName openclaw-poll-client
 ```
+
+When run by an administrator, `$V`, `$T`, `node`, and `openclaw.cmd` must
+resolve to the **node account's** paths; set them explicitly if the admin
+session's profile differs.
 
 ---
 
 ## Step 7 — Verify end to end
 
 ```bash
-# orchestrator: bindings recorded for each enrolled node
+# orchestrator
 jq 'map_values({hostname, macs, ips, last_seen})' ~/.openclaw/workspace/state/bindings.json
-
-# enqueue a test directive
+node ~/openclaw-v02/registration/ledger-audit.js          # ledger: OK; one node per enrolled host
 node ~/openclaw-v02/registration/enqueue-directive.js \
   --hostname oc-windows-11 --directive "Connectivity test: report host uptime and listening ports."
-
 journalctl -u openclaw-poll -f      # expect "poll <uid> ... -> 1 pending", then an ack
 ```
 
 Within one poll interval: the node log shows `dispatched directive`, then
-`submitted report for …`; the orchestrator's report spool gets the report; the
-dashboard shows it. On the next `soc-alert-poll` run, `macs=[…]` is populated
-from the bindings.
+`submitted report for …`; the report reaches the spool and the dashboard. On the
+next `soc-alert-poll` run, `macs=[…]` lists the enrolled nodes' MACs.
+
+---
+
+## Already on an earlier v0.2 bundle
+
+For hosts upgraded from an earlier bundle such as `v0.2-3e5a54e`, nodes that
+are already enrolled stay enrolled (their bindings are imported into
+`fleet.db` on first start).
+
+**Orchestrator:** Step 1 (including the state backup), Step 2 (re-copy
+`server.js`; update the ATT&CK env if mapping is enabled), Step 3, Step 4a
+(replace `~/openclaw-v02` and `npm install`), then:
+
+```bash
+sudo systemctl restart openclaw-registration openclaw-poll
+journalctl -u openclaw-registration -u openclaw-poll -n 15   # look for "imported N binding(s)"
+```
+
+then Steps 4g–4h. Steps 4b–4f are unchanged.
+
+**Ubuntu node (enrolled):** Step 5a and Step 5b, then restart the poll client
+(`sudo systemctl restart openclaw-poll-client`). Skip 5c–5e; the enrollment and
+service are unchanged.
 
 ---
 
 ## Rollback
 
 ```bash
-# orchestrator
-sudo systemctl disable --now openclaw-registration openclaw-poll
-cp ~/v01-backup-*/server.js ~/openclaw-report-sink/server.js
-cp ~/v01-backup-*/soc-alert-poll.SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
+# orchestrator — restore files and the pre-upgrade state dir
+B=$(ls -d ~/v01-backup-* | tail -1)
+sudo systemctl stop openclaw-registration openclaw-poll
+cp "$B/server.js" ~/openclaw-report-sink/server.js
+cp "$B/soc-alert-poll.SKILL.md" ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
+rm -rf ~/.openclaw/workspace/state && cp -a "$B/state" ~/.openclaw/workspace/state
+[ -d "$B/openclaw-v02" ] && rm -rf ~/openclaw-v02 && cp -a "$B/openclaw-v02" ~/openclaw-v02
+sudo systemctl disable --now openclaw-audit.timer
 sudo systemctl restart openclaw-report-sink
+# re-enable openclaw-registration / openclaw-poll only if the restored bundle used them
+
 # Ubuntu node
 sudo systemctl disable --now openclaw-poll-client
+B=$(ls -d ~/v01-backup-* | tail -1)
+cp "$B/AGENTS.md" ~/.openclaw/workspace/AGENTS.md
+cp "$B/sys-guard-triage.SKILL.md" ~/.openclaw/workspace/skills/sys-guard-triage/SKILL.md
 ```
+
+The sudo change is not rolled back automatically. Restoring the v0.1
+passwordless rule would also re-grant the agent unattended root, so leave
+password-required sudo in place unless a skill you rely on cannot run without
+it. Then add a narrowly scoped `NOPASSWD` entry for that one command, rather than
+`ALL`.
 
 ```powershell
 # Windows node
 Unregister-ScheduledTask -TaskName openclaw-poll-client -Confirm:$false
-$sk = "$env:USERPROFILE\.openclaw\workspace\skills\sys-guard-triage\SKILL.md"
-Copy-Item "$sk.v01.bak" $sk -Force
+$ws = "$env:USERPROFILE\.openclaw\workspace"
+Copy-Item "$ws\AGENTS.md.v01.bak" "$ws\AGENTS.md" -Force
+Copy-Item "$ws\skills\sys-guard-triage\SKILL.md.v01.bak" "$ws\skills\sys-guard-triage\SKILL.md" -Force
 ```
 
-The v0.1 TLS material, node servers, and push path were never modified, so
+The v0.1 TLS material, node servers, and push path are never modified, so
 nothing else needs restoring. The `mcp-tls-v02` dirs, `~/openclaw-v02`, and
 `~/v02-bundle` can be removed at leisure.

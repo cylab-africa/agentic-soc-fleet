@@ -34,11 +34,15 @@ It emphasizes:
  
 ## Execution Assumptions
  
-- **Privilege:** Root or sudo (configured for NOPASSWD).
-  Always invoke sudo with the `-n` flag for non-interactive execution:
-  `sudo -n <command>`
-  If a command fails with `sudo: a password is required`, this indicates
-  a sudoers misconfiguration — escalate rather than retrying interactively.
+- **Privilege:** Unprivileged by default. The service account is in the `adm`
+  and `systemd-journal` groups (read `/var/log/*`, full `journalctl`) but sudo
+  **requires a password**, by design. Always invoke sudo with the `-n` flag
+  for non-interactive execution: `sudo -n <command>`.
+  When a command fails with `sudo: a password is required`, that is expected,
+  not a misconfiguration: do not retry, do not ask for a password, and do not
+  look for another way to gain root. Record the step in the report as
+  "elevated access unavailable — needs operator-run collection", continue with
+  unprivileged evidence, and state the resulting evidence gap in the finding.
 - **Non-Interactive:** All commands must be executed in non-interactive mode.
   Do not pause for user input.
 - **Pre-Approved Collection:** Read-only data collection (ss, lsof, ps,

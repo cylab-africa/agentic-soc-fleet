@@ -36,11 +36,12 @@ tar czf "$DEST/orchestrator.tgz" -C "$O" .
 
 # --- Ubuntu node ---
 U="$WORK/ubuntu"
-mkdir -p "$U/openclaw-v02/common" "$U/openclaw-v02/registration" "$U/workspace"
+mkdir -p "$U/openclaw-v02/common" "$U/openclaw-v02/registration" "$U/workspace" "$U/skills/sys-guard-triage"
 cp "$T/common/launcher.js"                              "$U/openclaw-v02/common/"
 cp "$T/registration/"{register-node,poll-client}.js     "$U/openclaw-v02/registration/"
 mkdir -p "$U/openclaw-v02/node-exec"; cp "$T/node-exec/"{intent,gate,approvals,executor}.js "$T/node-exec/policy.json" "$U/openclaw-v02/node-exec/"
 cp "$W/security-node-ubuntu/AGENTS.md"                  "$U/workspace/"
+cp "$W/security-node-ubuntu/skills/sys-guard-triage/SKILL.md" "$U/skills/sys-guard-triage/"
 printf '{ "name": "openclaw-v02-node", "private": true, "type": "module" }\n' > "$U/openclaw-v02/package.json"
 tar czf "$DEST/ubuntu-node.tgz" -C "$U" .
 

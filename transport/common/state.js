@@ -45,7 +45,59 @@ export function openState(dbPath = defaultDbPath()) {
       seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, event TEXT NOT NULL,
       node_uid TEXT, task_id TEXT, data TEXT, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
   `);
+  db._stateDir = path.dirname(dbPath);
+  importLegacyJson(db);
   return db;
+}
+
+// One-time migration from the pre-SQLite JSON files (bindings.json,
+// queue.json) in the same state dir. Runs only while the tables are empty, so
+// it is idempotent; the JSON files are left in place.
+function importLegacyJson(db) {
+  const dir = db._stateDir;
+  const read = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } };
+  if (db.prepare('SELECT COUNT(*) n FROM bindings').get().n === 0) {
+    const b = read('bindings.json');
+    if (b && typeof b === 'object') {
+      let n = 0;
+      for (const [uid, v] of Object.entries(b)) {
+        if (!v || !v.hostname) continue;
+        upsertBinding(db, uid, {
+          hostname: v.hostname,
+          macs: (v.macs || []).map(m => String(m).toUpperCase().replace(/:/g, '-')),
+          ips: v.ips || [],
+          cert_fingerprint: String(v.cert_fingerprint || '').replace(/:/g, '').toLowerCase(),
+          registered_at: v.registered_at || null, last_seen: v.last_seen || null,
+        }, { noExport: true });
+        n++;
+      }
+      if (n) { ledgerAppend(db, { event: 'import-bindings', data: { count: n } }); console.log(`imported ${n} binding(s) from bindings.json`); }
+    }
+  }
+  if (db.prepare('SELECT COUNT(*) n FROM queue').get().n === 0) {
+    const q = read('queue.json');
+    if (q && typeof q === 'object') {
+      const ins = db.prepare('INSERT OR IGNORE INTO queue(id,node_uid,directive,enqueued_at,delivered_at) VALUES(?,?,?,?,?)');
+      let n = 0;
+      for (const [uid, items] of Object.entries(q))
+        for (const d of Array.isArray(items) ? items : [])
+          if (d && d.id) n += ins.run(String(d.id), uid, d.directive || '', d.enqueued_at || null, d.delivered_at || null).changes;
+      if (n) { ledgerAppend(db, { event: 'import-queue', data: { count: n } }); console.log(`imported ${n} queued directive(s) from queue.json`); }
+    }
+  }
+  exportBindingsJson(db);
+}
+
+// Read-only snapshot for consumers that are shell skills (soc-alert-poll reads
+// bindings.json with jq). Regenerated in full from the DB after every change
+// and written atomically, so concurrent writers cannot lose an update in it —
+// the DB is the source of truth and the file is always a complete copy.
+export function exportBindingsJson(db) {
+  if (!db._stateDir) return;
+  const p = path.join(db._stateDir, 'bindings.json');
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(getBindings(db), null, 2));
+  fs.renameSync(tmp, p);
 }
 
 // --- append-only hash-chained ledger ------------------------------------
@@ -108,7 +160,7 @@ export function findBindingByFingerprint(db, fpNorm) {
   return r ? r.node_uid : null;
 }
 
-export function upsertBinding(db, uid, b) {
+export function upsertBinding(db, uid, b, opts = {}) {
   db.prepare(`
     INSERT INTO bindings(node_uid,hostname,macs,ips,cert_fingerprint,registered_at,last_seen)
     VALUES(@uid,@hostname,@macs,@ips,@fp,@registered_at,@last_seen)
@@ -119,6 +171,7 @@ export function upsertBinding(db, uid, b) {
     macs: JSON.stringify(b.macs || []), ips: JSON.stringify(b.ips || []),
     fp: b.cert_fingerprint, registered_at: b.registered_at, last_seen: b.last_seen,
   });
+  if (!opts.noExport) exportBindingsJson(db);
 }
 
 export function touchBinding(db, uid, { ips, macs, last_seen }) {
@@ -129,6 +182,7 @@ export function touchBinding(db, uid, { ips, macs, last_seen }) {
     : JSON.parse(cur.macs || '[]');
   db.prepare('UPDATE bindings SET ips=?, macs=?, last_seen=? WHERE node_uid=?')
     .run(JSON.stringify(ips || []), JSON.stringify(mergedMacs), last_seen, uid);
+  exportBindingsJson(db);
 }
 
 // --- directive queue ------------------------------------------------------

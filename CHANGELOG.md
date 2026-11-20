@@ -19,6 +19,18 @@ certificates (3-year default), outbound polling that removes inbound listeners
 from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
 
 ### Added
+- **Queue dispatch cutover.** `soc-alert-poll` now queues investigations for
+  enrolled nodes (`enqueue-directive.js`) instead of pushing to `:8771`; an
+  alert for an offline node waits for it. Nodes not yet enrolled keep the v0.1
+  push until they are. Directive text reaches the queue via a file the agent
+  writes, never a command line.
+- **Queue safeguards.** Per-directive expiry for undelivered directives
+  (severity-based in `soc-alert-poll`: 72/48/24/12 h), with expiries ledgered,
+  exported to `state/expired.json`, and reported each poll; merging of
+  undelivered duplicates (same node, same rules); capacity-limited release so a
+  node runs one investigation at a time (`POLL_MAX_CONCURRENT`) instead of its
+  whole backlog at once; a trusted queue-age note on directives that waited.
+  New `queue-status.js`. Schema migrates in place on first start.
 - **Routable-only SIEM poll scoping.** `soc-alert-poll` now scopes the poll
   query to alerts that carry a known fleet identifier — `host.name`, node IP
   (`source.ip`/`destination.ip`), or node MAC (`host.mac`/`source.mac`/

@@ -8,8 +8,9 @@ The orchestrator records a `node_uid` binding. All later traffic uses the
 mutual-TLS polling port (separate component). Design:
 [`docs/design/v0.2-node-fetch.md`](../../docs/design/v0.2-node-fetch.md).
 
-> Status: v0.2 work in progress on `v0.2-dev`. Not part of the frozen `v0.1.1`
-> release and not wired into the v0.1 push path.
+> Status: v0.2 work in progress on `v0.2-dev`. `soc-alert-poll` dispatches to
+> enrolled nodes through this queue; nodes not yet enrolled still get the v0.1
+> push.
 
 ## Flow
 
@@ -86,18 +87,37 @@ node reports, not the TCP source address, so NAT does not confuse routing.
 
 - **`poll-server.js`** (orchestrator, mutual TLS, default `:8773`) — maps the
   client cert to a `node_uid`, updates the binding's `ips`/`macs`/`last_seen`,
-  removes directives the node acked, and returns the rest. Env: `POLL_PORT`,
-  `POLL_TLS_DIR`, `POLL_BINDINGS`, `POLL_QUEUE`, `POLL_INTERVAL_HINT`.
-- **`enqueue-directive.js`** (orchestrator) — queues a directive for a
-  `node_uid` or `hostname`; the v0.2 stand-in for v0.1 push dispatch.
+  removes directives the node acked, expires undelivered directives past their
+  TTL (also on a timer, since an offline node does not poll), and returns
+  directives already delivered but unacked plus up to `slots` new ones, oldest
+  first. Env: `POLL_PORT`, `POLL_TLS_DIR`, `POLL_INTERVAL_HINT`,
+  `QUEUE_DEFAULT_TTL_HOURS` (24), `QUEUE_EXPIRE_CHECK_MS` (60000).
+- **`enqueue-directive.js`** (orchestrator) — queues a directive for an
+  enrolled `hostname` or `node_uid`: `--id`, `--ttl-hours`, `--dedup-key`
+  (merge into a pending undelivered directive with the same key), `--json`.
+  `soc-alert-poll` dispatches through it.
+- **`queue-status.js`** (orchestrator) — read-only view of each node's queue,
+  last poll, and recent expiries.
 - **`poll-client.js`** (node) — outbound mutual-TLS poll loop: reports current
   IP/MAC, runs each directive by spawning the local OpenClaw agent, **submits
   the agent's report itself** via `report-client`, and acks the directive only
   after a confirmed submit. `--once` for a single cycle; `--interval` for the loop.
+  Runs at most `POLL_MAX_CONCURRENT` (default 1) investigations at once and
+  reports its free `slots`, so a node returning from an outage works through
+  its backlog one directive at a time. A directive that waited longer than
+  `POLL_STALE_NOTICE_MS` (15 min) is run with a trusted note saying when it was
+  queued and that short-lived evidence may be gone.
 
 Delivery is **at-least-once** with idempotent directive ids: a directive stays
 queued until the node acks it, and the node tracks dispatched ids so a
-redelivery is not run twice.
+redelivery is not run twice. **Expiry:** a directive the node has not yet
+received expires at its `expires_at` (set per directive; `soc-alert-poll` uses
+72/48/24/12 h by severity), moves to the `expired` table, is ledgered, and is
+exported to `state/expired.json` for `soc-alert-poll` to report. A directive
+already delivered never expires at the orchestrator; the node's report
+deadline covers it. **Merging:** with `--dedup-key`, a new directive for the
+same node and key is appended to a pending undelivered one instead of queued
+separately.
 
 **Report transmission is the poll client's responsibility, not the agent's.**
 The agent only writes its report to `<spool>/<task>.txt` (and an optional
@@ -119,9 +139,6 @@ node transport/registration/poll-client.js --url https://<orchestrator>:8773/pol
 
 ## Not yet implemented
 
-- **`soc-alert-poll` integration** — the orchestrator still *pushes* in v0.1;
-  wiring it to `enqueue-directive` (resolving each alert to a `node_uid`) is the
-  next increment.
 - **Alert→`node_uid` routing** by the binding table (hostname → MAC → IP
   precedence) and **DHCP-index correlation** per the design doc.
 - Certificate **revocation** and enrollment-secret **rotation** procedures.

@@ -41,13 +41,28 @@ export function openState(dbPath = defaultDbPath()) {
       id TEXT PRIMARY KEY, node_uid TEXT, directive TEXT,
       enqueued_at TEXT, delivered_at TEXT);
     CREATE INDEX IF NOT EXISTS queue_node ON queue(node_uid);
+    CREATE TABLE IF NOT EXISTS expired (
+      id TEXT PRIMARY KEY, node_uid TEXT, directive TEXT, dedup_key TEXT,
+      enqueued_at TEXT, expires_at TEXT, expired_at TEXT);
     CREATE TABLE IF NOT EXISTS ledger (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, event TEXT NOT NULL,
       node_uid TEXT, task_id TEXT, data TEXT, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
   `);
+  migrateQueue(db);
   db._stateDir = path.dirname(dbPath);
   importLegacyJson(db);
   return db;
+}
+
+// Add the queue columns introduced after the first SQLite release (expiry and
+// duplicate merging). ALTER TABLE ADD COLUMN is idempotent here because we only
+// add a column that is missing.
+function migrateQueue(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(queue)').all().map(c => c.name));
+  if (!cols.has('expires_at')) db.exec('ALTER TABLE queue ADD COLUMN expires_at TEXT');
+  if (!cols.has('dedup_key'))  db.exec('ALTER TABLE queue ADD COLUMN dedup_key TEXT');
+  if (!cols.has('merged'))     db.exec('ALTER TABLE queue ADD COLUMN merged INTEGER DEFAULT 0');
+  db.exec('CREATE INDEX IF NOT EXISTS queue_dedup ON queue(node_uid, dedup_key)');
 }
 
 // One-time migration from the pre-SQLite JSON files (bindings.json,
@@ -186,19 +201,105 @@ export function touchBinding(db, uid, { ips, macs, last_seen }) {
 }
 
 // --- directive queue ------------------------------------------------------
-export function enqueueDirective(db, uid, id, directive) {
-  db.prepare('INSERT INTO queue(id,node_uid,directive,enqueued_at) VALUES(?,?,?,?)')
-    .run(id, uid, directive, new Date().toISOString());
+// A directive stays queued until the node acks it, or until it EXPIRES: an
+// undelivered directive past its expires_at is moved to the `expired` table
+// and ledgered, so an alert for a host that stays offline is surfaced as
+// expired instead of running days late or waiting forever. A directive
+// already delivered to the node never expires here — the node owns it then,
+// with its own report deadline.
+
+export const DEFAULT_TTL_HOURS = Number(process.env.QUEUE_DEFAULT_TTL_HOURS || 24);
+const SEP = '\n\n--- ADDITIONAL ALERTS MERGED INTO THIS TASK';
+
+// Enqueue, or merge into a pending duplicate. A duplicate is an UNDELIVERED
+// directive for the same node with the same dedup_key (e.g. same node + same
+// rule set): the new directive text is appended to it and its expiry extended,
+// so a recurring alert produces one investigation, not a backlog. Once the
+// node has received a directive, a new alert is queued separately — it may
+// carry evidence the running investigation has not seen.
+// Returns { id, merged }.
+export function enqueueDirective(db, uid, id, directive, opts = {}) {
+  const now = new Date();
+  const ttl = Number.isFinite(opts.ttlHours) && opts.ttlHours > 0 ? opts.ttlHours : DEFAULT_TTL_HOURS;
+  const expires = new Date(now.getTime() + ttl * 3600e3).toISOString();
+  const key = opts.dedupKey || null;
+  if (key) {
+    const dup = db.prepare(`SELECT id, expires_at FROM queue
+                            WHERE node_uid=? AND dedup_key=? AND delivered_at IS NULL
+                            ORDER BY enqueued_at ASC LIMIT 1`).get(uid, key);
+    if (dup) {
+      db.prepare(`UPDATE queue SET directive = directive || ?, merged = merged + 1,
+                  expires_at = CASE WHEN expires_at IS NULL OR expires_at < ? THEN ? ELSE expires_at END
+                  WHERE id=?`)
+        .run(`${SEP} (${now.toISOString()}) ---\n${directive}`, expires, expires, dup.id);
+      return { id: dup.id, merged: true, expires_at: expires > (dup.expires_at || '') ? expires : dup.expires_at };
+    }
+  }
+  db.prepare('INSERT INTO queue(id,node_uid,directive,enqueued_at,expires_at,dedup_key) VALUES(?,?,?,?,?,?)')
+    .run(id, uid, directive, now.toISOString(), expires, key);
+  return { id, merged: false, expires_at: expires };
 }
 
-export function pendingForNode(db, uid) {
-  return db.prepare('SELECT id, directive FROM queue WHERE node_uid=? ORDER BY enqueued_at ASC')
-    .all(uid);
+// Move undelivered directives past their expiry to `expired`. Returns the rows
+// expired by this call. Rows imported from the pre-expiry schema (expires_at
+// NULL) get an expiry of enqueued_at + default TTL.
+export function expireStale(db, now = new Date()) {
+  const iso = now.toISOString();
+  db.prepare(`UPDATE queue SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', enqueued_at, ?)
+              WHERE expires_at IS NULL AND enqueued_at IS NOT NULL`)
+    .run(`+${DEFAULT_TTL_HOURS} hours`);
+  const rows = db.prepare(`SELECT * FROM queue WHERE delivered_at IS NULL
+                           AND expires_at IS NOT NULL AND expires_at < ?`).all(iso);
+  if (!rows.length) return [];
+  const ins = db.prepare(`INSERT OR REPLACE INTO expired(id,node_uid,directive,dedup_key,enqueued_at,expires_at,expired_at)
+                          VALUES(?,?,?,?,?,?,?)`);
+  const del = db.prepare('DELETE FROM queue WHERE id=?');
+  for (const r of rows) {
+    ins.run(r.id, r.node_uid, r.directive, r.dedup_key, r.enqueued_at, r.expires_at, iso);
+    del.run(r.id);
+    ledgerAppend(db, { event: 'expire', node_uid: r.node_uid, task_id: r.id,
+                       data: { enqueued_at: r.enqueued_at, expires_at: r.expires_at } });
+  }
+  exportExpiredJson(db);
+  return rows;
 }
 
-export function markDelivered(db, uid) {
-  db.prepare('UPDATE queue SET delivered_at=? WHERE node_uid=? AND delivered_at IS NULL')
-    .run(new Date().toISOString(), uid);
+// Snapshot of recent expiries for the soc-alert-poll skill (jq), written
+// atomically like bindings.json. Directive text is omitted.
+export function exportExpiredJson(db, limit = 500) {
+  if (!db._stateDir) return;
+  const rows = db.prepare(`SELECT e.id, e.node_uid, b.hostname, e.enqueued_at, e.expires_at, e.expired_at
+                           FROM expired e LEFT JOIN bindings b ON b.node_uid = e.node_uid
+                           ORDER BY e.expired_at DESC LIMIT ?`).all(limit);
+  const p = path.join(db._stateDir, 'expired.json');
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(rows, null, 2));
+  fs.renameSync(tmp, p);
+}
+
+// What to hand a polling node. Directives already delivered but not yet acked
+// are always re-sent (the node de-duplicates by id; resending covers a lost
+// response). New directives are released oldest-first, at most `slots` of them
+// — the node's free capacity — and marked delivered. slots === undefined means
+// an older client that does not report capacity: release everything.
+export function pendingForNode(db, uid, slots) {
+  const inflight = db.prepare(`SELECT id, directive, enqueued_at, expires_at FROM queue
+                               WHERE node_uid=? AND delivered_at IS NOT NULL ORDER BY enqueued_at ASC`).all(uid);
+  const lim = slots === undefined ? -1 : Math.max(0, Math.floor(slots));
+  const fresh = lim === 0 ? [] : db.prepare(`SELECT id, directive, enqueued_at, expires_at FROM queue
+                               WHERE node_uid=? AND delivered_at IS NULL ORDER BY enqueued_at ASC LIMIT ?`).all(uid, lim);
+  if (fresh.length) markDelivered(db, uid, fresh.map(r => r.id));
+  return { inflight, fresh, waiting: queueDepth(db, uid) - inflight.length - fresh.length };
+}
+
+export function queueDepth(db, uid) {
+  return db.prepare('SELECT COUNT(*) n FROM queue WHERE node_uid=?').get(uid).n;
+}
+
+export function markDelivered(db, uid, ids) {
+  const now = new Date().toISOString();
+  const st = db.prepare('UPDATE queue SET delivered_at=? WHERE node_uid=? AND id=? AND delivered_at IS NULL');
+  for (const id of ids) st.run(now, uid, String(id));
 }
 
 export function ackDirectives(db, uid, ids) {

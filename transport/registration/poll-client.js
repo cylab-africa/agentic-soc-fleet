@@ -41,6 +41,12 @@ const PROGDATA  = process.env.ProgramData || 'C:\\ProgramData';
 const SPOOL     = arg('spool', process.env.TASK_SPOOL_DIR || (WIN ? path.join(PROGDATA, 'openclaw', 'spool') : '/tmp'));
 const STATE     = arg('state', path.join(SPOOL, 'poll-state.json'));
 const DEADLINE  = Number(process.env.POLL_REPORT_DEADLINE_MS || 1800000);   // 30 min: no report -> escalate
+// Investigations run one at a time by default. Parallel `openclaw agent` turns
+// on the same agent collide (the "session writer claim changed" failure), and
+// a node returning from an outage would otherwise start its whole backlog at
+// once. The orchestrator keeps the rest queued until a slot frees.
+const MAX_CONCURRENT = Math.max(1, Number(process.env.POLL_MAX_CONCURRENT || 1));
+const STALE_MS  = Number(process.env.POLL_STALE_NOTICE_MS || 900000);       // 15 min: tell the agent it is late
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPORT_CLIENT = path.join(__dirname, '..', 'node-mcp', 'report-client.js');
 const OPENCLAW_BIN  = resolveOpenclawBin(process.env.OPENCLAW_BIN || '<OPENCLAW_BINARY_PATH>');
@@ -70,7 +76,7 @@ function runDirective(d, rec) {
     const logFd = fs.openSync(path.join(SPOOL, `${d.id}.spawn.log`), 'a');
     const { cmd, pre } = resolveLauncher(OPENCLAW_BIN);
     const p = spawn(cmd, [...pre, 'agent', '--agent', 'main', '-m',
-      `ORCHESTRATOR DIRECTIVE (task ${d.id}):\n${d.directive}\n\n` +
+      `ORCHESTRATOR DIRECTIVE (task ${d.id}):\n${queueContext(d)}${d.directive}\n\n` +
       `Write your completed report to ${rec.file} and the single word ` +
       `complete, escalation, or failed to ${rec.status_file}. Do NOT transmit ` +
       `the report yourself; the poll client submits it.`],
@@ -79,6 +85,29 @@ function runDirective(d, rec) {
     p.unref();
     return true;
   } catch (e) { console.error(`run error for ${d.id}:`, e.message); return false; }
+}
+
+// Trusted context the poll client adds from the queue metadata (never from the
+// directive text): when the directive was queued, and a warning when it is
+// being run late, e.g. after the node was offline.
+function queueContext(d) {
+  const q = Date.parse(d.enqueued_at || '');
+  if (!Number.isFinite(q)) return '';
+  const ageMs = Date.now() - q;
+  let line = `QUEUE CONTEXT (from the poll client): this directive was queued at ${d.enqueued_at}`;
+  if (ageMs < STALE_MS) return line + '.\n\n';
+  const h = (ageMs / 3600e3).toFixed(1);
+  return line + ` and is being run ${h} hour(s) later, probably because this node was offline or busy. ` +
+    `The alerted activity may have ended and short-lived evidence (process lists, connections, ` +
+    `rotated or size-capped logs) may be gone. Establish first whether the activity is still present, ` +
+    `use historical sources (journal, event logs, file timestamps) for the alert window, and state ` +
+    `explicitly in the report which conclusions are limited by the delay.\n\n`;
+}
+
+// Directives started and still producing a report (they hold an agent slot).
+// Finished ones waiting only for report submission do not.
+function running(st) {
+  return Object.values(st.dispatched).filter(r => !fs.existsSync(r.file)).length;
 }
 
 // Submit a report file via report-client (synchronous; idempotent on task_id).
@@ -129,7 +158,8 @@ function pollOnce() {
     const acked = reconcile(st);        // submit finished reports, build ack list
     saveState(st);
     const { ips, macs } = currentNet();
-    const body = JSON.stringify({ ips, macs, ack: acked });
+    const slots = Math.max(0, MAX_CONCURRENT - running(st));
+    const body = JSON.stringify({ ips, macs, ack: acked, slots });
     const u = new URL(URL_);
     const opts = {
       method: 'POST', hostname: u.hostname, port: u.port || 443, path: u.pathname,
@@ -143,8 +173,11 @@ function pollOnce() {
       res.on('end', () => {
         if (res.statusCode !== 200) { console.error(`poll failed: HTTP ${res.statusCode} ${data}`); return resolve(false); }
         let r; try { r = JSON.parse(data); } catch { console.error('malformed poll response'); return resolve(false); }
+        let free = slots;
         for (const d of r.directives || []) {
           if (st.dispatched[d.id]) continue;   // already running / awaiting submit
+          if (free <= 0) continue;             // server re-sends it next poll (stays delivered, unacked)
+          free--;
           const rec = {
             file: path.join(SPOOL, `${d.id}.txt`),
             status_file: path.join(SPOOL, `${d.id}.status`),
@@ -153,7 +186,7 @@ function pollOnce() {
           if (runDirective(d, rec)) { st.dispatched[d.id] = rec; console.log(`dispatched directive ${d.id}`); }
         }
         saveState(st);
-        console.log(`poll ok as ${r.node_uid}: ${(r.directives || []).length} directive(s), ${acked.length} acked, next in ${r.poll_interval || INTERVAL / 1000}s`);
+        console.log(`poll ok as ${r.node_uid}: ${(r.directives || []).length} directive(s), ${r.waiting ?? 0} waiting, ${acked.length} acked, next in ${r.poll_interval || INTERVAL / 1000}s`);
         resolve(true);
       });
     });

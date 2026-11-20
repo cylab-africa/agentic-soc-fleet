@@ -21,11 +21,12 @@ mkdir -p "$DEST"
 
 # --- orchestrator ---
 O="$WORK/orchestrator"
-mkdir -p "$O/report-sink" "$O/skills/soc-alert-poll" "$O/openclaw-v02/common" "$O/openclaw-v02/registration"
+mkdir -p "$O/report-sink" "$O/skills/soc-alert-poll" "$O/workspace" "$O/openclaw-v02/common" "$O/openclaw-v02/registration"
 cp "$T/report-sink/server.js"                         "$O/report-sink/"
 cp "$W/orchestrator/skills/soc-alert-poll/SKILL.md"   "$O/skills/soc-alert-poll/"
+cp "$W/orchestrator/AGENTS.md"                       "$O/workspace/"
 cp "$T/common/"{launcher,state,mcp-pin}.js            "$O/openclaw-v02/common/"
-cp "$T/registration/"{registration-server,poll-server,enqueue-directive,ledger-audit,pin-check}.js "$O/openclaw-v02/registration/"
+cp "$T/registration/"{registration-server,poll-server,enqueue-directive,queue-status,ledger-audit,pin-check}.js "$O/openclaw-v02/registration/"
 # Approval minting only (the orchestrator holds the per-node remediation keys).
 mkdir -p "$O/openclaw-v02/node-exec"; cp "$T/node-exec/"{intent,approvals,mint-approval}.js "$O/openclaw-v02/node-exec/"
 # ES-module package manifest: the v0.2 scripts use `import`, so Node must see

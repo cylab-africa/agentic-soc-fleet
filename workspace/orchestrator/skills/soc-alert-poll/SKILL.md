@@ -3,7 +3,9 @@ name: soc-alert-poll
 description: Pulls new security alerts from the Elastic SIEM, resolves each to
   an affected fleet node (by host.name, or for network alerts with no host by
   destination/source IP), groups them per node, and delegates one investigation
-  to each. Maintains a persistent cursor so each alert is dispatched once.
+  to each by queueing a directive the node fetches on its next poll (v0.2
+  node-fetch; legacy v0.1 push only for nodes not yet enrolled). Maintains a
+  persistent cursor so each alert is dispatched once.
   Invoked on a schedule by the alert-poll cron job.
 metadata:
   author: <MAINTAINER>
@@ -15,6 +17,13 @@ This skill closes the loop between the alert source and the fleet. It runs on
 a schedule, retrieves alerts the orchestrator has not yet seen, determines
 which fleet node each alert concerns, and dispatches one investigation per
 affected node. It does not investigate anything itself.
+
+Dispatch is **queue-based** (v0.2): the investigation is written to the
+orchestrator's directive queue and the node fetches it on its next poll, so an
+alert for a node that is offline waits for it instead of failing. A queued
+directive **expires** if the node has not fetched it within a severity-based
+time limit (Section 5); expiries are reconciled and reported (Section 0).
+Nodes not yet enrolled for polling fall back to the v0.1 `investigate` push.
 
 Alerts are resolved to a node two ways. **Host-based** alerts (endpoint/EDR,
 auditbeat, most host telemetry) name the asset in `host.name` and resolve by
@@ -32,14 +41,54 @@ Read at load time. Do not hardcode these values into commands.
 - Environment:   `/etc/openclaw/siem/siem.env` (mode 600) supplying
                  `ELASTIC_URL`, `ELASTIC_API_KEY`, `HOST_NODE_OVERRIDES`,
                  and optionally `IP_NODE_OVERRIDES`, `EXPECTED_SCANNER_IPS`
-- Node registry: `mcp.servers` in `openclaw.json` (Section 3.5). The IP in
-                 each server's `url` doubles as that node's network identity
-                 for routing network alerts (Section 4).
+- Node registry: the v0.2 binding table `state/bindings.json` (enrolled
+                 nodes: hostname, reported IPs, MACs) — the primary registry.
+                 `mcp.servers` in `openclaw.json` (Section 3.5) is the legacy
+                 registry for nodes not yet enrolled; the IP in each server's
+                 `url` doubles as that node's network identity.
+- Queue tools:   `~/openclaw-v02/registration/enqueue-directive.js`,
+                 `queue-status.js`; expiries in `state/expired.json`
+- Queue TTLs:    optional `QUEUE_TTL_CRITICAL_H`, `QUEUE_TTL_HIGH_H`,
+                 `QUEUE_TTL_MEDIUM_H`, `QUEUE_TTL_LOW_H` in `siem.env`
+                 (defaults 72 / 48 / 24 / 12 hours)
 - Cursor:        `~/.openclaw/workspace/state/alert-cursor.json`
 - Index pattern: `.internal.alerts-security.alerts-default-*`
  
 ---
  
+## 0. Reconcile Expired Directives
+
+Before polling, find queued investigations that expired because their node did
+not fetch them in time (it was offline longer than the directive's TTL).
+
+**Command:**
+```bash
+INFLIGHT=~/.openclaw/workspace/state/inflight.json
+EXPIRED=~/.openclaw/workspace/state/expired.json
+[ -s "$INFLIGHT" ] || echo '{}' > "$INFLIGHT"
+[ -s "$EXPIRED" ]  || echo '[]' > "$EXPIRED"
+jq -c --slurpfile ex "$EXPIRED" '
+  ($ex[0] | map({key: .id, value: .}) | from_entries) as $e
+  | to_entries[]
+  | select(.value.status == "queued" and $e[.value.node_task_id])
+  | {key, node: .value.node, task: .value.node_task_id,
+     rules: .value.rules, severity: .value.severity,
+     expired_at: $e[.value.node_task_id].expired_at}' "$INFLIGHT"
+```
+
+**Usage Rules:**
+1. For each line printed, set that `inflight.json` entry's `status` to
+   `expired` and record `expired_at`. Do this before any new dispatch.
+2. Report every newly expired investigation in Section 7: node, task ID,
+   rules, severity, and that the node was not seen within the TTL. An expiry
+   means the alert was **not investigated**; the node may be down, isolated,
+   or compromised. Recommend the operator check the host (and
+   `queue-status.js` for its last poll).
+3. Do not re-dispatch an expired investigation automatically. Re-dispatch is
+   an operator decision.
+
+---
+
 ## 1. Read the Cursor
  
 The cursor records the sort key of the last alert already dispatched, as the
@@ -310,77 +359,91 @@ jq -r --argjson mac2host "$MAC2HOST_JSON" '[.hits.hits[]
  
 ## 4. Resolve Asset to Node
  
-Resolve each asset key from Section 3 to a registered MCP server. There are two
-paths, chosen by the asset `kind`:
- 
-**Host-based (`kind = host`).** Nodes are registered under a server name equal
-to the host's `host.name` value (Section 3.5), so resolution is a direct
-lookup. For an asset key `web-01`, the target is the MCP server named `web-01`.
+Resolve each asset key from Section 3 to a fleet node, and note **how** that
+node is dispatched to:
 
-**Host-by-MAC (`kind = host-mac`).** The alert has no `host.name` but carries a
-fleet MAC. Section 3 has already mapped that MAC to the node's hostname via the
-binding table, so the asset key is a hostname and resolves exactly as the
-host-based case. This realises the `host.name → MAC → IP` precedence: a MAC
-match is treated as a (weaker) hostname identification, never as a direct
-dispatch target of its own.
+- **Enrolled** (a `hostname` in `bindings.json`) — dispatch by **queue**
+  (Section 5). This is the normal case.
+- **Legacy only** (in `mcp.servers` but not enrolled) — dispatch by the v0.1
+  `investigate` **push**. This is a transition path for nodes not yet upgraded
+  to v0.2 and disappears once every node is enrolled.
+
+There are two lookup paths, chosen by the asset `kind`:
+ 
+**Host-based (`kind = host`).** Look the `host.name` up among enrolled
+hostnames, then among `mcp.servers` names (servers are registered under the
+host's `host.name`, Section 3.5).
+
+**Host-by-MAC (`kind = host-mac`).** Section 3 has already mapped the MAC to
+an enrolled node's hostname via the binding table, so the asset key is a
+hostname and resolves exactly as the host-based case. This realises the
+`host.name → MAC → IP` precedence: a MAC match is treated as a (weaker)
+hostname identification, never as a direct dispatch target of its own.
  
 **Network-based (`kind = dst-ip` or `src-ip`).** The alert has no host, only
-IPs. Each node's `mcp.servers` URL already contains that node's IP
-(e.g. `"url":"https://192.0.2.23:8771/mcp"`), so build an IP→server map from
-the registry and look the asset IP up in it. Resolve the `destination.ip`
-(the asset being attacked) first; only if that misses, try the `source.ip`.
+IPs. Build an IP→node map from the IPs each enrolled node reports on every
+poll (`bindings.json`), plus the IP in each legacy `mcp.servers` URL
+(e.g. `"url":"https://192.0.2.23:8771/mcp"`). Resolve the
+`destination.ip` (the asset being attacked) first; only if that misses, try the
+`source.ip`.
 
-**Command (build both maps):**
+**Command (build the maps):**
 ```bash
-# server names (host-based lookup)
+BINDINGS="${POLL_BINDINGS:-$HOME/.openclaw/workspace/state/bindings.json}"
+# enrolled hostnames (queue dispatch)
+jq -r '.[].hostname // empty' "$BINDINGS" | sort -u
+# legacy server names (push dispatch, only if not enrolled)
 openclaw config get mcp.servers | jq -r 'keys[]'
 
-# IP -> server-name (network-based lookup), from each server's url
+# IP -> node: enrolled nodes' reported IPs first, then legacy URLs
+jq -r '.[] | .hostname as $h | (.ips[]? // empty) | "\(.)=\($h)=queue"' "$BINDINGS"
 openclaw config get mcp.servers | jq -r '
   to_entries[]
   | select(.value.url)
   | (.value.url | capture("//(?<ip>[0-9]{1,3}(\\.[0-9]{1,3}){3}):")) as $m
-  | "\($m.ip)=\(.key)"'
+  | "\($m.ip)=\(.key)=push"'
 ```
  
 **Overrides.** `HOST_NODE_OVERRIDES` maps a `host.name` that cannot be used
-verbatim as a server name (comma-separated `host.name=server-name` pairs).
-`IP_NODE_OVERRIDES` does the same for IPs the URL map does not cover — e.g. a
-node whose SIEM-observed address differs from its MCP URL, or a NAT'd address
-(comma-separated `ip=server-name` pairs). Both are exception lists, not the
-primary mechanism; an empty value is the expected normal state.
+verbatim as a node name (comma-separated `host.name=node-name` pairs).
+`IP_NODE_OVERRIDES` does the same for IPs the maps do not cover — e.g. a NAT'd
+address (comma-separated `ip=node-name` pairs). Both are exception lists, not
+the primary mechanism; an empty value is the expected normal state. The
+override's target is then dispatched by queue if enrolled, else by push.
  
 **Usage Rules:**
-1. Resolution order for a host asset: `HOST_NODE_OVERRIDES` first, then a
-   server whose name equals `host.name` exactly. For a network asset:
-   `IP_NODE_OVERRIDES` first, then the IP→server map — `destination.ip`
-   before `source.ip`.
-2. Match exactly. Do not lowercase, strip a domain suffix, truncate, or
+1. Resolution order for a host asset: `HOST_NODE_OVERRIDES` first, then an
+   enrolled hostname equal to `host.name`, then an `mcp.servers` name equal to
+   it. For a network asset: `IP_NODE_OVERRIDES` first, then the IP→node map —
+   `destination.ip` before `source.ip`, and an enrolled node's IP before a
+   legacy URL IP.
+2. If a node is both enrolled and in `mcp.servers`, it is **enrolled**: dispatch
+   by queue, never both.
+3. Match exactly. Do not lowercase, strip a domain suffix, truncate, or
    otherwise normalise a `host.name` or an IP to force a match; a near-match
    (e.g. same subnet) is not a match.
-3. An asset that resolves to no registered server is unroutable. Report it; do
-   not dispatch. Record it in `inflight.json` with status `unroutable` and a
+4. An asset that resolves to no node is unroutable. Report it; do not
+   dispatch. Record it in `inflight.json` with status `unroutable` and a
    `reason` — a status distinct from a dispatch `failed`, because the two are
    handled differently at the cursor (Section 6) and must not be conflated in
    the report or the heartbeat reconciliation. Inferring a target from a
    hostname pattern or an IP range is prohibited, because a mislabelled or
    attacker-influenced alert could then direct an investigation at a host of
    its choosing.
-4. A network alert commonly names a fleet node as the `destination.ip` (the
+5. A network alert commonly names a fleet node as the `destination.ip` (the
    asset under attack) and a non-fleet or attacker address as the `source.ip`
    — that is the normal, correct case: dispatch to the destination node and
-   let it investigate the traffic. If BOTH IPs resolve to different registered
-   nodes, dispatch to the destination node and note the source node in the
+   let it investigate the traffic. If BOTH IPs resolve to different nodes,
+   dispatch to the destination node and note the source node in the
    directive; do not open a second investigation on the source from the same
    alert.
 ---
  
 ## 5. Dispatch One Investigation per Affected Node
  
-For each group, call the resolved node's `investigate` MCP tool with a
-directive composed from the alert clusters for that asset, and record the
-returned task in `state/inflight.json` exactly as for an operator-initiated
-dispatch. For a network-resolved asset, state the network context (which IP is
+For each group, compose a directive from the alert clusters for that asset and
+dispatch it — by **queue** for an enrolled node, by legacy `investigate` push
+otherwise (Section 4) — and record the task in `state/inflight.json`. For a network-resolved asset, state the network context (which IP is
 this node and which is the peer) so the node knows to investigate the traffic
 to/from itself rather than looking for a local host named by the alert.
  
@@ -419,11 +482,65 @@ Alert clusters (grouped by rule; <TOTAL_COUNT> alerts total):
     example: <ALERT_REASON>
   ...
 ALERT_DATA_<NONCE>
-
-Task ID: <TASK_ID>
 ```
+For a legacy push, append a final line `Task ID: <TASK_ID>`. For a queued
+directive, omit it: the node's poll client adds the task ID (and, if the
+directive waited in the queue, how long it waited) when it runs it.
 The orchestrator's own benign-cause judgement (e.g. "this cluster coincides with
 a known update") goes in the trusted objective, not beside the alert data.
+
+**Queue parameters (one jq pass, no SIEM text on any command line):** for every
+group, compute the highest severity, the queue TTL for that severity, and a
+dedup value = base64 of the group's sorted distinct rule names (shell-safe
+characters only):
+
+```bash
+set -a; . /etc/openclaw/siem/siem.env; set +a
+mkdir -p ~/.openclaw/workspace/state/directives
+jq -r --argjson ttl "{\"critical\":${QUEUE_TTL_CRITICAL_H:-72},\"high\":${QUEUE_TTL_HIGH_H:-48},\"medium\":${QUEUE_TTL_MEDIUM_H:-24},\"low\":${QUEUE_TTL_LOW_H:-12}}" '
+  {"low":1,"medium":2,"high":3,"critical":4} as $rank
+  | ([.alerts[].sev // "low" | ascii_downcase] | max_by($rank[.] // 1)) as $sev
+  | [.asset, $sev, ($ttl[$sev] // 24),
+     ([.clusters[].rule] | unique | join("\n") | @base64)] | @tsv' \
+  /tmp/alert-groups.json > /tmp/alert-dispatch.tsv
+cut -f1-3 /tmp/alert-dispatch.tsv     # asset, severity, ttl-hours
+```
+
+The TTL is longer for higher severity on purpose: a critical alert is still
+worth investigating two or three days late (a compromise persists); a
+low-severity alert that old is mostly noise.
+
+**Queue dispatch (enrolled node):**
+1. Write the directive with your **file-writing tool** (not a shell heredoc or
+   `echo`) to `~/.openclaw/workspace/state/directives/<TASK_ID>.txt`. The
+   directive contains SIEM text; it must never pass through a shell command
+   line.
+2. Enqueue it:
+
+```bash
+node ~/openclaw-v02/registration/enqueue-directive.js \
+  --hostname <NODE> --id <TASK_ID> \
+  --file ~/.openclaw/workspace/state/directives/<TASK_ID>.txt \
+  --ttl-hours <TTL> --dedup-key "<NODE>|<DEDUP_BASE64>" --json
+```
+
+   `<NODE>` is the resolved enrolled hostname, `<TTL>` and `<DEDUP_BASE64>` are
+   that group's row in `/tmp/alert-dispatch.tsv`. The output is one JSON line:
+   `{"id", "node_uid", "merged", "expires_at", "depth"}`.
+3. If `merged` is `false`, record a new `inflight.json` entry with status
+   `queued`, `transport: "poll"`, `node_task_id` = the returned `id`,
+   `expires_at`, `rules`, and `severity`.
+4. If `merged` is `true`, the alerts were appended to a still-undelivered
+   investigation of the same rules on the same node (the returned `id`). Do
+   not create a new entry: update the existing entry whose `node_task_id`
+   equals that `id` — union its `rules`, raise `severity` if higher, set
+   `expires_at` from the output, and increment `merged`.
+5. Delete the directive file after a successful enqueue (the queue holds the
+   text).
+
+**Legacy push (node in `mcp.servers` only):** call the node's `investigate` MCP
+tool with the directive and record the task with status `dispatched` and
+`transport: "push"`, as before.
  
 **Usage Rules:**
 0. Generate a fresh random `<NONCE>` (>= 8 hex chars) per directive and use it
@@ -433,8 +550,9 @@ a known update") goes in the trusted objective, not beside the alert data.
 1. Generate `task_id` as `siem-poll-<node>-<UTC timestamp>` (resolved server
    name, not the raw asset key) so the task is traceable back to the poll that
    produced it.
-2. Record every dispatched task in `inflight.json` with status `dispatched`
-   BEFORE advancing the cursor. A crash between dispatch and cursor write
+2. Record every dispatched task in `inflight.json` (status `queued` for a
+   queued directive, `dispatched` for a legacy push) BEFORE advancing the
+   cursor. A crash between dispatch and cursor write
    must not lose the investigation. Alongside `node` and `node_task_id`, record
    the dispatched group's `rules` (the array of distinct
    `kibana.alert.rule.name` values in the group) and `severity` (the highest
@@ -445,8 +563,11 @@ a known update") goes in the trusted objective, not beside the alert data.
 3. Do not request remediation. This skill dispatches read-only
    investigations only; remediation follows the authorization path in
    `AGENTS.md` and is never initiated by a scheduled poll.
-4. If a node that an asset *resolved to* is unreachable or the `investigate`
-   call errors, that is a genuine dispatch failure: record it with status
+4. A queued dispatch fails only if `enqueue-directive.js` exits non-zero
+   (e.g. the state database is unavailable). A node being **offline is not a
+   failure** for a queued dispatch — that is what the queue is for. For a
+   legacy push, a node that is unreachable or an `investigate` call that
+   errors is a failure. Either kind of failure: record it with status
    `failed`, leave its alerts undispatched, and do NOT advance the cursor past
    them (Section 6). This is distinct from an `unroutable` group (Section 4,
    rule 3), which resolves to no node at all: an unroutable group is expected,
@@ -486,8 +607,10 @@ jq -c '{search_after: (.hits.hits[-1].sort)}' /tmp/alert-poll.json \
  
 Summarise for the operator: alerts retrieved, nodes affected (noting which were
 resolved by host and which by IP), the per-rule clusters and their counts,
-investigations dispatched with their task IDs, unroutable alerts (with the
-host/IP that failed to resolve), and any dispatch failures. Call out any cluster judged
+investigations queued (task ID, expiry, and whether merged into an existing
+one) and any legacy pushes, unroutable alerts (with the host/IP that failed to
+resolve), any dispatch failures, and **investigations that expired** since the
+last run (Section 0) — always reported, even when nothing else happened. Call out any cluster judged
 probably benign and why, and list separately any clusters marked
-`expected-scanner` (dispatched but deprioritised as known scanning). If nothing was retrieved, say so in one line. A poll
+`expected-scanner` (dispatched but deprioritised as known scanning). If nothing was retrieved and nothing expired, say so in one line. A poll
 that finds nothing is the expected steady state and should not produce noise.

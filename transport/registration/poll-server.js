@@ -13,13 +13,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import { openState, findBindingByFingerprint, getBindings, touchBinding,
-         pendingForNode, ackDirectives, markDelivered, ledgerAppend }
+         pendingForNode, ackDirectives, expireStale, ledgerAppend }
   from '../common/state.js';
 
 const PORT      = Number(process.env.POLL_PORT || 8773);
 const TLS_DIR   = process.env.POLL_TLS_DIR || '/etc/openclaw/mcp-tls';
 const INTERVAL  = Number(process.env.POLL_INTERVAL_HINT || 300);   // advisory, seconds
+const EXPIRE_EVERY_MS = Number(process.env.QUEUE_EXPIRE_CHECK_MS || 60000);
 const db = openState();   // STATE_DB or ~/.openclaw/workspace/state/fleet.db
+
+// Expire undelivered directives past their TTL on a timer, not only on poll:
+// the node whose directives are expiring is, by definition, not polling.
+function runExpiry() {
+  try {
+    for (const r of expireStale(db))
+      console.log(`expired ${r.id} for ${r.node_uid} (queued ${r.enqueued_at}, expired ${r.expires_at})`);
+  } catch (e) { console.error('expiry check failed:', e.message); }
+}
+runExpiry();
+setInterval(runExpiry, EXPIRE_EVERY_MS).unref();
 
 const norm = (fp) => String(fp || '').replace(/:/g, '').toLowerCase();
 
@@ -46,15 +58,22 @@ app.post('/poll', (req, res) => {
   const ackList = Array.isArray(ack) ? ack.map(String) : [];
   const acked = ackDirectives(db, uid, ackList);
   if (acked) ledgerAppend(db, { event: 'ack', node_uid: uid, data: { ids: ackList } });
-  const pending = pendingForNode(db, uid);
-  if (pending.length) markDelivered(db, uid);
+  // Capacity-limited release: a node reports `slots` (how many more directives
+  // it will start now). Older clients omit it and get everything, as before.
+  runExpiry();
+  const slots = Number.isInteger(req.body?.slots) ? req.body.slots : undefined;
+  const { inflight, fresh, waiting } = pendingForNode(db, uid, slots);
+  for (const d of fresh) ledgerAppend(db, { event: 'deliver', node_uid: uid, task_id: d.id });
 
   const hostname = (getBindings(db)[uid] || {}).hostname;
-  console.log(`poll ${uid} (${hostname}) ack=${ackList.length} -> ${pending.length} pending`);
+  console.log(`poll ${uid} (${hostname}) ack=${ackList.length} slots=${slots ?? 'all'} -> ` +
+              `${fresh.length} new, ${inflight.length} in flight, ${waiting} waiting`);
   res.json({
     node_uid: uid,
     poll_interval: INTERVAL,
-    directives: pending.map(d => ({ id: d.id, directive: d.directive })),
+    waiting,
+    directives: [...inflight, ...fresh].map(d => ({
+      id: d.id, directive: d.directive, enqueued_at: d.enqueued_at, expires_at: d.expires_at })),
   });
 });
 

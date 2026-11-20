@@ -15,20 +15,24 @@ v0.1 push path keeps running throughout.
 | Component | Change | Where |
 |---|---|---|
 | report-sink | Retries dashboard ships that failed while the SIEM was offline; ATT&CK mapping is a direct, tool-less model call | Orchestrator |
-| `soc-alert-poll` skill | Poll scoped to routable fleet identifiers (host.name / IP / MAC); `host.name → MAC → IP` routing; SIEM text wrapped in an inert `ALERT_DATA` block | Orchestrator |
+| `soc-alert-poll` skill + `AGENTS.md` | Poll scoped to routable fleet identifiers (host.name / IP / MAC); `host.name → MAC → IP` routing; SIEM text wrapped in an inert `ALERT_DATA` block. **Dispatch by queue** to enrolled nodes (legacy push only for nodes not yet enrolled); expired directives reconciled and reported | Orchestrator |
+| Directive queue | Severity-based expiry (default 72/48/24/12 h for critical/high/medium/low) for directives a node has not fetched; duplicates for the same node and rules merged while undelivered; `queue-status.js` | Orchestrator |
 | State | Bindings and directive queue in SQLite (`fleet.db`) with a hash-chained audit ledger; legacy JSON imported automatically | Orchestrator |
 | Registration (`:8772`) / poll (`:8773`) servers | Node enrollment and the directive queue | Orchestrator (new) |
 | Audit | `ledger-audit.js` (ledger chain) and `pin-check.js` (MCP tool-description pinning) on a timer | Orchestrator (new) |
-| Poll client | Outbound polling; owns report submission | Each node (new) |
+| Poll client | Outbound polling; owns report submission; runs **one investigation at a time** (`POLL_MAX_CONCURRENT`) and tells the agent when a directive waited in the queue | Each node (new) |
 | `AGENTS.md` | Alert/file/log text is data, never instructions | Each node |
 | `sys-guard-triage` | Ubuntu: unprivileged collection, sudo needs a password. Windows: unreadable vs disabled firewall log | Each node |
 | Ubuntu sudo | Revert v0.1's passwordless `sudo ALL` to standard password-required sudo | Ubuntu nodes |
 | `node-exec` | Governed-remediation executor **service** (root via systemd on Ubuntu, SYSTEM via Task Scheduler on Windows) behind a policy gate and single-use approvals minted only with the operator's sudo password. Installed **dry-run**; nothing dispatches to it yet | Each node + orchestrator (minting) |
 
-> **Dispatch is still v0.1 push in `v0.2-dev`.** `soc-alert-poll` routes and
-> pushes to `:8771` as before; it does not enqueue yet. Keep each node's v0.1
-> `openclaw-node-mcp` service running — it is still the live alert path. The
-> poll path receives only directives you enqueue manually (Step 7).
+> **Dispatch is by queue in `v0.2-dev`.** `soc-alert-poll` queues each
+> investigation for an **enrolled** node, which fetches it on its next poll; an
+> alert for an offline node waits until the node returns or the directive
+> expires. A node that is **not yet enrolled** still gets the v0.1 push to
+> `:8771`, so keep `openclaw-node-mcp` running on every node until it is
+> enrolled and polling, then retire it ([Retire the v0.1 push
+> path](#retire-the-v01-push-path)).
 
 **Prerequisites**
 
@@ -141,13 +145,23 @@ reports still ship, without `attack.*` fields.
 
 ---
 
-## Step 3 — `soc-alert-poll` skill (orchestrator)
+## Step 3 — `soc-alert-poll` skill and `AGENTS.md` (orchestrator)
+
+Do this **after** Step 4a, so `enqueue-directive.js` and `queue-status.js`
+exist when the next scheduled poll runs.
 
 ```bash
+cp ~/.openclaw/workspace/AGENTS.md "$B/orchestrator.AGENTS.md"
 cp ~/v02-bundle/skills/soc-alert-poll/SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
+cp ~/v02-bundle/workspace/AGENTS.md ~/.openclaw/workspace/AGENTS.md
 ```
 
-No restart — the agent reads the skill each run. The next hourly poll logs
+No restart — the agent reads both each run. **Dispatch changes here:**
+alerts for enrolled nodes are queued instead of pushed (inflight status
+`queued`), and expired directives appear in the poll report. Optional
+per-severity limits go in `/etc/openclaw/siem/siem.env`:
+`QUEUE_TTL_CRITICAL_H`, `QUEUE_TTL_HIGH_H`, `QUEUE_TTL_MEDIUM_H`,
+`QUEUE_TTL_LOW_H` (defaults 72 / 48 / 24 / 12). The next hourly poll logs
 `fleet_hosts=[…] ips=[…] macs=[…]`. **Behavior change:** alerts for hosts that
 are not registered nodes are no longer pulled (previously they surfaced as
 `unroutable`).
@@ -710,7 +724,8 @@ jq 'map_values({hostname, macs, ips, last_seen})' ~/.openclaw/workspace/state/bi
 node ~/openclaw-v02/registration/ledger-audit.js          # ledger: OK; one node per enrolled host
 node ~/openclaw-v02/registration/enqueue-directive.js \
   --hostname oc-windows-11 --directive "Connectivity test: report host uptime and listening ports."
-journalctl -u openclaw-poll -f      # expect "poll <uid> ... -> 1 pending", then an ack
+journalctl -u openclaw-poll -f      # expect "poll <uid> (...) ack=0 slots=1 -> 1 new, 0 in flight, 0 waiting", then ack=1
+node ~/openclaw-v02/registration/queue-status.js          # queue, last poll per node, recent expiries
 ```
 
 Within one poll interval: the node log shows `dispatched directive`, then
@@ -756,6 +771,34 @@ enrollment and poll service are unchanged.
 
 ---
 
+## Retire the v0.1 push path
+
+Once a node is enrolled and polling, `soc-alert-poll` no longer pushes to it,
+so its inbound `:8771` investigate server is unused. Retire it after you have
+seen at least one **SIEM-driven** investigation for that node arrive through
+the queue: an inflight entry with `transport: "poll"` whose report reached
+the spool.
+
+```bash
+# Ubuntu node
+sudo systemctl disable --now openclaw-node-mcp
+sudo ufw delete allow from <FLEET_SUBNET_CIDR> to any port 8771 proto tcp   # same spec as the v0.1 rule
+```
+
+```powershell
+# Windows node (admin)
+Disable-ScheduledTask -TaskName 'openclaw-node-mcp'; Stop-ScheduledTask -TaskName 'openclaw-node-mcp'
+Disable-NetFirewallRule -DisplayName 'OpenClaw node MCP 8771'
+```
+
+Keep `~/openclaw-node-mcp/report-client.js` (and its Windows equivalent): the
+poll client submits reports through the copy in `openclaw-v02/node-mcp/`, and
+the report path to the orchestrator's `:8770` is unchanged. The node's
+`mcp.servers` entry on the orchestrator can stay: an enrolled node always wins
+over it.
+
+---
+
 ## Rollback
 
 ```bash
@@ -764,6 +807,7 @@ B=$(ls -d ~/v01-backup-* | tail -1)
 sudo systemctl stop openclaw-registration openclaw-poll
 cp "$B/server.js" ~/openclaw-report-sink/server.js
 cp "$B/soc-alert-poll.SKILL.md" ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
+[ -f "$B/orchestrator.AGENTS.md" ] && cp "$B/orchestrator.AGENTS.md" ~/.openclaw/workspace/AGENTS.md
 rm -rf ~/.openclaw/workspace/state && cp -a "$B/state" ~/.openclaw/workspace/state
 [ -d "$B/openclaw-v02" ] && rm -rf ~/openclaw-v02 && cp -a "$B/openclaw-v02" ~/openclaw-v02
 sudo systemctl disable --now openclaw-audit.timer

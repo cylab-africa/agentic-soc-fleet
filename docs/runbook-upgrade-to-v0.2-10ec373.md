@@ -1,6 +1,11 @@
-# Runbook: upgrade the fleet to `v0.2-dfb44a7`
+# Runbook: upgrade the fleet to `v0.2-10ec373`
 
-Host-by-host procedure for this fleet's current state:
+Host-by-host procedure for this fleet's current state. `10ec373` is
+`dfb44a7` plus the **queue-dispatch cutover**: `soc-alert-poll` queues
+investigations for enrolled nodes instead of pushing them, with expiry,
+duplicate merging, and one-investigation-at-a-time on each node. If you
+already completed the `dfb44a7` runbook on a host, use
+[Already on dfb44a7](#already-on-dfb44a7) instead.
 
 | Host | From | Path in this runbook |
 |---|---|---|
@@ -21,20 +26,20 @@ No step stores a password. The full rationale for every step is in
 [`upgrade-v0.1.1-to-v0.2.md`](upgrade-v0.1.1-to-v0.2.md); step numbers in
 brackets (e.g. *[4i]*) point there.
 
-**Bundle checksums** (`v0.2-upgrade-bundles/v0.2-dfb44a7/SHA256SUMS`). Every
+**Bundle checksums** (`v0.2-upgrade-bundles/v0.2-10ec373/SHA256SUMS`). Every
 hash check below compares against these values, not only against the
 `SHA256SUMS` file that travelled with the bundle:
 
 ```
-1d7e1b75da85fe23c3d7e114a4422fdecb2d78741d035b1a5fde302014325b1b  orchestrator.tgz
-ecaae15c2010c46d4d4e085e75bc0ea347dd992251af7df388b0a181ca119555  ubuntu-node.tgz
-e4c7b55e9d561aa259433dd5253f4de91cca254f863f588843aea021099cb40f  windows-node.zip
+90a146f88e4db669824b9d76674fda5ddc8b449b19265fe095b0250d499999ce  orchestrator.tgz
+808541b99d1920d3cc71bfada97db93f9d239d6f14dcdf6cbe660eb231b46a51  ubuntu-node.tgz
+3d44c20258c14ee3fe476cfb7c0deb9d1fe35c1d22ddf56f6c3e96da9943e67c  windows-node.zip
 ```
 
 Copy them from the build host:
 
 ```bash
-cd ".../SOC/v0.2-upgrade-bundles/v0.2-dfb44a7"
+cd ".../SOC/v0.2-upgrade-bundles/v0.2-10ec373"
 scp orchestrator.tgz SHA256SUMS <ORCH_USER>@<ORCH_IP>:~/
 scp ubuntu-node.tgz  SHA256SUMS <NODE_USER>@<UBUNTU_NODE_IP>:~/
 scp windows-node.zip SHA256SUMS sysadmin@192.0.2.28:/Users/sysadmin/
@@ -42,13 +47,16 @@ scp windows-node.zip SHA256SUMS sysadmin@192.0.2.28:/Users/sysadmin/
 
 ---
 
-## Part A — Orchestrator (`v0.2-3e5a54e` → `dfb44a7`)
+## Part A — Orchestrator (`v0.2-3e5a54e` → `10ec373`)
 
 What changes here: SQLite state (`fleet.db`) with a hash-chained ledger, which
 imports the existing `bindings.json` once. The report-sink's ATT&CK mapping
 becomes a direct model call, and `soc-alert-poll` wraps alert text as inert
-data. New pieces: MCP pin check, daily audit timer, per-node remediation keys,
-and a root-owned minting tool. The v0.1 push path keeps running throughout.
+data and **queues** investigations for enrolled nodes (the Ubuntu node, from
+A.6 on) while still pushing to nodes not yet enrolled (the Windows node, until
+C.9). New pieces: directive expiry and merging, `queue-status.js`, MCP pin
+check, daily audit timer, per-node remediation keys, and a root-owned minting
+tool.
 
 **A.1 Pre-checks** (orchestrator user)
 
@@ -64,7 +72,7 @@ system-wide Node.js ≥ 22.5 before A.9. Everything else works either way.
 **A.2 Verify and unpack**
 
 ```bash
-cd ~ && sha256sum orchestrator.tgz          # must equal 1d7e1b75…325b1b
+cd ~ && sha256sum orchestrator.tgz          # must equal 90a146f8…9999ce
 rm -rf ~/v02-bundle && mkdir -p ~/v02-bundle && tar xzf orchestrator.tgz -C ~/v02-bundle
 ```
 
@@ -76,6 +84,7 @@ sudo systemctl stop openclaw-registration openclaw-poll
 B=~/v02-3e5a54e-backup-$(date +%Y%m%d-%H%M); mkdir -p "$B"
 cp ~/openclaw-report-sink/server.js "$B/"
 cp ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md "$B/soc-alert-poll.SKILL.md"
+cp ~/.openclaw/workspace/AGENTS.md "$B/orchestrator.AGENTS.md"
 cp -a ~/.openclaw/workspace/state "$B/state"
 cp -a ~/openclaw-v02 "$B/openclaw-v02"
 sudo cp /etc/systemd/system/openclaw-report-sink.service "$B/"
@@ -113,11 +122,8 @@ journalctl -u openclaw-report-sink -n 5 --no-pager
 # expect "report-sink on :8770"; if enabled, "ATT&CK mapping enabled (direct model call, gpt-6-luna, ...)"
 ```
 
-**A.5 `soc-alert-poll` skill** *[3]*. Takes effect on the next hourly poll.
-
-```bash
-cp ~/v02-bundle/skills/soc-alert-poll/SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
-```
+**A.5** — moved after A.6: the new skill calls `enqueue-directive.js`, which
+must be installed first.
 
 **A.6 v0.2 code, then restart the servers** *[4a]*. The bundle's `package.json`
 replaces the hand-made one; do not run `npm init`.
@@ -135,6 +141,22 @@ jq 'keys' ~/.openclaw/workspace/state/bindings.json # same node(s) as in A.3 (re
 
 The unit files from 3e5a54e are unchanged. If `imported` is missing and
 `bindings.json` is empty, stop both services, restore `$B/state`, and stop here.
+The queue schema migrates on this start as well.
+
+**A.6b `soc-alert-poll` skill and `AGENTS.md`: the dispatch cutover** *[3]*.
+Do this between scheduled polls; the next poll uses them.
+
+```bash
+cp ~/v02-bundle/skills/soc-alert-poll/SKILL.md ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md
+cp ~/v02-bundle/workspace/AGENTS.md ~/.openclaw/workspace/AGENTS.md
+node ~/openclaw-v02/registration/queue-status.js      # QUEUE (empty), last poll per enrolled node
+```
+
+From the next hourly poll, alerts for `oc-ubuntu-server` are queued (inflight
+status `queued`, `transport: "poll"`). Alerts for `oc-windows-11` are still
+pushed until it enrolls in C.9. Optional per-severity expiry limits go in
+`/etc/openclaw/siem/siem.env`: `QUEUE_TTL_CRITICAL_H`, `QUEUE_TTL_HIGH_H`,
+`QUEUE_TTL_MEDIUM_H`, `QUEUE_TTL_LOW_H` (defaults 72 / 48 / 24 / 12).
 
 **A.7 Pin the report-sink's MCP tool descriptions** *[4g]*
 
@@ -180,9 +202,11 @@ v0.1 push path was never interrupted.
 
 ---
 
-## Part B — Ubuntu node `oc-ubuntu-server` (`v0.2-3e5a54e` → `dfb44a7`)
+## Part B — Ubuntu node `oc-ubuntu-server` (`v0.2-3e5a54e` → `10ec373`)
 
-What changes here: the v0.2 code, `AGENTS.md`, and the triage skill (alert text
+What changes here: the v0.2 code (the poll client now runs one investigation
+at a time and tells the agent when a directive waited in the queue),
+`AGENTS.md`, and the triage skill (alert text
 is data; sudo needs a password). The v0.1 `NOPASSWD: ALL` rule is removed, and
 the root executor service is added. Enrollment and `/etc/openclaw/mcp-tls-v02`
 are kept, so there is **no re-enrollment**.
@@ -203,7 +227,7 @@ installer (B.5) refuses anything else. Pass its path later with `--node-bin`.
 **B.2 Verify, unpack, back up**
 
 ```bash
-cd ~ && sha256sum ubuntu-node.tgz           # must equal ecaae15c…19555
+cd ~ && sha256sum ubuntu-node.tgz           # must equal 808541b9…6a51
 rm -rf ~/v02-bundle && mkdir -p ~/v02-bundle && tar xzf ubuntu-node.tgz -C ~/v02-bundle
 B=~/v02-3e5a54e-backup-$(date +%Y%m%d-%H%M); mkdir -p "$B"
 cp ~/.openclaw/workspace/AGENTS.md "$B/"
@@ -261,7 +285,7 @@ can write:
 
 ```bash
 X=$(sudo mktemp -d)
-sudo cp ~/ubuntu-node.tgz "$X/" && sudo sha256sum "$X/ubuntu-node.tgz"   # must equal ecaae15c…19555
+sudo cp ~/ubuntu-node.tgz "$X/" && sudo sha256sum "$X/ubuntu-node.tgz"   # must equal 808541b9…6a51
 sudo tar xzf "$X/ubuntu-node.tgz" -C "$X"
 ```
 
@@ -299,8 +323,11 @@ node ~/openclaw-v02/node-exec/exec-client.js --request ~/request.json   # dry-ru
 node ~/openclaw-v02/node-exec/exec-client.js --request ~/request.json   # refused: replay … (exit 6)
 ```
 
-Also confirm that the next hourly SIEM-driven investigation for this host still
-arrives over the v0.1 push path and reaches the dashboard.
+Also confirm the cutover: after the next hourly poll that has alerts for this
+host, `inflight.json` on the orchestrator has a `queued` entry with
+`transport: "poll"`, `queue-status.js` shows it, and its report reaches the
+spool and the dashboard. Once you have seen that, retire this node's push path
+(Part D).
 
 **Rollback (B):**
 
@@ -317,7 +344,7 @@ Sudo stays password-required on rollback, by design.
 
 ---
 
-## Part C — Windows node `oc-windows-11` (`v0.1` → `dfb44a7`)
+## Part C — Windows node `oc-windows-11` (`v0.1` → `10ec373`)
 
 ### C.0 In place or reinstall?
 
@@ -325,8 +352,8 @@ Sudo stays password-required on rollback, by design.
 
 - v0.2 on Windows is **purely additive**. The v0.1 `openclaw-node-mcp` server,
   its TLS material, the invoke token, and the report client stay exactly as
-  they are. They are still the live alert path in `v0.2-dev`, because dispatch
-  is still v0.1 push.
+  they are. They remain this node's alert path until it enrolls (C.9); after
+  that the orchestrator queues to it instead, and you retire them in Part D.
 - A reinstall would have to re-create all of that, and v0.1's installer runs
   "from a checkout of this repository", which the node does not have. That
   means re-issuing the node certificate from the fleet CA, minting a new invoke
@@ -360,7 +387,7 @@ The other tasks can keep using the current `node`.
 
 ```powershell
 cd C:\Users\sysadmin
-(Get-FileHash .\windows-node.zip -Algorithm SHA256).Hash.ToLower()    # must equal e4c7b55e…cb40f
+(Get-FileHash .\windows-node.zip -Algorithm SHA256).Hash.ToLower()    # must equal 3d44c202…e67c
 Expand-Archive .\windows-node.zip -DestinationPath .\v02-bundle -Force
 ```
 
@@ -462,7 +489,9 @@ Remove-Item C:\ProgramData\openclaw\enrollment.secret
 
 Expect `registered as node-…; installed ca.crt + node.crt`. On the orchestrator,
 `jq 'map_values(.hostname)' ~/.openclaw/workspace/state/bindings.json` now
-lists both nodes.
+lists both nodes. **From the next hourly poll, alerts for `oc-windows-11` are
+queued, not pushed**, so finish C.10 (the poll client) promptly. Until it runs,
+queued directives wait, and expire if C.10 slips past their TTL.
 
 ### C.10 Poll client task: S4U, no stored password (admin) *[6j]*
 
@@ -496,7 +525,7 @@ node id polling within 5 minutes.
 ```powershell
 $X = Join-Path $env:TEMP "openclaw-exec-$(Get-Random)"; New-Item -ItemType Directory $X | Out-Null
 Copy-Item C:\Users\sysadmin\windows-node.zip $X\
-(Get-FileHash "$X\windows-node.zip" -Algorithm SHA256).Hash.ToLower()    # must equal e4c7b55e…cb40f
+(Get-FileHash "$X\windows-node.zip" -Algorithm SHA256).Hash.ToLower()    # must equal 3d44c202…e67c
 Expand-Archive "$X\windows-node.zip" -DestinationPath "$X\b"
 ```
 
@@ -540,8 +569,9 @@ Then check, over the next day:
 
 - the directive's report reaches the spool and the dashboard within one poll
   interval;
-- SIEM-driven investigations of `oc-windows-11` arrive over v0.1 push again,
-  for the first time since Oct 22;
+- SIEM-driven investigations of `oc-windows-11` arrive through the queue
+  (`transport: "poll"` in `inflight.json`), the first alert-driven reports
+  from this node since Oct 22;
 - reports now include firewall-log flows and 4624 logon events;
 - after a reboot with nobody logged on, the Gateway, node-MCP, poll-client and
   exec tasks are all `Running`.
@@ -559,4 +589,60 @@ Copy-Item "$ws\skills\sys-guard-triage\SKILL.md.v01.bak" "$ws\skills\sys-guard-t
 ```
 
 Keep the S4U tasks (C.3) and the log access (C.4–C.5) even on rollback. They
-fix v0.1 problems and store nothing.
+fix v0.1 problems and store nothing. After unregistering the poll client, the
+orchestrator still queues to this node (it is enrolled) and those directives
+would expire. To return it to push, remove its binding as well, which needs a
+re-enroll later; ask before doing this.
+
+---
+
+## Part D — Retire the v0.1 push path (per node, after it polls)
+
+Once a node is enrolled and a **SIEM-driven** investigation for it has arrived
+through the queue (B.6 / C.12), its inbound `:8771` server is unused. *[Retire
+the v0.1 push path]*
+
+```bash
+# oc-ubuntu-server (operator)
+sudo systemctl disable --now openclaw-node-mcp
+sudo ufw status numbered | grep 8771
+sudo ufw delete allow from <FLEET_SUBNET_CIDR> to any port 8771 proto tcp   # same spec as the rule shown
+```
+
+```powershell
+# oc-windows-11 (admin)
+Disable-ScheduledTask -TaskName 'openclaw-node-mcp'; Stop-ScheduledTask -TaskName 'openclaw-node-mcp'
+Disable-NetFirewallRule -DisplayName 'OpenClaw node MCP 8771'
+```
+
+Keep `report-client.js`: the poll client submits through its copy in
+`openclaw-v02\node-mcp\`. The node's `mcp.servers` entry can stay, because an
+enrolled node always takes the queue path.
+
+---
+
+## Already on dfb44a7
+
+Only the queue cutover is new. On each host, verify the new bundle first
+(checksums above), then:
+
+**Orchestrator**
+
+```bash
+rm -rf ~/v02-bundle && mkdir -p ~/v02-bundle && tar xzf orchestrator.tgz -C ~/v02-bundle
+B=~/v02-dfb44a7-backup-$(date +%Y%m%d-%H%M); mkdir -p "$B"
+sudo systemctl stop openclaw-registration openclaw-poll
+cp -a ~/.openclaw/workspace/state "$B/state"; cp -a ~/openclaw-v02 "$B/openclaw-v02"
+cp ~/.openclaw/workspace/AGENTS.md "$B/orchestrator.AGENTS.md"
+cp ~/.openclaw/workspace/skills/soc-alert-poll/SKILL.md "$B/soc-alert-poll.SKILL.md"
+rm -rf ~/openclaw-v02 && cp -r ~/v02-bundle/openclaw-v02 ~/openclaw-v02 && (cd ~/openclaw-v02 && npm install)
+sudo systemctl start openclaw-registration openclaw-poll
+journalctl -u openclaw-poll -n 5 --no-pager                  # poll server on :8773 (state in SQLite)
+```
+
+Then A.6b. The root-owned minting copy in `/opt/openclaw-mint` is unchanged.
+
+**Ubuntu node:** B.2's verify/unpack/backup, then B.3. Nothing else changed.
+
+**Windows node:** C.2, then C.7, then (admin)
+`Stop-ScheduledTask openclaw-poll-client; Start-ScheduledTask openclaw-poll-client`.

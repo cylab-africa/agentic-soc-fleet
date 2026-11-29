@@ -123,7 +123,7 @@ investigator_offer() {
     if ! investigator_current; then
       warn "The SIEM AI investigator in $INVESTIGATOR_DIR predates ANALYST_IGNORE_USERS. Upgrade it,
     or the fleet's case comments will be read as analyst decisions."
-      if confirm "Upgrade the SIEM AI investigator now (recommended)?"; then investigator_install
+      if confirm_yes "Upgrade the SIEM AI investigator now (recommended)?"; then investigator_install
       else warn "Keeping the old investigator. Upgrade it before enabling case dispatch."; fi
     elif confirm "The SIEM AI investigator is installed in $INVESTIGATOR_DIR. Run its installer again (upgrade or change settings)?"; then
       investigator_install
@@ -161,12 +161,12 @@ fleet_detect() {
   DET_IP="$(file_kv "$FLEET_SETTINGS" ORCHESTRATOR_IP)"
   if { [ -z "$DET_HOSTNAME" ] || [ -z "$DET_IP" ]; } && sudo test -f "$crt"; then
     san="$(sudo openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null || true)"
-    [ -n "$DET_HOSTNAME" ] || DET_HOSTNAME="$(printf '%s' "$san" | grep -oE 'DNS:[^, ]+' | head -n1 | cut -d: -f2)"
-    [ -n "$DET_IP" ] || DET_IP="$(printf '%s' "$san" | grep -oE 'IP Address:[0-9.]+' | head -n1 | cut -d: -f2)"
+    [ -n "$DET_HOSTNAME" ] || DET_HOSTNAME="$(printf '%s' "$san" | grep -oE 'DNS:[^, ]+' | head -n1 | cut -d: -f2 || true)"
+    [ -n "$DET_IP" ] || DET_IP="$(printf '%s' "$san" | grep -oE 'IP Address:[0-9.]+' | head -n1 | cut -d: -f2 || true)"
   fi
   DET_SUBNET="$(file_kv "$FLEET_SETTINGS" FLEET_SUBNET_CIDR)"
   if [ -z "$DET_SUBNET" ] && command -v ufw >/dev/null 2>&1; then
-    DET_SUBNET="$(sudo ufw status 2>/dev/null | awk '$1 == "8770/tcp" && $2 == "ALLOW" {print $3; exit}')"
+    DET_SUBNET="$(sudo ufw status 2>/dev/null | awk '$1 == "8770/tcp" && $2 == "ALLOW" {print $3; exit}' || true)"
     [ "$DET_SUBNET" = Anywhere ] && DET_SUBNET=""
   fi
   DET_KIBANA_USER="$(file_kv "$FLEET_SETTINGS" FLEET_KIBANA_USER)"
@@ -174,7 +174,7 @@ fleet_detect() {
   [ -n "$DET_REPORTER" ] || DET_REPORTER="$(file_kv "$cd" CASE_REPORTER)"
   DET_EVERY="$(file_kv "$FLEET_SETTINGS" DISPATCH_EVERY_MIN)"
   [ -n "$DET_EVERY" ] || DET_EVERY="$(sed -n 's/^OnUnitActiveSec=\([0-9]*\)min$/\1/p' \
-    /etc/systemd/system/agentic-fleet-case-dispatch.timer 2>/dev/null | head -n1)"
+    /etc/systemd/system/agentic-fleet-case-dispatch.timer 2>/dev/null | head -n1 || true)"
   # Elastic settings: the fleet's dispatcher, else the assistant's
   local src=""
   if sudo test -f "$cd"; then src=$cd; elif sudo test -f "$ae"; then src=$ae; fi
@@ -205,8 +205,10 @@ fleet_use_detected_elastic() {
 # (prompt() does not ask for a value that is already set).
 fleet_forget_elastic() { unset ELASTIC_URL KIBANA_URL KIBANA_SPACE; ELASTIC_CA_CERT=""; ELASTIC_TLS_INSECURE=0; }
 
-# Records the answers of a full install for the next run.
+# Records the answers of a full install for the next run. Written once the
+# review is confirmed, so an interrupted run's answers are offered again.
 fleet_save_settings() {
+  sudo install -d -m 755 -o root -g root /etc/agentic-fleet
   sudo install -m 644 -o root -g root /dev/null "$FLEET_SETTINGS.new"
   sudo tee "$FLEET_SETTINGS.new" >/dev/null <<EOF
 # Answers of the last install-orchestrator.sh run (offered again on a re-run).

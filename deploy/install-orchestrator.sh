@@ -135,11 +135,14 @@ if [ -z "$MODE" ] && fleet_installed; then
 elif [ -z "$MODE" ] && investigator_installed; then
   echo
   info "Found: AI investigator only (no fleet dispatch)$([ "$HAS_ASSISTANT" = 1 ] && echo ", SIEM AI Assistant")."
-  if confirm "Add fleet dispatch (queue the alerts of open AI cases to security nodes)? No upgrades what is installed"; then
-    MODE=full
+  _q="Add fleet dispatch (queue the alerts of open AI cases to security nodes)? Answering no only upgrades what is installed"
+  if sudo test -f "$FLEET_SETTINGS"; then
+    info "An earlier fleet install did not finish; its answers are offered again."
+    confirm_yes "$_q" && MODE=full
   else
-    MODE=investigator
+    confirm "$_q" && MODE=full
   fi
+  [ "$MODE" = full ] || MODE=investigator
 fi
 if [ -z "$MODE" ]; then
   cat <<'EOF'
@@ -175,11 +178,11 @@ if [ "$MODE" = full ]; then
   log "Fleet settings"
   fleet_detect
   KEEP=0
-  if fleet_installed && [ -n "$DET_HOSTNAME" ] && [ -n "$DET_IP" ] && [ -n "$DET_SUBNET" ] \
+  if { fleet_installed || sudo test -f "$FLEET_SETTINGS"; } && [ -n "$DET_HOSTNAME" ] && [ -n "$DET_IP" ] && [ -n "$DET_SUBNET" ] \
      && [ -n "$DET_EVERY" ] && [ -n "$DET_ELASTIC_URL" ] && [ -n "$DET_KIBANA_URL" ]; then
     fleet_use_detected_elastic
     cat <<EOF
-  Settings of the installed fleet:
+  Fleet settings found on this host:
     Hostname / IP     : $DET_HOSTNAME / $DET_IP
     Fleet subnet      : $DET_SUBNET
     Elasticsearch     : $ELASTIC_URL
@@ -263,7 +266,9 @@ cat <<EOF
                       the answers above and the superuser credential, so it asks only
                       for its own settings (model backend, limits, hourly schedule)
 EOF
-confirm "Proceed with installation?" || die "aborted"
+confirm_yes "Proceed with installation?" || die "aborted"
+# Saved now, so a re-run after an interruption offers the same answers
+[ "$MODE" = full ] && fleet_save_settings
 
 # ================================================================ AI investigator
 if [ "$MODE" = full ]; then investigator_offer required; else investigator_offer; fi
@@ -294,7 +299,7 @@ fleet_stage_ca
 # ------------------------------------------------- fleet CA + orchestrator cert
 if [ ! -f /etc/agentic-fleet/ca/ca.crt ]; then
   warn "No fleet CA found at /etc/agentic-fleet/ca/ca.crt."
-  if confirm "Create a NEW fleet CA on this host? (choose No if the CA lives on a separate provisioning host)"; then
+  if confirm_yes "Create a NEW fleet CA on this host? (choose No if the CA lives on a separate provisioning host)"; then
     ORGANIZATION="${ORGANIZATION:-}"
     while [ -z "$ORGANIZATION" ]; do
       prompt ORGANIZATION "Organization name for the fleet CA certificate (its subject O=)"
@@ -350,7 +355,6 @@ log "Firewall: allow $FLEET_SUBNET_CIDR -> tcp/8770 (report-sink), tcp/8772-8773
 sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8770 proto tcp || warn "ufw rule not applied (is ufw enabled?)"
 sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8772:8773 proto tcp || warn "ufw rule not applied (is ufw enabled?)"
 
-fleet_save_settings
 fleet_dispatch_dry_run_and_enable
 [ "$WANT_ASSISTANT" = 1 ] && assistant_install
 fleet_forget_superuser

@@ -46,7 +46,7 @@ assistant_run_service() {
     return 0
   fi
   run_user="$(stat -c %U "$INVESTIGATOR_DIR")"
-  run_py="$(sudo crontab -u "$run_user" -l 2>/dev/null | grep -F "$INVESTIGATOR_DIR/correlate.py" | head -n1 | awk '{print $6}')"
+  run_py="$(sudo crontab -u "$run_user" -l 2>/dev/null | grep -F "$INVESTIGATOR_DIR/correlate.py" | head -n1 | awk '{print $6}' || true)"
   [ -x "${run_py:-}" ] || run_py=/usr/bin/python3
   sudo tee /etc/systemd/system/siem-ai-run.service >/dev/null <<EOF
 [Unit]

@@ -285,6 +285,9 @@ def reaper():
         prune_chats()
 
 
+BAD_CREDENTIALS = "Incorrect username or password."
+
+
 def login(username, password, ip):
     """Returns (session, None) or (None, (http_status, message))."""
     sid = secrets.token_urlsafe(32)
@@ -295,10 +298,16 @@ def login(username, password, ip):
                         "expiration": f"{CFG.max_hours}h",
                         "metadata": {"application": "soc-assistant", "client_ip": ip}}})
     except Upstream as exc:
-        if exc.status in (400, 401):
-            return None, (401, "Invalid username or password.")
+        # Elasticsearch answers a wrong password, an unknown or disabled user
+        # with 400, 401, or 403 "Failed to authenticate api key grant". All get
+        # the same generic answer, so it does not reveal which part was wrong.
+        # A 403 that names an unauthorized action means the assistant's own
+        # grant key lacks grant_api_key: a setup problem, not the analyst's.
+        if exc.status in (400, 401) or (exc.status == 403 and "is unauthorized" not in exc.detail):
+            return None, (401, BAD_CREDENTIALS)
         if exc.status == 403:
-            log.error("login unavailable: the assistant's grant key lacks grant_api_key (HTTP 403)")
+            log.error("login unavailable: the assistant's grant key lacks grant_api_key (HTTP 403 %s)",
+                      exc.detail[:200])
         else:
             log.error("login unavailable: Elasticsearch grant failed: HTTP %s %s", exc.status, exc.detail[:200])
         return None, (503, "Sign-in is unavailable. Ask an administrator to check the assistant's logs.")

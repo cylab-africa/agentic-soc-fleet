@@ -443,6 +443,32 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   (see Added).
 
 ### Fixed
+- **Orchestrator installer stopped silently at "Fleet settings"** (exit 2) when
+  fleet dispatch was added to an investigator-only host. Reading the old
+  dispatch interval ran `sed` on the case-dispatch timer, which does not exist
+  yet; GNU sed exits 2 for a missing file, and `pipefail` ended the run. The
+  same failure is fixed in the certificate and firewall lookups, the assistant's
+  Run analysis setup (no crontab for the investigator's account) and
+  `setup-ollama-tls.sh`. The "Add fleet dispatch" prompt now reads "Answering
+  no only upgrades what is installed".
+- **SIEM AI Assistant: a wrong password showed "Sign-in is unavailable".**
+  Elasticsearch answers a failed password grant with HTTP 403 ("Failed to
+  authenticate api key grant"), which the assistant read as a missing
+  `grant_api_key` privilege. A wrong password, or an unknown or disabled user,
+  now gets the standard "Incorrect username or password." (the same message
+  for each, so it does not reveal which part was wrong), and counts toward the
+  sign-in rate limit. "Sign-in is unavailable" is kept for real setup faults: a
+  403 naming an unauthorized action, other HTTP errors, and Elasticsearch
+  being unreachable.
+- **Installer defaults: what the install needs now defaults to yes.** "Proceed
+  with installation?", "Create a NEW fleet CA on this host?" and "Upgrade the
+  SIEM AI investigator now (recommended)?" on the orchestrator, and "Proceed"
+  and "Install the full-scope Kali metapackages" on the pentest agent, take
+  Enter as yes. Questions that replace or remove something stay default no.
+  The orchestrator saves its fleet answers (`/etc/agentic-fleet/orchestrator.env`)
+  when the review is confirmed instead of at the end, so a re-run after an
+  interrupted install offers "Keep these settings?" and defaults "Add fleet
+  dispatch" to yes.
 - **node-exec:** Linux `block_ip` with `direction` outbound/both inserted an `OUTPUT` rule
   matching the *source* address (`-s`), which never matches outbound traffic
   to the blocked host; it now matches the destination (`-d`). Added Windows

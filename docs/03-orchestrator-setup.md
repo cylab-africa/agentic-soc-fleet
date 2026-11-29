@@ -5,6 +5,13 @@ asks for every setting, shows them for review, and then installs. Re-running it
 from a newer bundle upgrades in place and keeps the fleet CA, secrets, queue,
 ledger and enrolled nodes.
 
+Questions about something the install needs (proceeding, a new fleet CA,
+upgrading an outdated investigator) default to yes: press Enter. Questions that
+replace or remove something (a new certificate or key, removing an old install)
+default to no. The answers are saved in `/etc/agentic-fleet/orchestrator.env`
+as soon as you confirm the review, so if a run stops partway, running the
+installer again offers the same answers ("Keep these settings?").
+
 A step-by-step test run, with the checks for every SIEM AI Assistant feature,
 is in [runbook-orchestrator-case-dispatch.md](runbook-orchestrator-case-dispatch.md).
 

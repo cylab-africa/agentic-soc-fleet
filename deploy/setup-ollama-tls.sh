@@ -243,7 +243,7 @@ case "$CMD" in
       mapfile -t IPS < <(san_of "$ORCH_CRT" 'IP Address')
     fi
     if [ ${#ALLOW[@]} -eq 0 ]; then
-      s="$($SUDO sed -n 's/^FLEET_SUBNET_CIDR=//p' "$SETTINGS" 2>/dev/null | tail -1 | tr -d '"')"
+      s="$($SUDO sed -n 's/^FLEET_SUBNET_CIDR=//p' "$SETTINGS" 2>/dev/null | tail -1 | tr -d '"' || true)"
       [ -n "$s" ] && ALLOW=("$s")
     fi
     [ ${#ALLOW[@]} -gt 0 ] || die "no fleet subnet saved in $SETTINGS: pass --allow <fleet subnet CIDR>"
@@ -283,7 +283,7 @@ EOF
     verify_set "$BUNDLE"
     install_proxy "$BUNDLE"
     check_ollama_bind
-    host="$(openssl x509 -in "$BUNDLE/proxy.crt" -noout -ext subjectAltName 2>/dev/null | tr ',' '\n' | sed -n 's/^ *\(DNS\|IP Address\):\(.*\)$/\2/p' | head -1)"
+    host="$(openssl x509 -in "$BUNDLE/proxy.crt" -noout -ext subjectAltName 2>/dev/null | tr ',' '\n' | sed -n 's/^ *\(DNS\|IP Address\):\(.*\)$/\2/p' | head -1 || true)"
     test_proxy "https://${host:-localhost}:$PORT" "$BUNDLE/ca.crt"
     info "The private key is now in $DEST; delete the bundle: rm -rf $BUNDLE $BUNDLE.tgz"
     summary "${host:-<this server>}"

@@ -66,7 +66,7 @@ Answer **yes** to "Also install the SIEM AI Assistant web UI". Each item is aske
 | How should the certificates be checked? | 1) CA certificate file, 2) the server's trusted CAs, 3) not checked. **3** on a test cluster; it is the default when the investigator's `.env` has `ES_VERIFY_TLS=false` |
 | Elastic superuser name and password | Asked once, kept in memory for the run, never written |
 | "Run its installer again?" (investigator) | **Yes** if it warns that the installed version predates `ANALYST_IGNORE_USERS`; otherwise either is fine |
-| Create a new fleet CA | Yes (test host) |
+| Create a new fleet CA | Yes (the default; test host) |
 | Report-ingest token | Generate |
 | Analyst subnet | The subnet analysts browse from |
 | Enable the case dispatch timer | Yes after reading the dry run (see A.2) |
@@ -102,7 +102,7 @@ warning for the test.
 
 | Test | Expected |
 |---|---|
-| Wrong password | "Invalid username or password." |
+| Wrong password, or a user that does not exist | "Incorrect username or password." (the same message for both) |
 | Valid Elastic user without read on `.alerts-security.alerts-*` | "…lacks the SOC analyst privileges…" |
 | Analyst account | Signs in and opens **Investigations**; the name shows top right |
 | AI cases | The investigator's open cases; a case shows the AI report, comments and an **Open in Kibana** button |

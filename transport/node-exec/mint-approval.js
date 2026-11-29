@@ -1,7 +1,7 @@
 // Mint a digest-bound, single-use remediation approval (orchestrator side).
 //
 // Usage:
-//   node mint-approval.js --key-file /etc/openclaw/exec-keys/<hostname>.key \
+//   node mint-approval.js --key-file /etc/agentic-fleet/exec-keys/<hostname>.key \
 //        --intent intent.json [--out request.json]
 //
 // intent.json: {"op":"block_ip","args":{"ip":"203.0.113.9","direction":"inbound"},

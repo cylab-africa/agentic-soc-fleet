@@ -1,8 +1,8 @@
 // v0.2 directive enqueue helper — orchestrator side.
 //
 // Queues an investigate directive for an enrolled node, delivered on that
-// node's next poll. soc-alert-poll dispatches through this; operators can use
-// it for manual tasks.
+// node's next poll. The case dispatcher (transport/case-dispatch) queues through
+// the same state functions; operators can use this for manual tasks.
 //
 // Usage:
 //   node enqueue-directive.js (--uid node-xxxx | --hostname NAME)
@@ -15,7 +15,7 @@
 //   --dedup-key  merge into a pending, not-yet-delivered directive for the same
 //                node with the same key instead of queueing another one. The
 //                key is stored hashed (sha256), so callers may pass any string;
-//                soc-alert-poll passes node + base64(sorted rule names)
+//                the case dispatcher uses sha256 of the case id
 //   --json       print {"id","node_uid","merged","expires_at","depth"} only
 //
 // Exit codes: 0 queued or merged; 1 no enrolled node with that hostname; 2 usage.
@@ -48,7 +48,7 @@ if ((!UID && !HOSTNAME) || !DIRECT) {
 if (TTL !== null && !(Number(TTL) > 0)) { console.error('--ttl-hours must be a positive number'); process.exit(2); }
 if (TASK_ID !== null && !/^[A-Za-z0-9._:-]{1,128}$/.test(TASK_ID)) { console.error('--id: use [A-Za-z0-9._:-], max 128'); process.exit(2); }
 
-const db = openState();   // STATE_DB or ~/.openclaw/workspace/state/fleet.db
+const db = openState();   // STATE_DB or /var/lib/agentic-fleet/state/fleet.db
 let uid = UID;
 if (!uid) {
   uid = findBindingByHostname(db, HOSTNAME);

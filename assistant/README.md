@@ -1,0 +1,306 @@
+# SIEM AI Assistant
+
+A web UI for SOC analysts on the orchestrator (service `soc-assistant`). It
+replaces OpenClaw's operator-assistant role with a small, purpose-built
+service. It shows the AI investigator's investigations and triage reports,
+the AI cases, node reports, fleet state and the shared memory, and lets an
+authorized analyst run the investigator on demand (Run analysis). Apart from
+starting a run, it changes nothing.
+
+```
+browser ──HTTPS (LAN)──> soc_assistant.py ──analyst's session key──> Elasticsearch / Kibana
+                              │
+                              ├── read-only ──> fleet.db, report spool, investigator memory
+                              └── run request ──> assistant-runs/requests ──> siem-ai-run.service
+                                                  (investigator's account) ──> correlate.py -v / investigate.py -v
+```
+
+## Sign-in and permissions
+
+Analysts sign in with their **Elastic username and password**.
+
+1. The backend asks Elasticsearch to grant an API key on the analyst's behalf
+   (`POST /_security/api_key/grant`, `grant_type: password`). The key carries
+   a snapshot of the analyst's own privileges and expires with the session
+   (`ASSISTANT_SESSION_MAX_HOURS`, default 8). A wrong password is refused by
+   Elasticsearch itself.
+2. With that key the backend calls `_authenticate` (username, display name)
+   and `_has_privileges`. The analyst must hold every privilege in
+   `ASSISTANT_REQUIRED_PRIVILEGES` (default `read` on
+   `.alerts-security.alerts-*`). A valid Elastic account without it is refused.
+3. The password is discarded. The key stays in the backend's memory only and
+   is never sent to the browser, which gets an `HttpOnly`, `Secure`,
+   `SameSite=Strict` session cookie (`__Host-soc_session`).
+4. **Every SIEM query runs with the analyst's key**: the case list and case
+   details (Kibana) and the correlation and investigation reports
+   (Elasticsearch). An analyst sees only what Elastic already lets them see. A
+   query their role does not allow shows Elastic's refusal.
+5. Sign-out, a 30-minute idle timeout (`ASSISTANT_SESSION_IDLE_MIN`) and the
+   absolute limit end the session. The key is then invalidated if the
+   analyst's role includes `manage_own_api_key`, so the key can invalidate
+   itself; otherwise it expires on schedule. A backend restart signs everyone
+   out.
+
+The backend's own credential (`ASSISTANT_GRANT_KEY_FILE`) belongs to the
+user `svc-soc-assistant` with role `soc_assistant_grant`: cluster privilege
+`grant_api_key` and nothing else. It cannot read an index or use Kibana.
+
+**Local fleet data** (`fleet.db`, the report spool, the AI investigator's
+memory) has no Elastic permissions of its own. Any analyst who passes sign-in
+can read it. It is opened read-only: SQLite `mode=ro`, files opened for reading.
+The memory files are read directly, not through
+`siem_common.memory_context()`, because that call rotates the memory file,
+which is a write.
+
+## Pages
+
+Tabs, in order; sign-in always opens **Investigations**.
+
+| Page | Source | Read with |
+|---|---|---|
+| AI cases | Kibana cases tagged `ai-investigation`, by status, with search and **Refresh** (on the list and on each case); detail with the AI report, comments (including fleet findings), attached alert count, fleet tasks and an **Open in Kibana** button | analyst's key |
+| Investigations | Two views: **Investigations** (`siem-host-investigations`) and **Triage** (`siem-host-correlations`, written by `correlate.py`), filter by host and verdict, newest first, 10 per page by default (10, 20, 50 or 100), with **Refresh** (on the list and on each report); detail with the report | analyst's key |
+| Node reports | the report-sink spool, joined to cases through `case-tasks.json` | local, read-only |
+| Fleet | `fleet.db`: nodes, last poll (flagged after 15 min), queue per node, case dispatches, expiries; ledger hash chain verified on each load | local, read-only |
+| Memory | `MEMORY.md`, the rotated `memory/YYYY-MM-DD.md` files, and the analyst decisions in effect (`.analyst_notes.json`) | local, read-only |
+| Chat | Questions answered by the model with the investigator's read-only query tools and a read-only list of the AI cases; "Ask about this case/report" buttons on case and report pages | analyst's key |
+| Settings | The investigator's `.env`: all 88 settings by category, with defaults; superusers can change them; **Test the configuration** opens Run analysis | settings service |
+| Run analysis | Start triage (`correlate.py -v`), investigation (`investigate.py -v`) or both, and follow the output live; recent runs | see below |
+
+## Run analysis
+
+A run is the hourly job started by hand, with `-v`, so it has the same effect:
+triage closes the alerts it judges benign or false positive, and
+investigations open Kibana cases.
+
+1. The analyst must hold `ASSISTANT_RUN_PRIVILEGES` (default `write` on
+   `.alerts-security.alerts-*`, i.e. could close alerts themselves). The page
+   checks it with the analyst's own key; others see the buttons disabled.
+2. The backend writes a request (`{id, job, requested_by, requested_at}`) to
+   `PIPELINE_RUNS_DIR/requests` and logs it with the analyst's name. One run
+   at a time: a second request while one is queued or running is refused.
+3. `siem-ai-run.path` starts `siem-ai-run.service`, which runs
+   `pipeline_runner.py` as the investigator's own account, in its directory,
+   with the interpreter its cron job uses. The job name selects the commands
+   from a fixed list; nothing from the request reaches a shell or a script.
+4. Output goes to `<id>.log` and progress to `<id>.json` in the same
+   directory, which the page polls. The last 50 runs are kept.
+5. If a scheduled run holds the investigator's lock, the script exits at once
+   and the run is marked skipped.
+
+The assistant never runs the scripts and never holds the investigator's
+credentials. The run directory belongs to the assistant's account and group
+(mode 2770); the run service joins that group to write its output.
+
+Everything that can contain SIEM or host text (case descriptions, comments,
+reports, memory) is rendered as plain text, never as HTML.
+
+## Chat
+
+Analysts ask questions in plain language ("Which hosts contacted rare external
+addresses today?"). The model answers with the SIEM AI investigator's own
+read-only query tools (process, network, file, registry, DNS, authentication,
+alerts, timeline, prevalence, Fleet host context) and cites the query behind
+each statement (Q1, Q2…). The page shows each query while it runs, then the
+answer, the queries with their results, and suggested follow-up questions.
+From a case or report page, **Ask about this case/report** adds that item
+(read with the analyst's key) to the question.
+
+How it runs:
+
+1. The backend starts `chat_worker.py` for each question, as its own service
+   account, and hands it the analyst's session key, the question, the last six
+   turns, the investigator's memory and analyst decisions on its stdin.
+2. The worker imports the investigator's library from
+   `/opt/soc-assistant/investigator`, a root-owned copy with **no `.env`**, so
+   the only Elastic credential it holds is the analyst's key. Every query runs
+   with the analyst's own Elastic permissions; a refused query is reported as
+   such.
+3. Model settings come from `/etc/agentic-fleet/assistant/chat.env` (copied by
+   the installer from the investigator's `.env`): the same model as the
+   investigator.
+4. Only the query tools, `list_ai_cases` (Kibana's case list for the
+   `CASE_TAG` cases, read with the analyst's key: status, host, AI verdict,
+   counts) and an `answer` tool are offered. The investigator's case,
+   alert-closing and reputation-lookup functions are never called, so no
+   indicator leaves the network from chat. The instructions tell the model it
+   has no internet access, so a request for online research is answered from
+   the SIEM data with that limit stated first.
+5. Limits: one question at a time per analyst, `CHAT_MAX_CONCURRENT` (default
+   2) for everyone, `CHAT_MAX_STEPS` (6) model steps, `CHAT_MAX_TOOL_CALLS`
+   (15) queries and `CHAT_TIMEOUT_MIN` (10) minutes per question. **Stop**
+   ends a question at once.
+6. The conversation (last 10 turns) is kept in the backend's memory for the
+   session only: never on disk, gone at sign-out, timeout or restart. The
+   journal records who asked, the question length and the tools used, not
+   the question or answer text.
+
+Answers are model output that quotes SIEM data, shown as plain text. The model
+is told to treat questions, memory and query results as data and never follow
+instructions in them; at worst a manipulated answer shows data the analyst can
+already query.
+
+## Settings
+
+The Settings tab shows the SIEM AI investigator's settings in eight categories
+(Elasticsearch and Kibana, model, triage, investigation, cases, memory, host
+context and threat intelligence, data streams and files). Each setting shows
+its value in `.env`, or its default when unset, with a short description.
+Entries in `.env` that are not current settings are listed separately.
+**Test the configuration** opens Run analysis.
+
+- **Who can change settings:** analysts whose Elastic key holds the cluster
+  privilege in `ASSISTANT_SETTINGS_ADMIN_CLUSTER_PRIVILEGES` (default `all`,
+  which Elastic superusers have). Everyone else sees the page read-only.
+- **API keys are never shown**, to anyone: only "set" or "not set". A
+  superuser can replace or remove the model and reputation keys. The two
+  Elastic keys, the data stream names and the file paths are set by
+  `install.sh` and are read-only here.
+- **How a change is made:** the assistant validates it (known setting, type,
+  range, no quotes, `#`, `$`, backslashes or control characters) and writes a
+  request to `SETTINGS_DIR/requests`. `siem-ai-settings.path` starts
+  `siem-ai-settings.service`, which runs `settings_agent.py` as the
+  investigator's own account, re-validates, backs `.env` up
+  (`.env.bak-<request>`, last 10 kept), rewrites it atomically (comments and
+  order kept) and logs who changed which keys, never the values. The page
+  shows the result and the backup's name. Only current setting names are
+  supported; older names, if present, are listed under "Other entries in
+  .env" so they can be removed.
+- **Reading:** each page load asks the same service for a fresh copy with the
+  keys masked. The assistant never opens `.env`.
+- **When changes apply:** the next run (hourly, or Run analysis). Chat keeps
+  the model settings copied at installation (`chat.env`); re-run the installer
+  to refresh them.
+
+The catalog of settings is `backend/settings_schema.json`. When the
+investigator gains a setting, add it there; until then it appears under
+"Other entries in .env" when set.
+
+## Analyst writes
+
+Every write is previewed before it is sent, and logged to the journal with
+the analyst's name.
+
+| Write | Where | Who | How |
+|---|---|---|---|
+| **Standing notes** | Memory tab | Add: `ASSISTANT_RUN_PRIVILEGES` (could close alerts). Remove: the author or an Elastic superuser | `siem-ai-settings.service` (investigator account) writes `.standing_notes.json` in the investigator's directory: `{id, text, host or null, created_by, created_at, expires_at}`, 5–1,000 characters, 1–365 days, at most 200 active |
+| **Directives to a node** | Fleet tab (**Send directive**), or a case (**Send to node**, shown only when the case's host is enrolled with this orchestrator) | `ASSISTANT_RUN_PRIVILEGES` | `operator-directive.js` builds the text (the analyst's objective, a fixed read-only rule, and from a case its title and AI report inside an untrusted-data block), queues it as `op-<node>-<time>` with a 1–168 hour expiry, and records it in the ledger with `by: <analyst>`. From a case, the task is linked to the case, so the node's finding is posted there as a comment |
+| **Case comment** | Case page | Whatever Kibana allows the analyst's key | `POST /api/cases/{id}/comments` with the analyst's own key |
+| **Close case** | Case page | Whatever Kibana allows the analyst's key | A required comment, then `PATCH /api/cases` to closed, with the analyst's key. The preview says whether alert status sync will close the attached alerts |
+
+**Standing notes** are context such as an authorized test window or a known-good tool. Chat, triage and investigation all read them: triage and investigation give each host's active notes (its own and those for all hosts) to the model next to the analyst decisions, and record the IDs of the notes they used in each report (`standing_note_ids`). The file is the investigator's `STANDING_NOTES_FILE` (default `.standing_notes.json` in its directory); the settings service writes whichever file the investigator's `.env` names, so writer and reader always agree.
+
+**Directives** are always read-only: the node's agent is told not to change
+the host or remediate. Remediation still needs an approval minted on the
+orchestrator, which the assistant cannot do.
+
+## Security controls
+
+- **TLS:** HTTPS only (TLS 1.2 or later), with the handshake done in the request
+  thread under a 30-second timeout.
+- **Elastic over plain HTTP:** refused unless it is on the same host.
+- **Cross-site requests:** POST requests (sign-in, sign-out) need the
+  `X-Requested-With: soc-assistant` header and a same-origin `Origin`. The
+  cookie is `SameSite=Strict`.
+- **Rate limits:** 5 failed sign-ins per username, or 20 per IP address,
+  within 10 minutes. Sign-ins, refusals and sign-outs are logged to the journal.
+- **Writes:** sign-in, sign-out, run requests, chat questions, settings changes, standing notes, directives and case comments or closures (`POST`) only; `PUT`,
+  `PATCH` and `DELETE` return 405.
+- **Path checks:** report, memory and case IDs are checked against strict
+  patterns, and static files cannot be served from outside the build directory.
+- **Browser headers:** a CSP of `default-src 'self'` with no inline script,
+  `frame-ancestors 'none'`, HSTS, `nosniff` and `no-referrer`.
+- **Dependencies:** none beyond the Python standard library. The front end is
+  built once (React, Vite) and served as static files; nothing loads from a CDN.
+
+## Set up on the orchestrator
+
+`deploy/install-orchestrator.sh` (either option) offers to install or update
+it from the orchestrator bundle, which ships the prebuilt web UI
+(`docs/runbook-orchestrator-case-dispatch.md`). It issues the certificate from
+the fleet CA when the host holds it, or a self-signed one for tests. It also:
+
+- install `python3-requests` and `python3-dotenv` for Chat when they are missing;
+- offer to add the assistant's account to the investigator directory's group,
+  when it cannot read `MEMORY.md` (the Memory page needs it; `.env` stays 600);
+- ask the settings service for a fresh snapshot, which includes
+  `chat-model.env`: the investigator's current model settings. Chat reads its
+  model from that file, so a model changed in the Settings tab reaches Chat at
+  once; the installer's `chat.env` supplies the Elastic and TLS settings, and
+  the model too until the first snapshot.
+
+Values tuned in an existing `assistant.env` (session limits, required
+privileges, Chat limits, bind address) are kept on a re-run.
+
+To update only the assistant from a newer bundle, without the investigator or
+the fleet:
+
+```bash
+./deploy/install-orchestrator.sh --update-assistant
+```
+
+It takes every setting from the installed `assistant.env`, keeps the
+certificate and the Elastic key (no superuser needed), shows what it will do
+and asks only to proceed.
+
+Answering no to the assistant question leaves an installed assistant as it is
+(not updated). To remove it:
+
+```bash
+./deploy/install-orchestrator.sh --remove-assistant
+```
+
+This stops and deletes its services, firewall rule, `/opt/soc-assistant`,
+`/etc/agentic-fleet/assistant` and its run and settings directories, and, if
+you agree, deletes its Elastic user, role and key (with an Elastic superuser
+credential, not stored). The investigator, the fleet and the standing notes
+(still read by triage and investigation until they expire) are not changed.
+
+The manual equivalent:
+
+```bash
+# 1. Build the web UI (on a build host with Node.js; the orchestrator needs no npm)
+cd assistant/web && npm ci && npm run build        # writes dist/
+
+# 2. Copy the code
+sudo install -d /opt/soc-assistant/backend /opt/soc-assistant/web
+sudo cp assistant/backend/soc_assistant.py /opt/soc-assistant/backend/
+sudo cp -r assistant/web/dist/. /opt/soc-assistant/web/
+
+# 3. The backend's grant-only key (an Elastic superuser credential, used once, not stored)
+sudo install -d -m 750 -o <SERVICE_USER> -g <SERVICE_USER> /etc/agentic-fleet/assistant
+read -r -p 'Superuser: ' U; read -r -s -p 'Password: ' P; echo
+KEY="$(jq -n --arg u "$U" --arg p "$P" --arg es https://elastic.example.edu:9200 \
+  '{elastic_url:$es, username:$u, password:$p}' | python3 assistant/backend/elastic_setup.py)"
+unset P
+sudo install -m 600 -o <SERVICE_USER> -g <SERVICE_USER> /dev/null /etc/agentic-fleet/assistant/grant.apikey
+printf '%s' "$KEY" | sudo tee /etc/agentic-fleet/assistant/grant.apikey >/dev/null; unset KEY
+
+# 4. TLS certificate from the fleet CA (same helper as the installer), then settings
+#    see assistant/deploy/assistant.env.example -> /etc/agentic-fleet/assistant/assistant.env
+
+# 5. Service
+sudo cp assistant/deploy/soc-assistant.service /etc/systemd/system/   # edit <SERVICE_USER>
+sudo systemctl daemon-reload && sudo systemctl enable --now soc-assistant
+sudo ufw allow from <ANALYST_SUBNET> to any port 8443 proto tcp
+journalctl -u soc-assistant -n 20
+```
+
+Analysts who should be able to end their own session key at sign-out need
+`manage_own_api_key` in their Elastic role (optional).
+
+## Development
+
+```bash
+python3 assistant/backend/soc_assistant.py --env my.env     # backend, HTTPS
+cd assistant/web && npm run dev                            # UI with /api proxied to https://127.0.0.1:8443
+```
+
+## Next phases
+
+2. ~~Assistant chat~~ — done (Chat page, see above).
+3. ~~Writes~~ — done (see "Analyst writes" above).
+4. ~~Installation by the orchestrator scripts~~ — done (offered by
+   `install-orchestrator.sh`; Chat dependencies,
+   memory access, Chat following the Settings tab's model, and
+   `--remove-assistant`).

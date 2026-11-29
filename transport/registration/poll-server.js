@@ -17,10 +17,10 @@ import { openState, findBindingByFingerprint, getBindings, touchBinding,
   from '../common/state.js';
 
 const PORT      = Number(process.env.POLL_PORT || 8773);
-const TLS_DIR   = process.env.POLL_TLS_DIR || '/etc/openclaw/mcp-tls';
+const TLS_DIR   = process.env.POLL_TLS_DIR || '/etc/agentic-fleet/mcp-tls';
 const INTERVAL  = Number(process.env.POLL_INTERVAL_HINT || 300);   // advisory, seconds
 const EXPIRE_EVERY_MS = Number(process.env.QUEUE_EXPIRE_CHECK_MS || 60000);
-const db = openState();   // STATE_DB or ~/.openclaw/workspace/state/fleet.db
+const db = openState();   // STATE_DB or /var/lib/agentic-fleet/state/fleet.db
 
 // Expire undelivered directives past their TTL on a timer, not only on poll:
 // the node whose directives are expiring is, by definition, not polling.

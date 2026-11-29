@@ -1,112 +1,105 @@
 # Agentic SOC Fleet
 
-A distributed fleet of three LLM agents that operate a Security Operations
-Center (SOC) collaboratively across hosts, with all agent behavior expressed as
-plain, human-editable Markdown. Built on [OpenClaw](https://openclaw.ai) and the
-Model Context Protocol (MCP), and deployed in the Upanzi Network at Carnegie
+A distributed fleet that operates a Security Operations Center (SOC) with LLM
+agents across hosts: an orchestrator that investigates SIEM alerts and opens
+cases, security nodes that investigate on the affected hosts, and a pentest
+agent that measures detection coverage. Deployed in the Upanzi Network at Carnegie
 Mellon University Africa as both an operational capability and a teaching
 artifact for the 04-722 Cybersecurity Operations course.
 
-This repository contains everything needed to replicate the deployment: the agents' Markdown
-policy files, the MCP transport code, the TLS/CA and service setup, and
-step-by-step documentation.
+This repository contains everything needed to replicate the deployment: the orchestrator and
+node code, the installers, and step-by-step documentation. The paper describes
+v0.1 (OpenClaw agents on every host); this branch is v0.2, in which only the
+pentest agent uses OpenClaw.
 
 
 ---
 
-## What this is
+## What this is (v0.2)
 
-Three agents, each on its own host, communicating over MCP in a bidirectional
-(Pattern 2) configuration — every host runs both an MCP server and an MCP
-client:
+| Component | Where | Role |
+|---|---|---|
+| **Orchestrator** | Ubuntu 24.04 server | Runs the SIEM AI investigator (correlates Elastic alerts by host every hour and opens a Kibana case for each malicious or inconclusive host), the case dispatcher (queues each case's alerts for the security node it names), enrollment and polling for nodes, the report sink (posts each node's finding to its case), and the SIEM AI Assistant web UI for analysts. |
+| **Security node** | Each monitored Windows, Linux or macOS host | Polls the orchestrator over mutual TLS (no inbound port), runs each directive through a bounded, read-only investigation loop with a per-node model, and submits a report. A remediation executor is installed with it, dry-run by default; every action needs an approval minted on the orchestrator. |
+| **Pentest agent** | Kali Linux | An OpenClaw agent for scoped, authorized engagements. Its activity, compared with the alerts the defensive side raised, measures detection coverage. |
 
-| Agent | Role |
-|---|---|
-| **Orchestrator** | Polls the SIEM, groups new alerts by affected host, and delegates one investigation per host. Holds no credentials on monitored hosts. |
-| **Security node** | Runs on each monitored host. Performs local triage and read-only forensics on demand; destructive remediation is withheld at the transport and gated again in policy. |
-| **Pentest agent** | Conducts scoped, authorized engagements whose recorded activity, compared against the alerts the defensive half raised, measures detection coverage. |
-
-The defining idea is **Markdown-as-policy**: an agent's identity (`SOUL.md`),
-procedure (`AGENTS.md`), learned patterns (`MEMORY.md`), and capabilities
-(`SKILL.md`) are all plain Markdown a security analyst can read and edit without
-touching code. See [`docs/01-introduction.md`](docs/01-introduction.md).
+Only the pentest agent uses OpenClaw. Analysts close cases; the fleet only
+comments on them. See [`docs/01-introduction.md`](docs/01-introduction.md).
 
 ## Repository layout
 
 ```
-workspace/    Markdown-as-policy files: orchestrator/, security-node-ubuntu/,
-              security-node-windows/ (native PowerShell port), pentest-agent/
-transport/    MCP Pattern-2 servers and the report client (Node.js)
-deploy/       systemd CA-trust drop-ins and config templates
-docs/         Setup and operations guide, converted from the deployment guide
+siem-investigator/  The SIEM AI investigator (correlate.py, investigate.py) the orchestrator installs
+assistant/          The SIEM AI Assistant web UI (orchestrator)
+transport/          Orchestrator services (report-sink/, registration/, case-dispatch/, common/)
+                    and node code: node-loop/ (Linux, macOS), windows/ (PowerShell),
+                    node-exec/ (remediation executor), node-mcp/report-client.js
+deploy/             Installers, deploy/make-bundles.sh, deploy/setup-ollama-tls.sh
+workspace/          Markdown-as-policy files for the OpenClaw pentest agent
+docs/               Setup and operations guide
 ```
-
-- **`workspace/`** mirrors `~/.openclaw/workspace/` on each host. Copy each
-  agent's subtree onto the corresponding host.
-- **`transport/`** is the report-sink server (`report-sink/server.js`), the
-  node's investigate server and the report client (`node-mcp/`).
-- **`deploy/`** holds the `NODE_EXTRA_CA_CERTS` systemd drop-ins and no-secret
-  `<PLACEHOLDER>` config templates. The full CA/TLS and service commands live
-  inline in `docs/`.
-
 
 ## Quick start
 
-**Automated install.** Interactive installers do the fleet-specific setup on each host. **Install and onboard OpenClaw first** (which configures your LLM provider and model) — the installers require it and abort with `openclaw -V` if it is missing; they do not install OpenClaw or configure a model. They then prompt for every placeholder, install prerequisites, issue/trust TLS, deploy the transport and workspace files, and register/schedule as appropriate:
+1. **Build the bundles** on a machine with the repository, Node.js and npm.
+   The orchestrator and nodes need no git:
 
-```bash
-sudo -v && deploy/install-orchestrator.sh     # on the orchestrator host
-sudo -v && deploy/install-security-node.sh    # on each Ubuntu security node
-sudo -v && deploy/install-pentest-agent.sh    # on the Kali pentest host
-```
+   ```bash
+   deploy/make-bundles.sh origin/v0.2-dev dist
+   ```
 
-For a native Windows 11 security node, run the PowerShell installer from an **elevated** PowerShell:
+   This writes `orchestrator-install.tgz`, `ubuntu-node.tgz`,
+   `macos-node.tgz`, `windows-node.zip` and `SHA256SUMS` to `dist/v0.2-<commit>/`.
+2. **Orchestrator** (as its service account, not with `sudo`; it calls `sudo`
+   itself): `./deploy/install-orchestrator.sh --mode full`.
+   See [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).
+3. **Security nodes**, one installer per operating system, each installing
+   every node component in one run
+   ([`docs/04-security-node-setup.md`](docs/04-security-node-setup.md)):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\install-security-node-windows.ps1
-```
+   ```bash
+   ./deploy/install-node-linux.sh      # Linux, from ubuntu-node.tgz (asks for sudo)
+   ./deploy/install-node-macos.sh      # macOS, from macos-node.tgz (an administrator account)
+   ```
 
-The manual steps below remain the authoritative reference and explain what the installers do.
+   ```powershell
+   # Windows, from windows-node.zip, in Windows PowerShell opened with "Run as administrator"
+   powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
+   ```
+4. **Pentest agent** (Kali, OpenClaw installed and onboarded first):
+   `./deploy/install-pentest-agent.sh`. See
+   [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
 
-Full instructions are in [`docs/`](docs/), in order. In brief:
+Then verify ([`docs/06-verification.md`](docs/06-verification.md)) and operate
+([`docs/07-operations.md`](docs/07-operations.md)). Troubleshooting, security
+considerations and the Kibana report dashboards are in chapters 08 to 10.
 
-1. **Understand the architecture** — [`docs/01-introduction.md`](docs/01-introduction.md).
-2. **Prerequisites** — OpenClaw, Node.js, and a reachable Elastic Security
-   cluster. See [`docs/02-prerequisites.md`](docs/02-prerequisites.md).
-3. **Orchestrator setup** — installs OpenClaw, creates the fleet CA and TLS
-   material (and wires it into the gateway and report sink with
-   `NODE_EXTRA_CA_CERTS`), deploys the report sink, registers nodes, and
-   configures + schedules SIEM alert ingestion:
-   [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).
-4. **Security node setup** — [`docs/04-security-node-setup.md`](docs/04-security-node-setup.md).
-5. **Pentest agent setup** (Kali) — [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
-6. **Verify** the end-to-end loop (poll → cluster → dispatch → investigate →
-   report): [`docs/06-verification.md`](docs/06-verification.md).
-7. **Operate** — running investigations and the red/blue feedback loop:
-   [`docs/07-operations.md`](docs/07-operations.md).
-8. **Troubleshooting** and **security considerations**:
-   [`docs/08-troubleshooting.md`](docs/08-troubleshooting.md),
-   [`docs/09-security-considerations.md`](docs/09-security-considerations.md).
-9. **Visualize reports** — ship investigation reports to Kibana dashboards via a
-   scoped write key: [`docs/10-report-dashboards.md`](docs/10-report-dashboards.md).
+There is no upgrade from v0.1. Re-running an installer from a newer v0.2
+bundle upgrades in place; earlier test installs are reinstalled and their
+nodes enroll again.
 
-## Placeholders and secrets
+## Secrets
 
-Every environment-specific or sensitive value appears as a placeholder —
-`<UPPERCASE_NAME>` (e.g. `<ORCHESTRATOR_IP>`, `<ALERT_LOOKBACK>`) or a
-per-engagement `{{DOUBLE_BRACE}}`. **Resolve every placeholder before first
-use.** Private keys, bearer tokens, API keys, and `siem.env` are never committed
-— see [`.gitignore`](.gitignore). Do not add real hostnames, IP addresses, or
-credentials to this repository.
+No password is stored anywhere. The Elastic superuser password the
+orchestrator installer asks for is kept in memory for that run only. The
+enrollment secret, report-ingest token, per-node remediation keys and the
+fleet CA key stay on the orchestrator in root-only files, and reach a node only
+through its installer's hidden prompts. Never commit keys, tokens, `.env`
+files, real host names or addresses (see [`.gitignore`](.gitignore)).
 
 ## Safety model
 
-Destructive remediation is gated in two independent layers: the node's
-`remediate` tool is excluded from the orchestrator's view at the transport
-(`toolFilter`), and the node's written policy forbids loading the remediation
-skill without an explicit, operator-authorized directive. Neither layer depends
-on the language model behaving correctly. The pentest agent ships with no
-default target and is inert until an operator supplies a written scope.
+- Nodes investigate with a closed set of typed, read-only tools; the loop has
+  step, tool-call and time limits, and a report may cite only queries that ran.
+- Case text and alert data reach a node inside a delimited untrusted-data
+  block; only the orchestrator's objective is trusted.
+- Remediation runs only through the node's executor: the action must pass the
+  node's policy, carry an HMAC approval bound to the exact action and minted
+  on the orchestrator with that node's key (which takes the operator's sudo
+  password), and is used once. The executor is dry-run unless an operator
+  makes it live.
+- The pentest agent ships with no default target and is inert until an
+  operator supplies a written scope.
 
 ## How to cite
 

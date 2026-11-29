@@ -1,0 +1,13 @@
+# /etc/systemd/system/siem-ai-run.path
+# Starts siem-ai-run.service whenever the SIEM AI Assistant queues a run.
+# Directory: install -d -m 2770 -o <SERVICE_USER> -g <ASSISTANT_GROUP>, and the
+# same for its requests/ subdirectory.
+[Unit]
+Description=Start SIEM AI investigator runs requested in the SIEM AI Assistant
+
+[Path]
+DirectoryNotEmpty=/var/lib/agentic-fleet/assistant-runs/requests
+Unit=siem-ai-run.service
+
+[Install]
+WantedBy=paths.target

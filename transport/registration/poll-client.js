@@ -6,26 +6,27 @@
 // locally, and acknowledges each one so it is not redelivered. See
 // docs/design/v0.2-node-fetch.md.
 //
-// Report submission is the POLL CLIENT's responsibility, not the agent's. The
-// agent only writes its report to <spool>/<task>.txt (and an optional one-word
-// <task>.status); the poll client submits it via report-client and acks the
-// directive ONLY after a confirmed submit. This removes the failure class where
-// an agent finished but could not transmit (lost tool access / turn limit): the
-// report file is enough, and an un-submitted directive is simply retried on the
-// next poll. A directive that produces no report by a deadline is escalated so
-// a silent failure still surfaces.
+// Each directive runs in its own process: the bounded, read-only
+// investigation loop (transport/node-loop/investigate-node.js), which replaced
+// the OpenClaw agent in v0.2 (docs/design/v0.2-node-loop.md). The loop only
+// writes its report to <spool>/<task>.txt and a one-word <task>.status; the
+// poll client submits it via report-client and acks the directive ONLY after a
+// confirmed submit, so a report that cannot be sent is retried on the next
+// poll. A directive whose process exits without a report, or that produces
+// none by the deadline, is escalated so a silent failure still surfaces.
+// Windows nodes run the PowerShell port (transport/windows/).
 //
 // Usage:
-//   node poll-client.js --url https://orch:8773/poll --tls-dir /etc/openclaw/mcp-tls \
+//   node poll-client.js --url https://orch:8773/poll --tls-dir /etc/agentic-fleet/mcp-tls \
 //     [--interval 300] [--once] [--state path] [--spool DIR]
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolveOpenclawBin, resolveLauncher } from '../common/launcher.js';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -33,23 +34,23 @@ function arg(name, def) {
 }
 
 const URL_      = arg('url', process.env.POLL_URL);
-const TLS_DIR   = arg('tls-dir', process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls');
+const TLS_DIR   = arg('tls-dir', process.env.MCP_TLS_DIR || '/etc/agentic-fleet/mcp-tls');
 const ONCE      = process.argv.includes('--once');
 const INTERVAL  = Number(arg('interval', process.env.POLL_INTERVAL || 300)) * 1000;
 const WIN       = process.platform === 'win32';
 const PROGDATA  = process.env.ProgramData || 'C:\\ProgramData';
-const SPOOL     = arg('spool', process.env.TASK_SPOOL_DIR || (WIN ? path.join(PROGDATA, 'openclaw', 'spool') : '/tmp'));
+// Not /tmp: directives and reports must not sit in a world-writable directory.
+const SPOOL     = arg('spool', process.env.TASK_SPOOL_DIR || (WIN ? path.join(PROGDATA, 'agentic-fleet', 'spool') : '/var/lib/agentic-fleet/spool'));
 const STATE     = arg('state', path.join(SPOOL, 'poll-state.json'));
 const DEADLINE  = Number(process.env.POLL_REPORT_DEADLINE_MS || 1800000);   // 30 min: no report -> escalate
-// Investigations run one at a time by default. Parallel `openclaw agent` turns
-// on the same agent collide (the "session writer claim changed" failure), and
-// a node returning from an outage would otherwise start its whole backlog at
-// once. The orchestrator keeps the rest queued until a slot frees.
+// Investigations run one at a time by default, so a node returning from an
+// outage does not start its whole backlog at once and each model call gets the
+// host's attention. The orchestrator keeps the rest queued until a slot frees.
 const MAX_CONCURRENT = Math.max(1, Number(process.env.POLL_MAX_CONCURRENT || 1));
 const STALE_MS  = Number(process.env.POLL_STALE_NOTICE_MS || 900000);       // 15 min: tell the agent it is late
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPORT_CLIENT = path.join(__dirname, '..', 'node-mcp', 'report-client.js');
-const OPENCLAW_BIN  = resolveOpenclawBin(process.env.OPENCLAW_BIN || '<OPENCLAW_BINARY_PATH>');
+const LOOP = path.join(__dirname, '..', 'node-loop', 'investigate-node.js');
 
 if (!URL_) { console.error('error: --url (or POLL_URL) is required'); process.exit(2); }
 
@@ -68,24 +69,31 @@ function currentNet() {
   return { ips: [...new Set(ips)], macs: [...macs] };
 }
 
-// Spawn the local OpenClaw agent to run one directive. The agent WRITES its
-// report to the file and does not transmit — the poll client submits it.
+// Task IDs can hold ':' (op-<node>-<UTC>-...): map each to a safe file stem.
+function spoolStem(id) {
+  return id.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) + '-' +
+    crypto.createHash('sha256').update(id).digest('hex').slice(0, 8);
+}
+
+// Start the investigation loop for one directive. The directive goes to the
+// loop in a job file (mode 600), never on the command line.
 function runDirective(d, rec) {
   try {
-    fs.mkdirSync(SPOOL, { recursive: true });
-    const logFd = fs.openSync(path.join(SPOOL, `${d.id}.spawn.log`), 'a');
-    const { cmd, pre } = resolveLauncher(OPENCLAW_BIN);
-    const p = spawn(cmd, [...pre, 'agent', '--agent', 'main', '-m',
-      `ORCHESTRATOR DIRECTIVE (task ${d.id}):\n${queueContext(d)}${d.directive}\n\n` +
-      `Write your completed report to ${rec.file} and the single word ` +
-      `complete, escalation, or failed to ${rec.status_file}. Do NOT transmit ` +
-      `the report yourself; the poll client submits it.`],
-      { detached: true, stdio: ['ignore', logFd, logFd] });
-    p.on('error', (err) => console.error(`failed to spawn agent for ${d.id}:`, err.message));
+    fs.mkdirSync(SPOOL, { recursive: true, mode: 0o700 });
+    const job = { id: d.id, directive: d.directive, enqueued_at: d.enqueued_at, queue_context: queueContext(d).trim(),
+                  report_file: rec.file, status_file: rec.status_file };
+    fs.writeFileSync(rec.job_file, JSON.stringify(job), { mode: 0o600 });
+    const logFd = fs.openSync(rec.log_file, 'a', 0o600);
+    const p = spawn(process.execPath, [LOOP, '--job', rec.job_file], { detached: true, stdio: ['ignore', logFd, logFd] });
+    p.on('error', (err) => console.error(`failed to start the investigation for ${d.id}:`, err.message));
     p.unref();
+    fs.closeSync(logFd);
+    rec.pid = p.pid;
     return true;
   } catch (e) { console.error(`run error for ${d.id}:`, e.message); return false; }
 }
+
+function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
 
 // Trusted context the poll client adds from the queue metadata (never from the
 // directive text): when the directive was queued, and a warning when it is
@@ -107,7 +115,7 @@ function queueContext(d) {
 // Directives started and still producing a report (they hold an agent slot).
 // Finished ones waiting only for report submission do not.
 function running(st) {
-  return Object.values(st.dispatched).filter(r => !fs.existsSync(r.file)).length;
+  return Object.values(st.dispatched).filter(r => !fs.existsSync(r.file) && (!r.pid || alive(r.pid))).length;
 }
 
 // Submit a report file via report-client (synchronous; idempotent on task_id).
@@ -137,10 +145,15 @@ function reconcile(st) {
       } else {
         console.error(`report-client failed for ${id}; will retry next poll`);
       }
-    } else if (Date.now() - (rec.dispatched_at || 0) > DEADLINE) {
-      // Agent produced no report by the deadline: escalate so it is not lost.
-      const msg = `ESCALATION: node produced no report for task ${id} within the deadline. ` +
-                  `The directive ran but no report file was written; manual investigation required.`;
+    } else if ((rec.pid && !alive(rec.pid)) || Date.now() - (rec.dispatched_at || 0) > DEADLINE) {
+      // No report: the process exited without one, or the deadline passed.
+      // Escalate so it is not lost, with the end of the loop's log.
+      const why = rec.pid && !alive(rec.pid) ? 'the investigation process exited without writing a report' : 'no report within the deadline';
+      if (rec.pid && alive(rec.pid)) { try { process.kill(rec.pid, 'SIGTERM'); } catch { /* gone */ } }
+      let tail = '';
+      try { const t = fs.readFileSync(rec.log_file, 'utf8'); tail = t.trim() ? `\n\n--- loop log (last 2000 characters) ---\n${t.slice(-2000)}` : ''; } catch { /* none */ }
+      const msg = `ESCALATION: node produced no report for task ${id} (${why}). ` +
+                  `The directive ran but no report file was written; manual investigation required.${tail}`;
       try { fs.writeFileSync(rec.file, msg); } catch { /* ignore */ }
       if (submitReport(id, 'escalation', rec.file)) {
         console.error(`escalated missing report for ${id}`);
@@ -178,11 +191,13 @@ function pollOnce() {
           if (st.dispatched[d.id]) continue;   // already running / awaiting submit
           if (free <= 0) continue;             // server re-sends it next poll (stays delivered, unacked)
           free--;
+          const stem = spoolStem(d.id);
           const rec = {
-            file: path.join(SPOOL, `${d.id}.txt`),
-            status_file: path.join(SPOOL, `${d.id}.status`),
-            dispatched_at: Date.now(),
+            file: path.join(SPOOL, `${stem}.txt`), status_file: path.join(SPOOL, `${stem}.status`),
+            job_file: path.join(SPOOL, `${stem}.job.json`), log_file: path.join(SPOOL, `${stem}.log`),
+            dispatched_at: Date.now(), pid: 0,
           };
+          for (const f of [rec.file, rec.status_file]) { try { fs.rmSync(f, { force: true }); } catch { /* */ } }
           if (runDirective(d, rec)) { st.dispatched[d.id] = rec; console.log(`dispatched directive ${d.id}`); }
         }
         saveState(st);

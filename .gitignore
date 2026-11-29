@@ -19,3 +19,7 @@ npm-debug.log*
 .DS_Store
 *.swp
 dist/
+
+# Python bytecode
+__pycache__/
+*.pyc

@@ -19,6 +19,348 @@ certificates (3-year default), outbound polling that removes inbound listeners
 from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
 
 ### Added
+- **Windows node rewritten in PowerShell; OpenClaw replaced by a bounded
+  investigation loop** (in progress, 2026-11-29). Design:
+  [`docs/design/v0.2-node-loop.md`](docs/design/v0.2-node-loop.md).
+  - Every fleet component on a Windows node now runs on Windows PowerShell 5.1
+    (built into Windows, patched by Windows Update): no Node.js, OpenSSL or
+    OpenClaw. `transport/windows/` holds enrollment, the poll client, report
+    submission, the investigation loop, the model adapters, 13 read-only
+    collection tools and the remediation executor. The orchestrator is
+    unchanged: the scripts speak the existing registration, poll, report and
+    approval protocols.
+  - Enrollment creates a non-exportable key in a machine key container and a
+    CSR with .NET (no OpenSSL). The fleet CA is checked per request and never
+    added to the machine's trusted roots.
+  - The loop (`Invoke-FleetInvestigation.ps1`) replaces `openclaw agent`: the
+    model picks from typed, read-only tools only (no shell); results get
+    query IDs; findings must cite queries that ran and returned data (others
+    are removed and flagged); failed queries are never evidence; steps, tool
+    calls, per-tool time and total time are bounded. Instructions and control
+    tools are in `transport/node-loop/loop-spec.json`, shared with the
+    upcoming Linux and macOS loop.
+  - The model is a per-node setting (`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`,
+    API key file), with the investigator's https-unless-local rule.
+  - The poll client, loop and executor run as SYSTEM from scheduled tasks.
+  - New installer `deploy/install-node-windows.ps1` (install, upgrade in
+    place, `-Uninstall`); it offers to remove the earlier Node.js and OpenClaw
+    based node pieces. `windows-node.zip` now holds only the PowerShell node.
+  - Tested on PowerShell 7 against a mock orchestrator (real protocols, mutual
+    TLS) and a scripted model; executor approvals verified against
+    `mint-approval.js`. Not yet tested on Windows PowerShell 5.1.
+  - The old Windows installers (`install-security-node-windows.ps1`,
+    `install-node-exec-windows.ps1`) are removed.
+- **Linux and macOS investigation loop** (`transport/node-loop/`): the Node.js
+  counterpart of the Windows loop, sharing `loop-spec.json` and the report
+  format, with 13 Linux tools and 10 macOS tools (read-only; fixed-argument
+  programs, no shell). `poll-client.js` now starts it instead of
+  `openclaw agent`, escalates at once when the loop exits without a report,
+  and keeps its spool in `/var/lib/agentic-fleet/spool` instead of `/tmp`.
+  `ubuntu-node.tgz` no longer carries the OpenClaw workspace and skills.
+- **Report sink: removed the `soc-alert-poll` leftovers** (user request,
+  2026-11-29). It no longer reads `inflight.json` (`REPORT_INFLIGHT`), which
+  only the deleted OpenClaw `soc-alert-poll` job wrote; `rule_names`,
+  `severity` and `case_id` come from the case dispatcher's `case-tasks.json`
+  alone. The `poll` report origin (`siem-poll-` task IDs) is gone. Also
+  removed the unreferenced v0.1 examples `deploy/config/siem.env.example` and
+  `deploy/config/openclaw.mcp-servers.example.json`.
+- **Documentation rewritten for v0.2** (user request, 2026-11-29). `README.md`
+  and `docs/01` to `docs/10` now describe the v0.2 fleet: the SIEM AI
+  investigator and case dispatcher on the orchestrator, one installer per node
+  OS (executor included, dry-run), the bounded read-only investigation loop,
+  the Ollama TLS proxy, operator-minted remediation, and secret rotation. The
+  OpenClaw-era manual setup (gateway, MCP server registration, sys-guard
+  skills, `soc-alert-poll`) is gone; OpenClaw remains only for the pentest
+  agent (chapter 05). Chapter 03 adds the NodeSource steps for the
+  orchestrator's Node.js. Chapter 10 uses a systemd drop-in for the report-sink
+  settings (the installer rewrites the unit), `curl -u` instead of a stored
+  admin key, and the case dispatcher's `case-tasks.json` for `rule_names` and
+  `severity`. The v0.1-to-v0.2 upgrade guide and upgrade runbook are removed
+  (v0.2 is install-only). The executor README, the registration README, the
+  orchestrator runbook and the node-fetch design record are updated.
+- **One installer per node** (user decision, 2026-11-29: simplify installs;
+  remediation stays gated). The remediation executor is now always installed
+  with the node, dry-run, by `install-node-linux.sh`, `install-node-macos.sh`
+  and `install-node-windows.ps1`; each asks for the node's remediation key
+  with the other secrets and takes `--exec-live`/`--exec-dry-run`
+  (`-ExecLive`/`-ExecDryRun` on Windows; going live asks to confirm; re-runs
+  keep the mode). `deploy/install-node-exec.sh` is removed: the Linux executor
+  units (`agentic-fleet-exec.socket`, root:sudo 0660, and the confined
+  `agentic-fleet-exec.service`) are written by the Linux node installer, with
+  the code in `/opt/agentic-fleet/node-exec`. Linux and macOS nodes now need
+  Node.js 22.5 or later (`node:sqlite` for the approval log); NodeSource and
+  nodejs.org both provide the current LTS.
+- **macOS remediation executor** (user request, 2026-11-29). `exec-core.js`
+  now maps ops on macOS: `block_ip` through pf (tables in anchor
+  `com.apple/agentic-fleet`, which the stock `/etc/pf.conf` already evaluates;
+  rules in the new `node-exec/pf-anchor.conf`; `pfctl -E`), `kill_process`
+  (`/bin/kill -TERM`), `disable_service` (`launchctl disable` + `bootout` of a
+  system LaunchDaemon). Before, a Mac fell through to the Linux commands.
+  `exec-service.js` listens on `/var/run/agentic-fleet/exec.sock` on macOS
+  (root-only directory it creates; `EXEC_SOCKET_GID`/`EXEC_SOCKET_MODE` set the
+  socket to root:admin 0660) and checks `pf-anchor.conf` with the other
+  root-only files. `install-node-macos.sh` offers the executor as LaunchDaemon
+  `agentic-fleet.exec` (dry-run; `--exec-live`, `--exec-dry-run`; re-runs keep
+  the mode and key and pick up a new Node.js), and `--uninstall` removes it.
+  `macos-node.tgz` now includes `node-exec/`. The node installers copy
+  `node-exec/` to `/opt/agentic-fleet/node-exec`; the Linux installer's
+  executor hint now gives the required `--node-user` and `--src`.
+- **Removed OpenClaw-era dead code** (user decision, 2026-11-29): the
+  orchestrator workspace (`workspace/orchestrator/`: `soc-alert-poll`, replaced
+  by the case dispatcher, and the `attack-map` reference prompt, which the
+  report-sink now carries itself), the security-node workspaces
+  (`workspace/security-node-ubuntu/`, `workspace/security-node-windows/`:
+  sys-guard skills, replaced by the node loop), the inbound node MCP server
+  (`transport/node-mcp/node-server.js`, port 8771), and the old Linux node
+  installers (`deploy/install-security-node.sh`, `deploy/install-node-tools.sh`).
+  The registration state no longer writes the `bindings.json` and
+  `expired.json` snapshots that only `soc-alert-poll` read.
+- **Fresh v0.2 Linux and macOS node installers** (`deploy/install-node-linux.sh`,
+  `deploy/install-node-macos.sh`, shared `deploy/lib/node.sh`; install,
+  upgrade in place, `--reenroll`, `--uninstall`). The poll client and loop run
+  as root (user decision, 2026-11-29), on a root-owned Node.js only (the
+  installers refuse nvm or Homebrew Node.js, which a user could replace).
+  Linux: the `agentic-fleet-poll-client` systemd service is hardened: only
+  CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE (read files and other processes'
+  /proc entries), no ptrace or other debugging system calls, read-only file
+  system except the spool, no new privileges. On Debian/Ubuntu the installer
+  takes Node.js from the NodeSource apt repository (newest LTS major that
+  NodeSource publishes, deb822 `nodesource.sources`, key checked against a
+  recorded fingerprint, apt pin to prefer it over the distribution's
+  end-of-life Node.js 18, optional unattended-upgrades origin;
+  `--update-node` moves to a newer LTS major). macOS: LaunchDaemon
+  `agentic-fleet.poll-client`; the installer installs Node.js itself, without
+  Homebrew: the current LTS macOS tarball from nodejs.org, checked against the
+  release's SHASUMS256.txt and a Developer ID signature from the Node.js or
+  OpenJS Foundation, in root-owned `/opt/agentic-fleet/runtime`
+  (`--update-node` moves to a newer LTS). Both offer
+  to remove earlier OpenClaw-era node services. New `macos-node.tgz` bundle;
+  `report-client.js` reads `REPORT_URL` from the settings;
+  `node-loop/check-model.js` checks the model endpoint.
+- **`deploy/setup-ollama-tls.sh`**: puts Ollama behind an nginx TLS proxy with
+  a fleet-CA certificate and a subnet allowlist, for Ollama on the
+  orchestrator (`local`) or on a separate GPU server (`issue` on the
+  orchestrator, then `remote` on the GPU server). Ships in the orchestrator
+  bundle.
+
+### Changed
+- **OpenClaw names removed from the fleet's own components.** The orchestrator
+  no longer runs OpenClaw, so its services, paths and directories now carry
+  the fleet's name:
+  - services `agentic-fleet-report-sink`, `-registration`, `-poll`,
+    `-case-dispatch`, `-audit`; on nodes `agentic-fleet-poll-client`,
+    `-node-mcp`, `-exec` (Windows task `OpenClaw Exec` → `Agentic Fleet Exec`);
+  - `/etc/agentic-fleet` (settings, CA, certificates, secrets),
+    `/var/lib/agentic-fleet` (reports, retry directories) and
+    `/var/lib/agentic-fleet/state` (queue and ledger, previously under the
+    OpenClaw workspace), `/opt/agentic-fleet-mint`, `/opt/agentic-fleet-exec`,
+    `/run/agentic-fleet-exec.sock`, `~/agentic-fleet`,
+    `~/agentic-fleet-report-sink`; on Windows `C:\ProgramData\agentic-fleet`
+    and `C:\Program Files\agentic-fleet-exec`;
+  - the fleet CA's subject (new CAs only) and remediation firewall rules
+    (`agentic-fleet-block-*`).
+  OpenClaw on the security nodes keeps its own names (`openclaw-gateway`,
+  `~/.openclaw/workspace`, `OPENCLAW_BIN`). Hosts installed before the rename
+  are not migrated: `install-orchestrator.sh` offers to remove an
+  OpenClaw-named fleet (units deleted, directories moved aside to
+  `*.removed-<time>`) and installs fresh, and the nodes enroll again. The
+  `orchestrator.tgz` bundle of the v0.1 → v0.2 upgrade guide is no longer
+  built.
+
+- **Orchestrator installers ask each item once.** The certificate check is a
+  three-way choice (CA certificate file, the server's trusted CAs, or not
+  checked for test environments; the default follows the investigator's
+  `.env`). The Elastic URLs, the certificate choice and the superuser
+  credential are handed to the investigator's `install.sh` as the environment
+  settings it uses without prompting, and it runs with `--no-test` (no first
+  correlation during the install). The choice reaches the SIEM AI Assistant,
+  both Elastic setup helpers, the case dispatcher and the report-sink.
+
+### Added
+- **SIEM AI investigator: honest failures and lighter scans (upstream sync).**
+  A failed query is marked `QUERY FAILED` with a one-line reason, is never
+  counted as "no findings" or accepted as evidence, and is listed as failed in
+  the report (`failed_queries` field); a summary citing one gets a warning. On
+  an Elasticsearch memory limit (HTTP 429 circuit breaker) the query is retried
+  once on the most recent half of its window. `persistence_scan` and `timeline`
+  cover at most `INVESTIGATION_SCAN_HOURS` (default 24) per call, filter before
+  grouping, and skip registry queries on hosts without registry events. An
+  investigation that finishes with an empty case file gets one forced
+  case-file step; if it is still empty, the report leaves out the contradictory
+  timeline and question sections (`case_file_empty`). In the assistant:
+  `INVESTIGATION_SCAN_HOURS` added to the Settings catalog (88 settings), and
+  Chat shows failed queries as failed (with the reason) instead of "null rows".
+- **SIEM AI Assistant Chat: `list_ai_cases` tool.** Chat can list the AI
+  investigation cases (status, host, AI verdict, alert and comment counts,
+  times, Kibana link) with the analyst's own key, read-only, and cites the
+  result like any query. Its instructions now state that it has no internet
+  access (no web search, links or reputation lookups) and tell it to say so
+  first when asked for online research.
+- **`install-orchestrator.sh` detects an existing install.** No option menu
+  on a re-run: an installed fleet is upgraded; an investigator-only host is
+  asked whether to add fleet dispatch. The installed settings are shown (from
+  the orchestrator certificate, the firewall rule, `case-dispatch.env`, the
+  dispatch timer or `assistant.env`) with one "Keep these settings?" question;
+  declining offers each as the default. Answers are recorded in
+  `/etc/agentic-fleet/orchestrator.env`. The fleet CA's organization is asked
+  only when a new CA is created, with no suggested value.
+- **SIEM AI investigator: known noise and resilience (upstream sync).**
+  `INTEGRATION_IGNORE_RULES` is asked by `install.sh` (written single-quoted)
+  and now applies to investigation as well as triage: alert tool results leave
+  matching names out with a note, the system prompt lists them, and a
+  correlation report made only of them is recorded as `known_noise` instead of
+  investigated. An Elasticsearch failure for one report no longer ends the run
+  (it counts as a failed attempt and is retried); a report's alerts are fetched
+  with an ids query instead of ES|QL `_id IN`. New `ES_TIMEOUT` (default 120 s).
+  `event_search` accepts `dataset: dns`. The token budget now ends an
+  investigation with a final step before it would be exceeded. In the
+  assistant: `ES_TIMEOUT` added to the Settings catalog (87 settings), and Chat
+  follows `INTEGRATION_IGNORE_RULES` and `ES_TIMEOUT` from the investigator.
+- **`install-orchestrator.sh --update-assistant`** updates only the SIEM AI
+  Assistant from the bundle. Settings come from the installed `assistant.env`;
+  the certificate and Elastic key are kept, so it asks only to proceed. Any
+  assistant reinstall now keeps values tuned in `assistant.env`. On a new
+  install, Enter now generates the report-ingest token, installs the SIEM AI
+  investigator and enables the case dispatch timer (on a re-run the timer
+  question still defaults to no).
+- **SIEM AI Assistant: paging and Refresh.** The Investigations and Triage
+  lists show 10 reports per page by default (10, 20, 50 or 100), with
+  Previous/Next and the total; the backend pages with `from`/`size`. AI cases,
+  Investigations, and the case, report and node-report detail pages have a
+  Refresh button. A case's **Send to node** appears
+  only when its host is enrolled with this orchestrator (exact hostname match,
+  as `operator-directive.js` requires).
+- **SIEM AI Assistant: installer (phase 4)**. The orchestrator installers
+  install Chat's Python modules (`python3-requests`, `python3-dotenv`), offer
+  the assistant's account read access to the investigator's memory, and warn
+  when an installed assistant is left un-updated. Chat now takes its model from
+  `chat-model.env`, which the settings service rewrites from the investigator's
+  `.env` after every request, so a model changed in the Settings tab reaches
+  Chat without a reinstall. New `install-orchestrator.sh --remove-assistant`
+  removes the assistant (services, firewall rule, files and, if confirmed, its
+  Elastic user, role and key; `elastic_setup.py` gained a `remove` mode).
+- **SIEM AI Assistant: analyst writes (phase 3)**, each previewed before it
+  is sent and logged with the analyst's name:
+  - standing notes for the AI investigator (Memory tab), with a host or all
+    hosts and an expiry, written by `siem-ai-settings.service` to
+    the investigator's `STANDING_NOTES_FILE` (default `.standing_notes.json`);
+    chat, triage and investigation read them;
+  - investigation directives to an enrolled node (Fleet tab, or **Send to
+    node** from a case), built and queued by the new
+    `transport/registration/operator-directive.js`, read-only, recorded in the
+    ledger with `by: <analyst>`, and linked to the case when sent from one so
+    the finding is posted there (report origin `operator`);
+  - comments on and closing of AI cases with the analyst's own Elastic key.
+  Case-task tables and the `case-tasks.json` export moved to
+  `transport/common/state.js`, shared by the case dispatcher and directives.
+- **Installer: SIEM AI Assistant by default.** "Also install the SIEM AI
+  Assistant web UI" defaults to yes. On a reinstall or upgrade, its HTTPS port
+  and analyst subnet default to the values in the existing `assistant.env`
+  (now stored there as `ANALYST_SUBNET`; older installs fall back to the
+  firewall rule), and a changed subnet or port replaces the old firewall rule.
+- **SIEM AI Assistant: Settings tab.** Shows the SIEM AI investigator's
+  `.env` (all 83 settings the code reads, in eight categories, with defaults
+  and descriptions; catalog in `assistant/backend/settings_schema.json`).
+  Analysts with the Elastic cluster privilege `all` (superusers) can change
+  settings; others read them. API keys are never shown; installer-managed keys,
+  data streams and file paths are read-only. Changes are validated twice and
+  applied by `siem-ai-settings.service` (path-activated, the investigator's
+  account) with a backup of `.env` and a journal entry naming the user and
+  keys. **Test the configuration** opens Run analysis.
+- **SIEM AI Assistant: Chat (phase 2).** Analysts ask questions; the model
+  answers with the SIEM AI investigator's read-only query tools, run with the
+  analyst's own Elastic key, and cites the query behind each statement, with
+  live progress, the queries and their results, and follow-up suggestions.
+  "Ask about this case/report" buttons add the item as context. Each question
+  runs in its own `chat_worker.py` process that imports a root-owned copy of
+  the investigator's library with no `.env`, so it holds no credential but the
+  analyst's; no reputation lookups, case or alert changes are possible. One
+  question per analyst, two at a time overall, step, query and time limits.
+  The conversation lives in memory for the session only. The installer copies
+  the library and the investigator's model settings (`chat.env`).
+- **SIEM AI Assistant: Run analysis.** The web UI (renamed from SOC assistant)
+  can start the investigator on demand: triage (`correlate.py -v`),
+  investigation (`investigate.py -v`) or both, with live output and run
+  history. The assistant only queues a request; `siem-ai-run.path` starts
+  `siem-ai-run.service`, which runs the scripts as the investigator's own
+  account (`assistant/backend/pipeline_runner.py`). Starting a run requires
+  `ASSISTANT_RUN_PRIVILEGES` (default `write` on `.alerts-security.alerts-*`);
+  one run at a time. Also: sign-in opens Investigations, correlation reports
+  are shown as "Triage", the Fleet tab follows Node reports, and "Open in
+  Kibana" is a button.
+- **`install-orchestrator.sh` is the only way to install or upgrade an
+  orchestrator.** A re-run from a newer bundle upgrades a `v0.2-da3f643` or
+  later install in place, keeping the CA, enrollment secret, report-ingest
+  token, queue, ledger and enrolled nodes. The one-time
+  `upgrade-orchestrator.sh` and the node rename scripts
+  (`migrate-node-names.sh`, `migrate-node-names-windows.ps1`) were dropped
+  before release. Runbook: `docs/runbook-orchestrator-case-dispatch.md`.
+- **Orchestrator bundle** `orchestrator-install.tgz` from
+  `deploy/make-bundles.sh` (renamed from `make-upgrade-bundles.sh`): the
+  installer, the transport code, the SIEM AI investigator and the prebuilt SOC
+  assistant web UI. A `worktree` ref bundles uncommitted changes for testing.
+  The installer's steps are in `deploy/lib/fleet.sh` and
+  `deploy/lib/assistant.sh`.
+  Fixed: the Windows bundle failed when the output directory was absolute.
+- **SOC assistant, phase 1 (read-only)** in `assistant/`. A web UI for
+  analysts over HTTPS on the LAN, replacing OpenClaw's operator-assistant
+  role: fleet state (nodes, queues, case dispatches, expiries, verified
+  ledger), AI cases with comments and fleet findings, AI investigator reports,
+  node reports, and the investigator's shared memory and analyst decisions.
+  Analysts sign in with their Elastic account. The backend grants each one a
+  session API key with their own privileges (its own key holds only
+  `grant_api_key`), and every SIEM query runs with that key. Backend: Python
+  standard library. Front end: React + Vite, served as static files.
+- **Orchestrator installer options.** `deploy/install-orchestrator.sh` asks
+  for (or takes `--mode`) one of two installations: `investigator`, the SIEM
+  AI investigator alone; or `full`, the investigator plus the v0.2 fleet
+  dispatch components (fleet CA and certificate, report-sink, registration
+  and poll services, case dispatcher, audit timer, root-owned minting tool).
+  Neither needs OpenClaw on the orchestrator. The installer no longer
+  registers nodes for the v0.1 push, no longer schedules `soc-alert-poll`,
+  and no longer installs `git` or the distribution's `nodejs` (Node.js
+  >= 22.5 must be present for `full`). The dispatch timer is enabled only
+  after a dry run and a confirmation.
+- **SIEM AI investigator vendored** in `siem-investigator/` (correlate.py,
+  investigate.py, siem_common.py, install.sh, dashboard), installed by its own
+  `install.sh`. Updated 2026-11-26 from upstream: a host with no analyst
+  decision is judged on the data alone. The correlation prompt states that no
+  analyst has closed a case for the host, and the investigation seed leaves out
+  `analyst_decisions`. Both prompts say a missing closure is not evidence
+  either way.
+  Updated 2026-11-27 from upstream: host context from Elastic Fleet (agent
+  tags `criticality:`, `env:`, `role:`, `owner:`, plus OS, policy and status)
+  in both stages and a `get_host_context` tool, and optional AbuseIPDB and
+  VirusTotal lookups (a `lookup_indicator` tool; triage only with
+  `TI_IN_TRIAGE=true`) with a per-run cap and a 24-hour cache. Both are
+  stored in each report. The investigator's role gains read access to Fleet
+  agents (guide Sections 13.6 and 13.7).
+  The same day: enrolled hosts' domains and their public addresses are never
+  sent to reputation services, and `install.sh` asks for
+  `INTERNAL_IP_RANGES` and `INTERNAL_DOMAIN_SUFFIXES` (suggested from Fleet)
+  whenever a reputation key is set.
+  Updated 2026-11-28 from upstream: only current setting names are read. `ES_URL`,
+  `ELASTIC_CA_CERT` and the provider-specific model names (`OLLAMA_MODEL`,
+  `ANTHROPIC_API_KEY`, `LITELLM_URL`, …, `*_TIMEOUT`) are no longer accepted
+  (use `ELASTIC_URL`, `ES_CA_CERT`, `LLM_*`), and `install.sh` no longer moves
+  an installation from `/opt/correlate` or removes the earlier installer's
+  Elastic user and role. Later the same day: triage and investigation read the
+  analysts' standing notes (`STANDING_NOTES_FILE`, read only, never written by
+  the scripts) and store the IDs of the notes given to the model in each report
+  (`standing_note_ids`). The Settings tab lists `STANDING_NOTES_FILE` (set by
+  `install.sh`) and the previously missing `ALERT_INDICES` and
+  `CONTEXT_INDICES`, 86 settings in all.
+- **Case dispatcher** (`transport/case-dispatch/`). A deterministic timer
+  service that queues the alerts attached to open AI cases (tag
+  `ai-investigation`, reporter `svc-siem-investigator`) for the node named by
+  the case's `host:` tag: each attached alert once, merged per case while
+  undelivered, fail-closed on unknown hosts, expiries reported on the case.
+  `elastic-setup.js` creates the fleet's Kibana role, user and API key.
+- **Report-sink case comments.** Findings for case-dispatched tasks are posted
+  to the case as comments under the fleet's Kibana user, with retry and no
+  duplicate on re-submission; dashboard documents carry `case_id`
+  (index-template field added). The installer lists the fleet user in the AI
+  investigator's `ANALYST_IGNORE_USERS`.
 - **Queue dispatch cutover.** `soc-alert-poll` now queues investigations for
   enrolled nodes (`enqueue-directive.js`) instead of pushing to `:8771`; an
   alert for an offline node waits for it. Nodes not yet enrolled keep the v0.1

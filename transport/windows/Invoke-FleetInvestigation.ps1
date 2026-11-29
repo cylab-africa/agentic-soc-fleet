@@ -1,0 +1,346 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Bounded, read-only investigation of one directive on this Windows node.
+
+.DESCRIPTION
+  Started by Start-FleetPoll.ps1, one process per directive. Replaces the
+  OpenClaw agent: the model chooses from a closed set of typed, read-only
+  collection tools (FleetTools.psm1); this script runs them with a timeout,
+  records each result under a query ID (Q1, Q2...), keeps the model's case
+  file between steps, and ends with a finding whose evidence must cite query
+  IDs that ran and returned data. The model never gets a shell.
+
+  Writes the report to the job's report_file and complete, escalation or
+  failed to its status_file (status first, so a report file always has its
+  status). The poll client submits it.
+
+  The instructions and control tools come from loop-spec.json, shared with
+  the Linux and macOS loop.
+#>
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$JobFile)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+# The job first, with no module, so that any later failure can still be
+# reported against it.
+$started = [DateTime]::UtcNow
+$job = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($JobFile))
+$taskId = [string]$job.id
+$hostName = [System.Environment]::MachineName
+$logName = 'investigate'
+
+function Write-Result([string]$status, [string]$text) {
+  $utf8 = New-Object System.Text.UTF8Encoding ($false)
+  [System.IO.File]::WriteAllText($job.status_file, $status, $utf8)
+  $tmp = "$($job.report_file).tmp"
+  [System.IO.File]::WriteAllText($tmp, $text, $utf8)
+  Move-Item -LiteralPath $tmp -Destination $job.report_file -Force
+}
+
+# Any unexpected error still produces a report, so the analyst sees why. (A
+# trap covers its whole scope, including the lines above it.)
+trap {
+  $why = "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+  [Console]::Error.WriteLine("task ${taskId}: internal error: $why")
+  try { Write-FleetLog $logName "task ${taskId}: internal error: $why" error } catch { }
+  try { Write-Result 'failed' "FAILED: the node investigation on $hostName for task $taskId stopped on an internal error: $why" } catch { }
+  exit 1
+}
+
+Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'FleetModel.psm1') -Force
+$toolsModule = Join-Path $PSScriptRoot 'FleetTools.psm1'
+if ($env:FLEET_TOOLS_MODULE) { $toolsModule = $env:FLEET_TOOLS_MODULE }   # tests only
+Import-Module $toolsModule -Force
+$cfg = Read-FleetConfig
+$hostName = [string]$cfg.hostname
+
+# ------------------------------------------------------------------ settings
+
+$specPath = Join-Path $PSScriptRoot 'loop-spec.json'
+if (-not (Test-Path -LiteralPath $specPath)) { $specPath = Join-Path $PSScriptRoot '..\node-loop\loop-spec.json' }
+try {
+  $spec = ConvertTo-FleetHashtable (ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($specPath, (Get-FleetUtf8))))
+  $model = Get-FleetModelSettings $cfg
+} catch {
+  Write-FleetLog $logName "task ${taskId}: cannot start: $($_.Exception.Message)" error
+  Write-Result 'failed' ("FAILED: node $hostName could not run the investigation for task ${taskId}: $($_.Exception.Message)`n" +
+                         'Check the model settings in node.json and the secrets folder on this node.')
+  exit 1
+}
+
+$maxSteps = [math]::Max(2, [math]::Min(20, [int]$cfg.NODE_MAX_STEPS))
+$maxCalls = [math]::Max(1, [math]::Min(80, [int]$cfg.NODE_MAX_TOOL_CALLS))
+$perStep = [math]::Max(1, [math]::Min(8, [int]$cfg.NODE_CALLS_PER_STEP))
+$toolTimeoutMs = [math]::Max(5, [int]$cfg.NODE_TOOL_TIMEOUT) * 1000
+$deadline = $started.AddMinutes([math]::Max(2, [double]$cfg.NODE_DEADLINE_MIN))
+$resultChars = [math]::Max(1000, [int]$cfg.NODE_RESULT_CHARS)
+$recentChars = [math]::Max(4000, [int]$cfg.NODE_RECENT_CHARS)
+$maxRows = [math]::Max(10, [math]::Min(1000, [int]$cfg.NODE_MAX_ROWS))
+$failedHint = 'A failed query is not evidence of absence. Retry it narrower, or say the point could not be checked.'
+
+$collectNames = @(Get-FleetToolNames)
+$collectDecl = @(Get-FleetToolDeclarations)
+$controlDecl = @($spec.control_tools)
+$platform = 'Windows'
+try { $platform = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { }
+
+function Format-Template([string]$template, [hashtable]$values) {
+  # One pass, so text inserted for one placeholder is never expanded again.
+  return [regex]::Replace($template, '\{(\w+)\}', {
+    param($m)
+    $k = $m.Groups[1].Value
+    if ($values.ContainsKey($k)) { return [string]$values[$k] }
+    return $m.Value
+  })
+}
+$system = Format-Template (@($spec.system_prompt) -join "`n") @{ host = $hostName; platform = $platform; calls_per_step = $perStep }
+
+# ------------------------------------------------------------------ tool running
+
+function ConvertTo-Cell($v) {
+  if ($null -eq $v) { return '' }
+  $s = [string]$v
+  $s = $s -replace '[\r\n]+', ' '
+  if ($s.Length -gt 600) { $s = $s.Substring(0, 600) + '...' }
+  return $s
+}
+
+function Invoke-Collection([string]$name, [hashtable]$toolArgs) {
+  # Runs one collection tool in its own runspace with a timeout.
+  $ps = [powershell]::Create()
+  [void]$ps.AddScript('param($m, $n, $a) $ErrorActionPreference = "Stop"; Import-Module $m; Invoke-FleetCollect -Name $n -ToolArgs $a')
+  [void]$ps.AddArgument($toolsModule).AddArgument($name).AddArgument($toolArgs)
+  $h = $ps.BeginInvoke()
+  if (-not $h.AsyncWaitHandle.WaitOne($toolTimeoutMs)) {
+    [void]$ps.BeginStop($null, $null)
+    throw "timed out after $($toolTimeoutMs / 1000) seconds"
+  }
+  try { $out = $ps.EndInvoke($h) }
+  catch {
+    $e = $_.Exception
+    while ($e.InnerException) { $e = $e.InnerException }
+    throw $e.Message
+  } finally { $ps.Dispose() }
+  return @($out)
+}
+
+$evidence = New-Object System.Collections.ArrayList
+$script:case = [ordered]@{}
+$script:toolCalls = 0
+$script:tokens = 0
+
+function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
+  $q = [ordered]@{ id = "Q$($evidence.Count + 1)"; step = $step; tool = $tool; args = (ConvertTo-FleetJson $toolArgs)
+                   rows = 0; error = $null; text = '' }
+  $script:toolCalls++
+  try {
+    $a = Test-FleetToolArgs -Name $tool -ToolArgs $toolArgs -MaxRows $maxRows
+    $limit = [int]$a.limit
+    $rows = @(Invoke-Collection $tool $a)
+    $more = $rows.Count -gt $limit
+    if ($more) { $rows = $rows[0..($limit - 1)] }
+    $q.rows = $rows.Count
+    if ($rows.Count -eq 0) {
+      $body = '(no rows)'
+    } else {
+      $clean = foreach ($r in $rows) {
+        $o = [ordered]@{}
+        foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = ConvertTo-Cell $p.Value }
+        [pscustomobject]$o
+      }
+      $body = (@($clean | ConvertTo-Csv -NoTypeInformation -WarningAction SilentlyContinue) -join "`n")
+      if ($more) { $body += "`n(more rows exist: narrow the filters or the time window)" }
+    }
+    if ($body.Length -gt $resultChars) {
+      $body = $body.Substring(0, $resultChars) + "`n(result cut at $resultChars characters: narrow the filters)"
+    }
+    $q.text = "$($q.id) $tool $($q.args) -> $($q.rows) row$(if ($q.rows -ne 1) { 's' })`n$body"
+  } catch {
+    $msg = ($_.Exception.Message -replace '\s+', ' ')
+    if ($msg.Length -gt 300) { $msg = $msg.Substring(0, 300) }
+    $q.error = $msg
+    $q.text = "$($q.id) $tool $($q.args) -> QUERY FAILED: $msg. $failedHint"
+  }
+  [void]$evidence.Add($q)
+  Write-FleetLog $logName "task ${taskId}: $($q.id) $tool -> $(if ($q.error) { "failed: $($q.error)" } else { "$($q.rows) rows" })"
+}
+
+function Get-Outcome($e) { if ($e.error) { "FAILED: $($e.error)" } else { "$($e.rows) row$(if ($e.rows -ne 1) { 's' })" } }
+
+function Get-StepPrompt([int]$step, [string]$mode, [string]$nudge) {
+  $queries = (@($evidence | ForEach-Object { "$($_.id) $($_.tool) $($_.args) -> $(Get-Outcome $_)" }) -join "`n")
+  if (-not $queries) { $queries = 'none yet' }
+  $recent = New-Object System.Collections.ArrayList; $used = 0
+  for ($i = $evidence.Count - 1; $i -ge 0; $i--) {
+    $e = $evidence[$i]
+    if ($e.step -lt $step - 2 -or $used + $e.text.Length -gt $recentChars) { break }
+    [void]$recent.Insert(0, $e.text); $used += $e.text.Length
+  }
+  $latest = if ($recent.Count) { $recent -join "`n`n" } else { 'none yet' }
+  $instr = Format-Template $spec.instructions[$mode] @{ calls_per_step = $perStep }
+  $caseText = if ($script:case.Count) { ConvertTo-FleetJson $script:case } else { 'empty' }
+  $qc = [string]$job.queue_context
+  return Format-Template (@($spec.step_prompt) -join "`n") @{
+    host = $hostName; step = $step; max_steps = $maxSteps; tool_calls = $script:toolCalls; max_tool_calls = $maxCalls
+    minutes_left = [math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalMinutes); now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    directive = [string]$job.directive; queue_context = $qc; case_file = $caseText; queries = $queries; latest = $latest
+    nudge = $nudge; instruction = $instr }
+}
+
+# ------------------------------------------------------------------ the loop
+
+$final = $null
+$endReason = 'the step limit was reached'
+$mode = 'normal'; $nudge = ''; $empty = 0; $step = 0; $modelError = ''
+$modelTimeout = $model.timeout
+Write-FleetLog $logName "task ${taskId}: investigating with $($model.backend)/$($model.model)"
+while ($step -lt $maxSteps -or $mode -eq 'finish') {
+  $step++
+  if ($mode -eq 'normal' -or $mode -eq 'query') {
+    if ($step -ge $maxSteps -or $script:toolCalls -ge $maxCalls -or $empty -ge 2 -or
+        ([DateTime]::UtcNow.AddMinutes(3) -gt $deadline)) { $mode = 'final' }
+  }
+  $offered = switch ($mode) {
+    'normal' { $collectDecl + $controlDecl }
+    'query'  { $collectDecl + @($controlDecl | Where-Object { $_.name -eq 'finish_investigation' }) }
+    'final'  { $controlDecl }
+    'finish' { @($controlDecl | Where-Object { $_.name -eq 'finish_investigation' }) }
+  }
+  $prompt = Get-StepPrompt $step $mode $nudge
+  $nudge = ''
+  $reply = $null
+  # No model call may outlast the investigation's deadline.
+  $model.timeout = [int][math]::Max(60, [math]::Min($modelTimeout, ($deadline - [DateTime]::UtcNow).TotalSeconds))
+  for ($attempt = 1; $attempt -le 2 -and -not $reply; $attempt++) {
+    try { $reply = Invoke-FleetModel -Settings $model -System $system -User $prompt -Tools $offered -Force $true }
+    catch {
+      Write-FleetLog $logName "task ${taskId}: step $step model call failed (attempt $attempt): $($_.Exception.Message)" warn
+      if ($attempt -eq 2) { $modelError = $_.Exception.Message } else { Start-Sleep -Seconds 10 }
+    }
+  }
+  if (-not $reply) { $endReason = "the model failed: $modelError"; break }
+  $script:tokens += [int]$reply.tokens
+  $calls = @($reply.calls)
+  if (-not $calls.Count) { $empty++; $nudge = $spec.nudges.no_calls; if ($mode -eq 'final') { $mode = 'finish' } elseif ($mode -eq 'finish') { break }; continue }
+  $empty = 0
+  $unknown = @(); $queried = 0; $updated = $false
+  foreach ($c in $calls) {
+    $n = [string]$c.name
+    $offeredNames = @($offered | ForEach-Object { $_.name })
+    if ($offeredNames -notcontains $n) { $unknown += $n; continue }
+    switch ($n) {
+      'update_case_file' {
+        $script:case = [ordered]@{}
+        foreach ($k in @('timeline', 'indicators', 'open_questions', 'notes')) { if ($c.args.Contains($k)) { $script:case[$k] = $c.args[$k] } }
+        $updated = $true
+      }
+      'finish_investigation' { $final = $c.args }
+      default {
+        if ($queried -ge $perStep -or $script:toolCalls -ge $maxCalls) { continue }
+        Add-Evidence $step $n $c.args
+        $queried++
+      }
+    }
+  }
+  if ($unknown.Count) { $nudge = Format-Template $spec.nudges.unknown_tool @{ names = ($unknown -join ', ') } }
+  if ($final) { $endReason = 'finished'; break }
+  if ($mode -eq 'final' -or $mode -eq 'finish') { if ($mode -eq 'finish') { break }; $mode = 'finish'; continue }
+  $mode = if ($updated -and $queried -eq 0) { 'query' } else { 'normal' }
+  if ([DateTime]::UtcNow -gt $deadline) { $endReason = 'the time limit was reached'; $mode = 'finish' }
+}
+
+# ------------------------------------------------------------------ the report
+
+$valid = @{}
+foreach ($e in $evidence) { if (-not $e.error) { $valid[$e.id] = $true } }
+$warnings = New-Object System.Collections.ArrayList
+function Get-Cited($ids, [string]$where) {
+  $good = @(); $bad = @()
+  foreach ($i in @($ids)) {
+    foreach ($s in ([string]$i).ToUpperInvariant() -split '[\s,;\[\]]+') {
+      if (-not $s) { continue }
+      if ($valid.ContainsKey($s)) { if ($good -notcontains $s) { $good += $s } } else { $bad += $s }
+    }
+  }
+  if ($bad.Count) { [void]$warnings.Add("$where cited $($bad -join ', '), which did not run or failed; removed.") }
+  return $good
+}
+function Get-Field($h, [string]$k) { if ($h -and $h.Contains($k) -and $null -ne $h[$k]) { return $h[$k] } }
+
+$lines = New-Object System.Collections.Generic.List[string]
+$lines.Add("Node investigation report: $hostName")
+$lines.Add("Task: $taskId")
+$status = 'complete'
+if ($final) {
+  $verdict = [string](Get-Field $final 'verdict'); if (-not $verdict) { $verdict = 'inconclusive' }
+  $conf = [string](Get-Field $final 'confidence'); if (-not $conf) { $conf = 'low' }
+  $status = if ([string](Get-Field $final 'status') -eq 'escalation') { 'escalation' } else { 'complete' }
+  $lines.Add("Verdict: $verdict (confidence $conf)")
+  $lines.Add("Status: $status")
+  $lines.Add(''); $lines.Add('Summary'); $lines.Add([string](Get-Field $final 'summary'))
+  $findings = @(Get-Field $final 'findings')
+  $lines.Add(''); $lines.Add('Findings')
+  $n = 0
+  foreach ($f in $findings) {
+    if (-not ($f -is [System.Collections.IDictionary])) { continue }
+    $n++
+    $cited = @(Get-Cited (Get-Field $f 'evidence') "Finding $n")
+    $ev = if ($cited.Count) { " [$($cited -join ', ')]" } else { ' [no valid evidence cited]' }
+    $lines.Add("- $([string](Get-Field $f 'statement'))$ev")
+  }
+  if (-not $n) { $lines.Add('- none recorded') }
+} else {
+  $status = if ($endReason -like 'the model failed*' -and -not $evidence.Count) { 'failed' } else { 'escalation' }
+  $lines.Add('Verdict: none (the investigation ended without a final assessment)')
+  $lines.Add("Status: $status")
+  $lines.Add(''); $lines.Add('Summary')
+  $lines.Add("The node investigation ended because $endReason, before the model gave a final assessment. " +
+             'The case file and queries below are what it collected; an analyst needs to review them.')
+}
+
+$tl = @(Get-Field $script:case 'timeline')
+if ($tl.Count) {
+  $lines.Add(''); $lines.Add('Timeline (case file)')
+  $i = 0
+  foreach ($t in $tl) {
+    if (-not ($t -is [System.Collections.IDictionary])) { continue }
+    $i++
+    $cited = @(Get-Cited (Get-Field $t 'evidence') "Timeline entry $i")
+    $lines.Add("- $([string](Get-Field $t 'time')) $([string](Get-Field $t 'event')) [$($cited -join ', ')]")
+  }
+}
+$ind = @(Get-Field $script:case 'indicators')
+if ($ind.Count) {
+  $lines.Add(''); $lines.Add('Indicators (case file)')
+  $i = 0
+  foreach ($t in $ind) {
+    if (-not ($t -is [System.Collections.IDictionary])) { continue }
+    $i++
+    $cited = @(Get-Cited (Get-Field $t 'evidence') "Indicator $i")
+    $lines.Add("- $([string](Get-Field $t 'type')): $([string](Get-Field $t 'value')) [$($cited -join ', ')]")
+  }
+}
+foreach ($sec in @(@('not_determined', 'Could not determine', $final), @('recommended_actions', 'Recommended actions (for the analyst; nothing was changed on this host)', $final),
+                   @('open_questions', 'Open questions (case file)', $script:case))) {
+  $items = @(Get-Field $sec[2] $sec[0])
+  if ($items.Count) { $lines.Add(''); $lines.Add($sec[1]); foreach ($x in $items) { $lines.Add("- $x") } }
+}
+$notes = [string](Get-Field $script:case 'notes')
+if ($notes) { $lines.Add(''); $lines.Add('Notes (case file)'); $lines.Add($notes) }
+
+$lines.Add(''); $lines.Add('Queries')
+if ($evidence.Count) { foreach ($e in $evidence) { $lines.Add("$($e.id) $($e.tool) $($e.args) -> $(Get-Outcome $e)") } } else { $lines.Add('none') }
+$failed = @($evidence | Where-Object { $_.error })
+if ($failed.Count) { [void]$warnings.Add("$($failed.Count) quer$(if ($failed.Count -eq 1) { 'y' } else { 'ies' }) failed ($(@($failed | ForEach-Object { $_.id }) -join ', ')): what they would have shown was not checked.") }
+if ($warnings.Count) { $lines.Add(''); $lines.Add('Check'); foreach ($w in $warnings) { $lines.Add("- $w") } }
+$secs = [int]([DateTime]::UtcNow - $started).TotalSeconds
+$lines.Add('')
+$lines.Add("Engine: agentic-fleet node loop v0.2 (Windows PowerShell $($PSVersionTable.PSVersion)); model $($model.backend)/$($model.model); " +
+           "$step step(s), $($evidence.Count) quer$(if ($evidence.Count -eq 1) { 'y' } else { 'ies' }), about $($script:tokens) tokens, $secs s; ended: $endReason. " +
+           'Read-only collection; nothing on this host was changed.')
+
+Write-Result $status ($lines -join "`n")
+Write-FleetLog $logName "task ${taskId}: report written ($status, $endReason, $($evidence.Count) queries, $secs s)"

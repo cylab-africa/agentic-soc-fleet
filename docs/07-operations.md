@@ -1,74 +1,129 @@
 # Operations
 
-## Running a SIEM Alert Investigation
+## Alert to case to finding
 
-Investigations reach the fleet by two paths: the scheduled poll configured in [03-orchestrator-setup.md](03-orchestrator-setup.md), which runs unattended, and a manual dispatch the operator initiates. Both converge on the same delegation mechanism and the same reporting path.
+Day to day, the fleet runs unattended:
 
-### Scheduled Path
+1. Every hour the SIEM AI investigator correlates new alerts by host, closes
+   benign and false-positive alerts, investigates the rest and opens a Kibana
+   case for each malicious or inconclusive host (tags `ai-investigation`,
+   `host:<name>`).
+2. Every few minutes (default 5) the case dispatcher queues, for each open AI
+   case whose host is an enrolled node, one directive with the case's new
+   alerts. Alerts attached while that directive is still undelivered merge
+   into it; later alerts go out as a new task. Severity sets how long an
+   undelivered directive waits (72, 48, 24 or 12 hours); an expired one is
+   reported on the case, not resent.
+3. The node fetches the directive, investigates, and reports. The report sink
+   adds the finding to the case as a comment.
+4. An analyst reviews the case, in Kibana or the SIEM AI Assistant, and closes
+   it. The fleet never closes cases.
 
-On each interval the orchestrator loads the `soc-alert-poll` skill and runs one cycle: it retrieves alerts newer than its stored cursor, groups them by `host.name`, resolves each host to a registered node, and dispatches one read-only investigation per affected host. Alerts naming an unmapped host are reported as unroutable rather than dispatched. The cursor advances only once every dispatch in the cycle has succeeded or been recorded as failed, so an alert is never silently dropped. Each poll announces its result — alerts retrieved, hosts affected, task IDs dispatched, and any failures — and a cycle that finds nothing reports a single line.
+Cases whose host is not an enrolled node are logged as unroutable
+(`journalctl -u agentic-fleet-case-dispatch`). A host whose SIEM name differs
+from the node's can be mapped with `HOST_NODE_OVERRIDES` in
+`/etc/agentic-fleet/siem/case-dispatch.env`.
 
-A scheduled poll never requests remediation. It dispatches investigations only; any remediation follows the authorization path in [04-security-node-setup.md](04-security-node-setup.md) and requires an explicit operator decision.
+## Asking a node for more
 
-### Manual Path
+From the SIEM AI Assistant:
 
-The operator can also delegate directly, which is the usual route for an alert that arrived out of band or one that warrants investigation ahead of the next poll:
+- **Fleet > Send directive:** a free-form objective for one node. Preview it,
+  then queue it. The ledger records it under your name.
+- **Case > Send to node** (shown when the case's host is enrolled): the same,
+  with the case's title and report attached as untrusted data. The finding is
+  posted to the case.
 
-Operator asks the orchestrator to investigate an alert by pasting the alert JSON into the orchestrator's chat interface.
+Directives are read-only: a node cannot change the host while investigating,
+whatever the directive says.
 
-Orchestrator composes a TASK_DESCRIPTION describing what to collect and produces a TASK_NAME for log correlation.
+The assistant also offers **Run analysis** (start the investigator now),
+**Chat** (questions answered with read-only SIEM queries that run with your own
+Elastic privileges), **Memory** (the investigator's notes and standing notes),
+and **Settings** (superusers can change the investigator's settings). See
+[`assistant/README.md`](../assistant/README.md).
 
-Orchestrator calls the node's `investigate` MCP tool with the directive and a `task_id`. The node acknowledges immediately and runs the investigation in the background.
+## Remediation
 
-Security node loads sys-guard-triage, executes the investigation, and autonomously escalates to sys-guard-scanning, sys-guard-disk-forensics, or sys-guard-memory-forensics if findings warrant.
+Remediation is gated and, on a new install, dry-run.
 
-Security node compiles a unified report and calls the orchestrator's `submit_report` MCP tool with the `task_id`, status, and findings.
+1. **Write the intent** on the orchestrator. The actions and their policy are
+   in `transport/node-exec/policy.json`:
 
-Orchestrator aggregates findings and presents them to the operator, including any remediation recommendations that require operator authorization.
+   | Action | Arguments | Policy |
+   |---|---|---|
+   | `block_ip` | `ip` (IPv4), `direction` (`inbound`, `outbound`, `both`) | allow |
+   | `kill_process` | `pid` | ask: refused by the executor, operator does it by hand |
+   | `disable_service` | `name` | ask |
+   | `quarantine_file_unix`, `quarantine_file_win` | `path` | ask (not mapped to a command yet) |
+   | `isolate_host` | | deny |
 
-## Running a Penetration Test
+   ```json
+   {"op":"block_ip","args":{"ip":"203.0.113.9","direction":"inbound"},"task_id":"<CASE_OR_TASK_REF>"}
+   ```
 
-When the operator requests a pentest, the Kali agent progresses through four phases autonomously:
+2. **Mint the approval** (takes your sudo password, so no agent can do it):
 
-- **Phase 1 — Reconnaissance.** Load `pentest-recon`. Map the target, enumerate services, fingerprint the application.
-- **Phase 2 — Vulnerability Scanning.** Load `pentest-vuln-scan`. Run automated scanners and parameter fuzzing.
-- **Phase 3 — Exploitation.** Load `pentest-web-exploit`. Validate findings through controlled exploitation.
-- **Phase 4 — Reporting.** Load `pentest-report`. Compile findings into a structured Markdown report.
+   ```bash
+   sudo node /opt/agentic-fleet-mint/mint-approval.js \
+     --key-file /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key --intent intent.json | tee request.json
+   ```
 
-The operator confirms the target profile (host, port, application, authentication, excluded areas) at the start of each engagement. All skills use placeholder variables that the agent resolves from this target profile — the agent has no default target and refuses any host not named in the confirmed scope. See [05-pentest-agent-setup.md](05-pentest-agent-setup.md).
+3. **Send it on the node** (commands in
+   [06-verification.md](06-verification.md#remediation-executor-dry-run)).
+   The executor re-checks the policy, checks the approval against the exact
+   intent, uses it once, and runs the command only if it is live.
 
-## SIEM Correlation (Red/Blue Feedback Loop)
+What each action runs: iptables on Linux, pf (anchor
+`com.apple/agentic-fleet`) on macOS, `netsh advfirewall` on Windows; blocks
+last until reboot. Every decision is logged (`exec_log` on Linux and macOS,
+`exec-log.jsonl` on Windows).
 
-When a pentest runs against a target that is monitored by the same SIEM stack feeding the orchestrator, the two agents can close a feedback loop:
+**Making an executor live:** re-run the node installer with `--exec-live`
+(`-ExecLive` on Windows) and confirm. `--exec-dry-run` turns it back.
 
-The pentest agent logs its attack timeline to evidence/report/attack-timeline.txt.
+## Changing a node's model or settings
 
-The orchestrator receives SIEM alerts triggered by the pentest activity and investigates them through the security node.
+Re-run the node's installer, answer No to keeping the settings, and change
+what you need. It keeps the enrollment unless you choose to enroll again.
 
-The operator asks the pentest agent to correlate its timeline against the SIEM alerts — which attacks were detected, which were missed, which produced false positives.
+## Running a penetration test
 
-Detection gaps identified through this correlation inform SIEM rule improvements.
+The pentest agent progresses through reconnaissance, vulnerability scanning,
+exploitation and reporting, using the skills in
+[`workspace/pentest-agent/`](../workspace/pentest-agent/). The operator
+confirms the target profile (hosts, ports, application, authentication,
+excluded areas) at the start of each engagement; the agent has no default
+target and refuses any host not in the confirmed scope. See
+[05-pentest-agent-setup.md](05-pentest-agent-setup.md).
 
-## Report Dashboards (Kibana)
+## Red/blue feedback loop
 
-Investigation reports are written to the orchestrator's report spool
-(`/var/lib/openclaw/reports/<task_id>.json`), which is only visible on the
-orchestrator filesystem. To review them operationally, the report-sink can ship
-each report into a dedicated Elasticsearch index (`agentic-soc-reports`) over
-the REST API, and Kibana renders them as dashboards in the existing SIEM — no
-separate UI, and no Elastic Enterprise features.
+When a pentest runs against hosts the SIEM monitors:
 
-Once set up, an analyst works from the **Agentic SOC — Investigation Reports**
-dashboard: investigations over time by status, breakdowns by severity, node,
-origin (poll vs manual vs remediation), and triggering alert rule, a glanceable
-count of escalations and failures, and a table of every report with the full
-finding one click away in Discover. The `rule_names` and `severity` on each
-report are joined from the dispatch record, so a finding is always tied back to
-the alert that triggered it.
+1. The pentest agent logs its attack timeline
+   (`evidence/report/attack-timeline.txt`).
+2. The SIEM raises alerts; the investigator opens cases; nodes investigate.
+3. The operator asks the pentest agent to compare its timeline with the
+   alerts and cases: what was detected, what was missed, what was a false
+   positive.
+4. The gaps inform SIEM rule changes.
 
-Shipping is off by default and fail-safe (the spool file is always written
-first; indexing errors are logged, never fatal), and it uses a separate,
-write-only API key scoped to the dashboard index alone — it cannot read the
-SIEM alert indices. Full setup — scoped key, index template, report-sink
-wiring, and the prebuilt Kibana 8.19.17 dashboard import — is in
+Alerts from authorized pentest hosts are expected activity. Record those hosts
+for the investigator (for example as standing notes in the SIEM AI Assistant)
+so their alerts are judged in that light, rather than hard-coding addresses.
+
+## Report dashboards
+
+The report sink can ship each node report to an Elasticsearch index for Kibana
+dashboards, with optional MITRE ATT&CK mapping. Off by default; see
 [10-report-dashboards.md](10-report-dashboards.md).
+
+## Rotating secrets
+
+| Secret | How |
+|---|---|
+| Report-ingest token | Delete `/etc/agentic-fleet/mcp-tls/report-ingest.token` and re-run the orchestrator installer (it generates a new one), then re-run each node installer (answer No to keeping settings) with the new token |
+| Enrollment secret | Delete `/etc/agentic-fleet/enrollment.secret` and re-run the orchestrator installer (it creates a new one), or write a new value into it and `sudo systemctl restart agentic-fleet-registration`; enrolled nodes are unaffected |
+| Node key and certificate | Re-run the node installer with `--reenroll` (`-Reenroll`) |
+| Remediation key | Write a new `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`, then re-run the node installer (answer No to keeping settings) and paste it |

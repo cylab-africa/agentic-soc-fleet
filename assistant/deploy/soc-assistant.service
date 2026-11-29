@@ -1,0 +1,28 @@
+# /etc/systemd/system/soc-assistant.service
+# Runs as the orchestrator's service account (the SIEM AI investigator's run
+# account), so it can read the memory files and fleet.db without loosening
+# their permissions. Replace <SERVICE_USER>.
+[Unit]
+Description=SIEM AI Assistant web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=<SERVICE_USER>
+Environment=HOME=/home/<SERVICE_USER>
+EnvironmentFile=/etc/agentic-fleet/assistant/assistant.env
+ExecStart=/usr/bin/python3 /opt/soc-assistant/backend/soc_assistant.py
+Restart=on-failure
+# Hardening: the backend writes only run and settings requests. The
+# state directory stays writable only because SQLite needs its -shm file to
+# read fleet.db in WAL mode.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agentic-fleet/state /var/lib/agentic-fleet/assistant-runs /var/lib/agentic-fleet/assistant-settings
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

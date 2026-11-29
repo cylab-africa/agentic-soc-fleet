@@ -7,7 +7,7 @@
 // Usage:
 //   node exec-client.js --request <file>          # {"intent":{...},"approval":"<hex>"}
 //   node exec-client.js --intent <file> --approval <hex>
-//   [--endpoint <socket path | port>]  default /run/openclaw-exec.sock (Windows: 8774)
+//   [--endpoint <socket path | port>]  default /run/agentic-fleet-exec.sock (macOS: /var/run/agentic-fleet/exec.sock; Windows: 8774)
 //
 // Exit code is the service's code: 0 ok/dry-run; 2 usage; 3 DENY; 4 ASK;
 // 5 bad approval; 6 replay; 7 execution error; 8 service unreachable.
@@ -19,7 +19,8 @@ function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
   return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : def;
 }
-const ENDPOINT = arg('endpoint', process.env.EXEC_ENDPOINT || (process.platform === 'win32' ? '8774' : '/run/openclaw-exec.sock'));
+const ENDPOINT = arg('endpoint', process.env.EXEC_ENDPOINT || (process.platform === 'win32' ? '8774'
+  : process.platform === 'darwin' ? '/var/run/agentic-fleet/exec.sock' : '/run/agentic-fleet-exec.sock'));
 
 let req;
 try {

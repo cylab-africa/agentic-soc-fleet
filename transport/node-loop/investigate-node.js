@@ -1,0 +1,285 @@
+// Bounded, read-only investigation of one directive on a Linux or macOS node.
+//
+// Started by the poll client (transport/registration/poll-client.js), one
+// process per directive. Replaces the OpenClaw agent: the model chooses from
+// a closed set of typed, read-only collection tools (tools-linux.js or
+// tools-macos.js); this script runs them with a timeout, records each result
+// under a query ID (Q1, Q2...), keeps the model's case file between steps, and
+// ends with a finding whose evidence must cite query IDs that ran and
+// returned data. The model never gets a shell.
+//
+// Same behavior and report format as the Windows loop
+// (transport/windows/Invoke-FleetInvestigation.ps1); both read their
+// instructions and control tools from loop-spec.json.
+//
+// Usage: node investigate-node.js --job <job.json>
+//   job.json: {id, directive, queue_context, report_file, status_file}
+// Settings: /etc/agentic-fleet/node.env (KEY=VALUE; FLEET_NODE_ENV overrides
+// the path), then the environment. Secrets: /etc/agentic-fleet/secrets
+// (FLEET_SECRETS_DIR). Writes the status file first, then the report.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { modelSettings, callModel } from './model.js';
+import { checkArgs } from './tools-common.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const started = Date.now();
+const argJob = process.argv.indexOf('--job');
+if (argJob === -1 || !process.argv[argJob + 1]) { console.error('usage: investigate-node.js --job <job.json>'); process.exit(2); }
+const job = JSON.parse(fs.readFileSync(process.argv[argJob + 1], 'utf8'));
+const taskId = String(job.id);
+let hostName = process.env.NODE_ID || os.hostname();
+
+function writeResult(status, text) {
+  fs.writeFileSync(job.status_file, status, { mode: 0o600 });
+  const tmp = `${job.report_file}.tmp`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.renameSync(tmp, job.report_file);
+}
+const log = (msg) => console.log(`${new Date().toISOString().replace(/\.\d+Z$/, 'Z')} task ${taskId}: ${msg}`);
+
+// Any unexpected error still produces a report, so the analyst sees why.
+process.on('uncaughtException', (e) => {
+  const why = e && e.message ? e.message : String(e);
+  console.error(`task ${taskId}: internal error: ${e && e.stack ? e.stack : why}`);
+  try { writeResult('failed', `FAILED: the node investigation on ${hostName} for task ${taskId} stopped on an internal error: ${why}`); } catch { /* */ }
+  process.exit(1);
+});
+process.on('unhandledRejection', (e) => { throw e; });
+
+// ------------------------------------------------------------------ settings
+
+const DEFAULTS = {
+  NODE_HOSTNAME: '', LLM_BACKEND: 'ollama', LLM_URL: '', LLM_MODEL: '', LLM_CA_CERT: '', LLM_TIMEOUT: 0,
+  LLM_MAX_TOKENS: 16000, OLLAMA_NUM_CTX: 32768, NODE_MAX_STEPS: 8, NODE_MAX_TOOL_CALLS: 24, NODE_CALLS_PER_STEP: 4,
+  NODE_TOOL_TIMEOUT: 60, NODE_DEADLINE_MIN: 25, NODE_RESULT_CHARS: 12000, NODE_RECENT_CHARS: 40000, NODE_MAX_ROWS: 200,
+};
+function readEnvFile(p) {
+  const out = {};
+  let t; try { t = fs.readFileSync(p, 'utf8'); } catch { return out; }
+  for (const line of t.split('\n')) {
+    const m = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) out[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+  return out;
+}
+const cfg = { ...DEFAULTS, ...readEnvFile(process.env.FLEET_NODE_ENV || '/etc/agentic-fleet/node.env') };
+for (const k of Object.keys(DEFAULTS)) if (process.env[k] !== undefined && k !== 'NODE_HOSTNAME') cfg[k] = process.env[k];
+// The SIEM host name; report-client.js sends NODE_ID, so prefer the same.
+hostName = cfg.NODE_HOSTNAME || process.env.NODE_ID || hostName;
+const SECRETS = process.env.FLEET_SECRETS_DIR || '/etc/agentic-fleet/secrets';
+const readSecret = (n) => { try { return fs.readFileSync(path.join(SECRETS, n), 'utf8').trim() || null; } catch { return null; } };
+
+const platform = process.platform;
+const toolsFile = process.env.FLEET_TOOLS_MODULE || path.join(HERE, platform === 'darwin' ? 'tools-macos.js' : 'tools-linux.js');
+let spec, model, T;
+try {
+  if (platform !== 'linux' && platform !== 'darwin' && !process.env.FLEET_TOOLS_MODULE) throw new Error(`unsupported platform ${platform}`);
+  spec = JSON.parse(fs.readFileSync(path.join(HERE, 'loop-spec.json'), 'utf8'));
+  model = modelSettings(cfg, readSecret);
+  T = await import(toolsFile);
+} catch (e) {
+  log(`cannot start: ${e.message}`);
+  writeResult('failed', `FAILED: node ${hostName} could not run the investigation for task ${taskId}: ${e.message}\n` +
+    'Check the model settings in /etc/agentic-fleet/node.env and the secrets folder on this node.');
+  process.exit(1);
+}
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+const maxSteps = clamp(cfg.NODE_MAX_STEPS, 2, 20);
+const maxCalls = clamp(cfg.NODE_MAX_TOOL_CALLS, 1, 80);
+const perStep = clamp(cfg.NODE_CALLS_PER_STEP, 1, 8);
+const toolTimeoutMs = Math.max(5, Number(cfg.NODE_TOOL_TIMEOUT) || 60) * 1000;
+const deadline = started + Math.max(2, Number(cfg.NODE_DEADLINE_MIN) || 25) * 60000;
+const resultChars = Math.max(1000, Number(cfg.NODE_RESULT_CHARS) || 12000);
+const recentChars = Math.max(4000, Number(cfg.NODE_RECENT_CHARS) || 40000);
+const maxRows = clamp(cfg.NODE_MAX_ROWS || 200, 10, 1000);
+const FAILED_HINT = 'A failed query is not evidence of absence. Retry it narrower, or say the point could not be checked.';
+
+const collectDecl = Object.entries(T.TOOLS).map(([name, t]) => ({ name, description: t.description, parameters: t.parameters }));
+const controlDecl = spec.control_tools;
+const platformName = platform === 'darwin' ? `macOS ${os.release()}` : (() => {
+  const m = /^PRETTY_NAME="?([^"\n]*)/m.exec((() => { try { return fs.readFileSync('/etc/os-release', 'utf8'); } catch { return ''; } })());
+  return m ? m[1] : `Linux ${os.release()}`;
+})();
+
+// One pass, so text inserted for one placeholder is never expanded again.
+const fill = (tpl, values) => tpl.replace(/\{(\w+)\}/g, (m, k) => (k in values ? String(values[k]) : m));
+const system = fill(spec.system_prompt.join('\n'), { host: hostName, platform: platformName, calls_per_step: perStep });
+
+// ------------------------------------------------------------------ tool running
+
+const cell = (v) => { let s = v == null ? '' : String(v); s = s.replace(/[\r\n]+/g, ' '); return s.length > 600 ? s.slice(0, 600) + '...' : s; };
+const csvField = (s) => `"${s.replace(/"/g, '""')}"`;
+function toCsv(rows) {
+  const cols = [...new Set(rows.flatMap(r => Object.keys(r)))];
+  return [cols.map(csvField).join(','), ...rows.map(r => cols.map(c => csvField(cell(r[c]))).join(','))].join('\n');
+}
+
+const evidence = [];
+let caseFile = {};
+let toolCalls = 0, tokens = 0;
+
+async function addEvidence(step, tool, args) {
+  const q = { id: `Q${evidence.length + 1}`, step, tool, args: JSON.stringify(args ?? {}), rows: 0, error: null, text: '' };
+  toolCalls++;
+  try {
+    const a = checkArgs(T.TOOLS[tool], args, { maxRows, pathRe: T.PATH_RE });
+    let timer;
+    const rowsAll = await Promise.race([
+      T.collect(tool, a),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`timed out after ${toolTimeoutMs / 1000} seconds`)), toolTimeoutMs); }),
+    ]).finally(() => clearTimeout(timer));
+    const all = Array.isArray(rowsAll) ? rowsAll : [];
+    const more = all.length > a.limit;
+    const rows = all.slice(0, a.limit);
+    q.rows = rows.length;
+    let body = rows.length ? toCsv(rows) : '(no rows)';
+    if (more) body += '\n(more rows exist: narrow the filters or the time window)';
+    if (body.length > resultChars) body = body.slice(0, resultChars) + `\n(result cut at ${resultChars} characters: narrow the filters)`;
+    q.text = `${q.id} ${tool} ${q.args} -> ${q.rows} row${q.rows === 1 ? '' : 's'}\n${body}`;
+  } catch (e) {
+    const msg = String(e && e.message ? e.message : e).replace(/\s+/g, ' ').slice(0, 300);
+    q.error = msg;
+    q.text = `${q.id} ${tool} ${q.args} -> QUERY FAILED: ${msg}. ${FAILED_HINT}`;
+  }
+  evidence.push(q);
+  log(`${q.id} ${tool} -> ${q.error ? `failed: ${q.error}` : `${q.rows} rows`}`);
+}
+
+const outcome = (e) => (e.error ? `FAILED: ${e.error}` : `${e.rows} row${e.rows === 1 ? '' : 's'}`);
+
+function stepPrompt(step, mode, nudge) {
+  const queries = evidence.map(e => `${e.id} ${e.tool} ${e.args} -> ${outcome(e)}`).join('\n') || 'none yet';
+  const recent = []; let used = 0;
+  for (let i = evidence.length - 1; i >= 0; i--) {
+    const e = evidence[i];
+    if (e.step < step - 2 || used + e.text.length > recentChars) break;
+    recent.unshift(e.text); used += e.text.length;
+  }
+  return fill(spec.step_prompt.join('\n'), {
+    host: hostName, step, max_steps: maxSteps, tool_calls: toolCalls, max_tool_calls: maxCalls,
+    minutes_left: Math.max(0, Math.floor((deadline - Date.now()) / 60000)), now: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+    directive: String(job.directive ?? ''), queue_context: String(job.queue_context ?? ''),
+    case_file: Object.keys(caseFile).length ? JSON.stringify(caseFile) : 'empty',
+    queries, latest: recent.join('\n\n') || 'none yet', nudge, instruction: fill(spec.instructions[mode], { calls_per_step: perStep }) });
+}
+
+// ------------------------------------------------------------------ the loop
+
+let final = null, endReason = 'the step limit was reached';
+let mode = 'normal', nudge = '', empty = 0, step = 0;
+const modelTimeout = model.timeout;
+log(`investigating with ${model.backend}/${model.model}`);
+while (step < maxSteps || mode === 'finish') {
+  step++;
+  if ((mode === 'normal' || mode === 'query') &&
+      (step >= maxSteps || toolCalls >= maxCalls || empty >= 2 || Date.now() + 180000 > deadline)) mode = 'final';
+  const offered = { normal: [...collectDecl, ...controlDecl], query: [...collectDecl, ...controlDecl.filter(t => t.name === 'finish_investigation')],
+                    final: controlDecl, finish: controlDecl.filter(t => t.name === 'finish_investigation') }[mode];
+  const prompt = stepPrompt(step, mode, nudge);
+  nudge = '';
+  // No model call may outlast the investigation's deadline.
+  model.timeout = Math.floor(Math.max(60, Math.min(modelTimeout, (deadline - Date.now()) / 1000)));
+  let reply = null, modelError = '';
+  for (let attempt = 1; attempt <= 2 && !reply; attempt++) {
+    try { reply = await callModel(model, system, prompt, offered, true); }
+    catch (e) {
+      log(`step ${step} model call failed (attempt ${attempt}): ${e.message}`);
+      if (attempt === 2) modelError = e.message; else await new Promise(r => setTimeout(r, 10000));
+    }
+  }
+  if (!reply) { endReason = `the model failed: ${modelError}`; break; }
+  tokens += reply.tokens;
+  if (!reply.calls.length) {
+    empty++; nudge = spec.nudges.no_calls;
+    if (mode === 'final') mode = 'finish'; else if (mode === 'finish') break;
+    continue;
+  }
+  empty = 0;
+  const offeredNames = offered.map(t => t.name);
+  const unknown = []; let queried = 0, updated = false;
+  for (const c of reply.calls) {
+    if (!offeredNames.includes(c.name)) { unknown.push(c.name); continue; }
+    if (c.name === 'update_case_file') {
+      caseFile = {};
+      for (const k of ['timeline', 'indicators', 'open_questions', 'notes']) if (c.args && k in c.args) caseFile[k] = c.args[k];
+      updated = true;
+    } else if (c.name === 'finish_investigation') {
+      final = c.args || {};
+    } else if (queried < perStep && toolCalls < maxCalls) {
+      await addEvidence(step, c.name, c.args);
+      queried++;
+    }
+  }
+  if (unknown.length) nudge = fill(spec.nudges.unknown_tool, { names: unknown.join(', ') });
+  if (final) { endReason = 'finished'; break; }
+  if (mode === 'final' || mode === 'finish') { if (mode === 'finish') break; mode = 'finish'; continue; }
+  mode = updated && queried === 0 ? 'query' : 'normal';
+  if (Date.now() > deadline) { endReason = 'the time limit was reached'; mode = 'finish'; }
+}
+
+// ------------------------------------------------------------------ the report
+
+const valid = new Set(evidence.filter(e => !e.error).map(e => e.id));
+const warnings = [];
+function cited(ids, where) {
+  const good = [], bad = [];
+  for (const i of Array.isArray(ids) ? ids : [ids]) {
+    for (const s of String(i ?? '').toUpperCase().split(/[\s,;[\]]+/)) {
+      if (!s) continue;
+      if (valid.has(s)) { if (!good.includes(s)) good.push(s); } else bad.push(s);
+    }
+  }
+  if (bad.length) warnings.push(`${where} cited ${bad.join(', ')}, which did not run or failed; removed.`);
+  return good;
+}
+const arr = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]);
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+
+const L = [`Node investigation report: ${hostName}`, `Task: ${taskId}`];
+let status = 'complete';
+if (final) {
+  const verdict = final.verdict || 'inconclusive', conf = final.confidence || 'low';
+  status = final.status === 'escalation' ? 'escalation' : 'complete';
+  L.push(`Verdict: ${verdict} (confidence ${conf})`, `Status: ${status}`, '', 'Summary', String(final.summary ?? ''), '', 'Findings');
+  let n = 0;
+  for (const f of arr(final.findings)) {
+    if (!isObj(f)) continue;
+    n++;
+    const c = cited(f.evidence, `Finding ${n}`);
+    L.push(`- ${f.statement ?? ''}${c.length ? ` [${c.join(', ')}]` : ' [no valid evidence cited]'}`);
+  }
+  if (!n) L.push('- none recorded');
+} else {
+  status = endReason.startsWith('the model failed') && !evidence.length ? 'failed' : 'escalation';
+  L.push('Verdict: none (the investigation ended without a final assessment)', `Status: ${status}`, '', 'Summary',
+         `The node investigation ended because ${endReason}, before the model gave a final assessment. ` +
+         'The case file and queries below are what it collected; an analyst needs to review them.');
+}
+const tl = arr(caseFile.timeline).filter(isObj);
+if (tl.length) { L.push('', 'Timeline (case file)'); tl.forEach((t, i) => L.push(`- ${t.time ?? ''} ${t.event ?? ''} [${cited(t.evidence, `Timeline entry ${i + 1}`).join(', ')}]`)); }
+const ind = arr(caseFile.indicators).filter(isObj);
+if (ind.length) { L.push('', 'Indicators (case file)'); ind.forEach((t, i) => L.push(`- ${t.type ?? ''}: ${t.value ?? ''} [${cited(t.evidence, `Indicator ${i + 1}`).join(', ')}]`)); }
+for (const [items, title] of [[final && final.not_determined, 'Could not determine'],
+                              [final && final.recommended_actions, 'Recommended actions (for the analyst; nothing was changed on this host)'],
+                              [caseFile.open_questions, 'Open questions (case file)']]) {
+  const xs = arr(items);
+  if (xs.length) { L.push('', title); for (const x of xs) L.push(`- ${typeof x === 'string' ? x : JSON.stringify(x)}`); }
+}
+if (caseFile.notes) L.push('', 'Notes (case file)', String(caseFile.notes));
+L.push('', 'Queries', ...(evidence.length ? evidence.map(e => `${e.id} ${e.tool} ${e.args} -> ${outcome(e)}`) : ['none']));
+const failed = evidence.filter(e => e.error);
+if (failed.length) warnings.push(`${failed.length} quer${failed.length === 1 ? 'y' : 'ies'} failed (${failed.map(e => e.id).join(', ')}): what they would have shown was not checked.`);
+if (warnings.length) L.push('', 'Check', ...warnings.map(w => `- ${w}`));
+const secs = Math.round((Date.now() - started) / 1000);
+L.push('', `Engine: agentic-fleet node loop v0.2 (Node.js ${process.version}, ${platformName}, uid ${process.getuid()}); model ${model.backend}/${model.model}; ` +
+  `${step} step(s), ${evidence.length} quer${evidence.length === 1 ? 'y' : 'ies'}, about ${tokens} tokens, ${secs} s; ended: ${endReason}. ` +
+  'Read-only collection; nothing on this host was changed.');
+
+writeResult(status, L.join('\n'));
+log(`report written (${status}, ${endReason}, ${evidence.length} queries, ${secs} s)`);
+process.exit(0);

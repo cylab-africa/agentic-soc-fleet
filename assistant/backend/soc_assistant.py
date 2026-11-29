@@ -1,0 +1,1473 @@
+#!/usr/bin/env python3
+"""SIEM AI Assistant backend (the soc-assistant service).
+
+Serves the React web UI and a small JSON API over HTTPS on the LAN.
+
+Analysts sign in with their Elastic username and password. The password is
+used once: the backend asks Elasticsearch to grant an API key on the
+analyst's behalf (POST /_security/api_key/grant), which carries a snapshot of
+the analyst's own privileges and expires with the session. Every SIEM query
+(Elasticsearch and Kibana) then runs with that key, so an analyst sees only
+what Elastic already lets them see. The password is never stored, and the
+key is held in memory only: a restart signs everyone out.
+
+The backend's own credential (ASSISTANT_GRANT_KEY_FILE) holds only the
+grant_api_key cluster privilege. It cannot read any data.
+
+Local fleet data (fleet.db, the report spool, the SIEM AI investigator's
+memory files) is shown to any signed-in analyst. It is opened read-only:
+fleet.db with SQLite mode=ro, files with open(..., "r"). The memory files are
+read directly, not through siem_common.memory_context(), because that call
+rotates the memory file, which is a write.
+
+The assistant itself changes no alert, case, queue, ledger or memory. Its one
+write is a run request: an authorized analyst can ask for the SIEM AI
+investigator to run now (Run analysis). The request is a small JSON file in
+PIPELINE_RUNS_DIR/requests; a separate systemd service (siem-ai-run, started
+by a path unit) runs the investigator's scripts under the investigator's own
+account and writes the output back. The assistant never executes them.
+
+Chat: each question runs in its own chat_worker.py process, started here with
+the analyst's session key on its stdin. The worker imports the investigator's
+read-only query tools from a root-owned copy with no .env, so it holds no
+credential but the analyst's. Questions, answers and query results stay in
+this process's memory for the session only.
+
+Settings: the SIEM AI investigator's .env is read and changed only by
+settings_agent.py (siem-ai-settings.service, the investigator's account),
+through request files in SETTINGS_DIR. Analysts with the Elastic cluster
+privilege "all" (superusers) may change settings; others read them. API keys
+are never shown, only whether they are set.
+
+Analyst writes (phase 3), each previewed in the web UI before it is sent:
+- standing notes for the AI investigator, through the settings service
+  (settings_agent.py, the investigator's account);
+- investigation directives to an enrolled node, through operator-directive.js,
+  which queues the directive and records the analyst in the ledger;
+- comments on, and closing of, AI cases, with the analyst's own Elastic key.
+Notes and directives need ASSISTANT_RUN_PRIVILEGES (the analyst could close
+alerts); case writes need whatever Kibana requires of the analyst's key.
+
+Standard library only (Python 3.9+). Configuration comes from the environment
+(systemd EnvironmentFile), or from --env FILE for testing.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import json
+import logging
+import mimetypes
+import os
+import re
+import secrets
+import sqlite3
+import ssl
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+log = logging.getLogger("soc-assistant")
+
+# ------------------------------------------------------------------ config
+
+def load_env_file(path):
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+class Config:
+    def __init__(self):
+        e = os.environ.get
+        self.bind = e("ASSISTANT_BIND", "0.0.0.0")
+        self.port = int(e("ASSISTANT_PORT", "8443"))
+        self.tls_cert = e("ASSISTANT_TLS_CERT", "")
+        self.tls_key = e("ASSISTANT_TLS_KEY", "")
+        self.static_dir = e("ASSISTANT_STATIC_DIR",
+                            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "dist"))
+        self.elastic_url = e("ELASTIC_URL", "").rstrip("/")
+        self.kibana_url = e("KIBANA_URL", "").rstrip("/")
+        self.kibana_space = e("KIBANA_SPACE", "")
+        self.ca_cert = e("ELASTIC_CA_CERT", "")
+        self.tls_insecure = e("ELASTIC_TLS_INSECURE", "") == "1"
+        self.grant_key_file = e("ASSISTANT_GRANT_KEY_FILE", "/etc/agentic-fleet/assistant/grant.apikey")
+        # Index privileges an analyst must hold to sign in: "pattern:priv,pattern:priv"
+        self.required = [p.rsplit(":", 1) for p in
+                         e("ASSISTANT_REQUIRED_PRIVILEGES", ".alerts-security.alerts-*:read").split(",")
+                         if ":" in p]
+        self.idle_min = int(e("ASSISTANT_SESSION_IDLE_MIN", "30"))
+        self.max_hours = int(e("ASSISTANT_SESSION_MAX_HOURS", "8"))
+        self.investigator_dir = e("INVESTIGATOR_DIR", "/opt/siem_ai_investigator")
+        self.correlation_index = e("CORRELATION_INDEX", "siem-host-correlations")
+        self.investigation_index = e("INVESTIGATION_INDEX", "siem-host-investigations")
+        self.case_tag = e("CASE_TAG", "ai-investigation")
+        self.state_db = e("STATE_DB", "/var/lib/agentic-fleet/state/fleet.db")
+        self.case_tasks = e("CASE_TASKS", "/var/lib/agentic-fleet/state/case-tasks.json")
+        self.report_spool = e("REPORT_SPOOL", "/var/lib/agentic-fleet/reports")
+        # On-demand runs of the investigator (see pipeline_runner.py)
+        self.runs_dir = e("PIPELINE_RUNS_DIR", "/var/lib/agentic-fleet/assistant-runs")
+        # Index privileges an analyst must hold to start a run (it closes alerts)
+        # Settings tab (settings_agent.py)
+        self.settings_dir = e("SETTINGS_DIR", "/var/lib/agentic-fleet/assistant-settings")
+        self.settings_admin_cluster = [x.strip() for x in
+                                       e("ASSISTANT_SETTINGS_ADMIN_CLUSTER_PRIVILEGES", "all").split(",") if x.strip()]
+        # Operator directives (operator-directive.js, fleet installs only)
+        self.node_bin = e("FLEET_NODE_BIN", "/usr/bin/node")
+        self.directive_tool = e("OPERATOR_DIRECTIVE_TOOL",
+                                os.path.join(e("HOME", "/"), "agentic-fleet/registration/operator-directive.js"))
+        # Chat (chat_worker.py)
+        self.chat_python = e("CHAT_PYTHON", "/usr/bin/python3")
+        self.chat_worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_worker.py")
+        self.chat_lib = e("CHAT_LIB_DIR", "/opt/soc-assistant/investigator")
+        self.chat_env = e("CHAT_ENV_FILE", "/etc/agentic-fleet/assistant/chat.env")
+        self.chat_max_concurrent = int(e("CHAT_MAX_CONCURRENT", "2"))
+        self.chat_timeout_min = int(e("CHAT_TIMEOUT_MIN", "10"))
+        self.chat_steps = int(e("CHAT_MAX_STEPS", "6"))
+        self.chat_tool_calls = int(e("CHAT_MAX_TOOL_CALLS", "15"))
+        self.run_required = [p.rsplit(":", 1) for p in
+                             e("ASSISTANT_RUN_PRIVILEGES", ".alerts-security.alerts-*:write").split(",")
+                             if ":" in p]
+
+    def validate(self):
+        missing = [n for n, v in (("ELASTIC_URL", self.elastic_url), ("KIBANA_URL", self.kibana_url),
+                                  ("ASSISTANT_TLS_CERT", self.tls_cert), ("ASSISTANT_TLS_KEY", self.tls_key))
+                   if not v]
+        if missing:
+            raise SystemExit(f"soc-assistant: set {', '.join(missing)}")
+        for url, name in ((self.elastic_url, "ELASTIC_URL"), (self.kibana_url, "KIBANA_URL")):
+            host = urllib.parse.urlparse(url).hostname or ""
+            if url.startswith("http://") and host not in ("localhost", "127.0.0.1", "::1"):
+                raise SystemExit(f"soc-assistant: {name} uses plain HTTP to {host}; analyst "
+                                 "credentials would cross the network unencrypted. Use https://.")
+        if not self.required:
+            raise SystemExit("soc-assistant: ASSISTANT_REQUIRED_PRIVILEGES lists no index privilege")
+
+
+CFG = None
+GRANT_KEY = None
+ES_CTX = None
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+# ------------------------------------------------------------------ Elastic
+
+class Upstream(Exception):
+    def __init__(self, status, detail=""):
+        super().__init__(f"HTTP {status}")
+        self.status, self.detail = status, detail
+
+
+def call(base, method, path, auth, body=None, query=None, timeout=30):
+    """One JSON request to Elasticsearch or Kibana. Returns the parsed body;
+    raises Upstream on a non-2xx status or a connection error."""
+    url = base + path
+    if query:
+        url += "?" + urllib.parse.urlencode(query, doseq=True)
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Authorization": auth, "kbn-xsrf": "true", "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    context=ES_CTX if url.startswith("https") else None) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()[:500].decode("utf-8", "replace")
+        raise Upstream(exc.code, raw) from None
+    except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError) as exc:
+        raise Upstream(502, str(getattr(exc, "reason", exc))[:300]) from None
+
+
+def es(method, path, key, **kw):
+    return call(CFG.elastic_url, method, path, f"ApiKey {key}", **kw)
+
+
+def kibana(method, path, key, **kw):
+    prefix = f"/s/{urllib.parse.quote(CFG.kibana_space)}" if CFG.kibana_space else ""
+    return call(CFG.kibana_url, method, prefix + path, f"ApiKey {key}", **kw)
+
+# ------------------------------------------------------------------ sessions
+
+class Session:
+    __slots__ = ("sid", "username", "full_name", "key", "key_id", "created", "last_seen", "expires", "can_run",
+                 "chats", "is_admin")
+
+
+SESSIONS = {}
+SESSIONS_LOCK = threading.Lock()
+FAILURES = {}           # (kind, value) -> [timestamps], login rate limiting
+FAIL_LIMIT, FAIL_WINDOW = 5, 600
+
+
+def rate_limited(ip, username):
+    now = time.time()
+    with SESSIONS_LOCK:
+        for k in (("ip", ip), ("user", username.lower())):
+            FAILURES[k] = [t for t in FAILURES.get(k, []) if now - t < FAIL_WINDOW]
+            if len(FAILURES[k]) >= FAIL_LIMIT * (4 if k[0] == "ip" else 1):
+                return True
+    return False
+
+
+def record_failure(ip, username):
+    now = time.time()
+    with SESSIONS_LOCK:
+        for k in (("ip", ip), ("user", username.lower())):
+            FAILURES.setdefault(k, []).append(now)
+
+
+def end_session(s, why):
+    """Stop the session's chat, then invalidate its key."""
+    cancel_chats(s.sid)
+    invalidate_key(s, why)
+
+
+def invalidate_key(s, why):
+    """Best effort: the key invalidates itself (needs manage_own_api_key in the
+    analyst's role); otherwise it simply expires at s.expires."""
+    try:
+        es("DELETE", "/_security/api_key", s.key, body={"ids": [s.key_id]})
+        log.info("session key for %s invalidated (%s)", s.username, why)
+    except Upstream as exc:
+        log.info("session key for %s not invalidated (%s, HTTP %s); it expires at %s",
+                 s.username, why, exc.status, iso(s.expires))
+
+
+def get_session(sid):
+    if not sid:
+        return None
+    now = utcnow()
+    with SESSIONS_LOCK:
+        s = SESSIONS.get(sid)
+        if not s:
+            return None
+        if now >= s.expires or now - s.last_seen > timedelta(minutes=CFG.idle_min):
+            del SESSIONS[sid]
+            expired = s
+        else:
+            s.last_seen = now
+            return s
+    threading.Thread(target=end_session, args=(expired, "timed out"), daemon=True).start()
+    return None
+
+
+def reaper():
+    while True:
+        time.sleep(60)
+        now = utcnow()
+        with SESSIONS_LOCK:
+            gone = [s for s in SESSIONS.values()
+                    if now >= s.expires or now - s.last_seen > timedelta(minutes=CFG.idle_min)]
+            for s in gone:
+                del SESSIONS[s.sid]
+        for s in gone:
+            end_session(s, "timed out")
+        prune_chats()
+
+
+def login(username, password, ip):
+    """Returns (session, None) or (None, (http_status, message))."""
+    sid = secrets.token_urlsafe(32)
+    try:
+        g = call(CFG.elastic_url, "POST", "/_security/api_key/grant", f"ApiKey {GRANT_KEY}", body={
+            "grant_type": "password", "username": username, "password": password,
+            "api_key": {"name": f"soc-assistant-{username}-{sid[:8]}",
+                        "expiration": f"{CFG.max_hours}h",
+                        "metadata": {"application": "soc-assistant", "client_ip": ip}}})
+    except Upstream as exc:
+        if exc.status in (400, 401):
+            return None, (401, "Invalid username or password.")
+        if exc.status == 403:
+            log.error("login unavailable: the assistant's grant key lacks grant_api_key (HTTP 403)")
+        else:
+            log.error("login unavailable: Elasticsearch grant failed: HTTP %s %s", exc.status, exc.detail[:200])
+        return None, (503, "Sign-in is unavailable. Ask an administrator to check the assistant's logs.")
+    s = Session()
+    s.sid, s.key, s.key_id = sid, g["encoded"], g["id"]
+    s.created = s.last_seen = utcnow()
+    s.can_run = None
+    s.chats = []
+    s.is_admin = None
+    s.expires = s.created + timedelta(hours=CFG.max_hours)
+    try:
+        who = es("GET", "/_security/_authenticate", s.key)
+        s.username = who.get("username") or username
+        s.full_name = who.get("full_name") or ""
+        priv = es("POST", "/_security/user/_has_privileges", s.key, body={
+            "index": [{"names": [n], "privileges": [p]} for n, p in CFG.required]})
+    except Upstream as exc:
+        log.error("sign-in check failed for %s: HTTP %s %s", username, exc.status, exc.detail[:200])
+        invalidate_key(s, "sign-in check failed")
+        return None, (503, "Sign-in is unavailable. Ask an administrator to check the assistant's logs.")
+    if not priv.get("has_all_requested"):
+        log.warning("sign-in refused for %s from %s: lacks %s", s.username, ip,
+                    ", ".join(f"{p} on {n}" for n, p in CFG.required))
+        invalidate_key(s, "not authorized")
+        return None, (403, "Your Elastic account is valid but lacks the SOC analyst privileges "
+                           "this application requires.")
+    with SESSIONS_LOCK:
+        SESSIONS[sid] = s
+    log.info("sign-in: %s from %s (key %s, expires %s)", s.username, ip, s.key_id, iso(s.expires))
+    return s, None
+
+# ------------------------------------------------------------------ on-demand investigator runs
+
+RUN_JOBS = ("triage", "investigate", "both")
+RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+RUN_STALE = timedelta(hours=12)     # a "running" status this old is treated as abandoned
+RUN_LOG_FIRST, RUN_LOG_CHUNK = 512 * 1024, 256 * 1024
+RUNS_LOCK = threading.Lock()
+
+
+def runs_enabled():
+    req = os.path.join(CFG.runs_dir, "requests")
+    if not os.path.isdir(req):
+        return False, "Runs are not set up on this orchestrator. Re-run the orchestrator installer to add them."
+    if not os.access(req, os.W_OK | os.X_OK):
+        return False, f"The assistant cannot write to {req}. Check its permissions."
+    return True, None
+
+
+def user_can_run(s):
+    """Cached per session: does the analyst hold ASSISTANT_RUN_PRIVILEGES?"""
+    if s.can_run is None:
+        if not CFG.run_required:
+            s.can_run = False
+        else:
+            priv = es("POST", "/_security/user/_has_privileges", s.key, body={
+                "index": [{"names": [n], "privileges": [p]} for n, p in CFG.run_required]})
+            s.can_run = bool(priv.get("has_all_requested"))
+    return s.can_run
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def run_record(raw, queued=False):
+    """Normalize a request or status file for the API."""
+    return {"id": raw.get("id"), "job": raw.get("job"), "requested_by": raw.get("requested_by", ""),
+            "requested_at": raw.get("requested_at"),
+            "state": "queued" if queued else raw.get("state", "failed"),
+            "started_at": raw.get("started_at"), "finished_at": raw.get("finished_at"),
+            "steps": raw.get("steps") or [], "note": raw.get("note")}
+
+
+def run_active(r):
+    if r["state"] == "queued":
+        return True
+    if r["state"] != "running":
+        return False
+    try:
+        started = datetime.strptime(r.get("started_at") or "", "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    return utcnow() - started < RUN_STALE
+
+
+def list_runs(limit=20):
+    out, seen = [], set()
+    req = os.path.join(CFG.runs_dir, "requests")
+    for name in sorted(os.listdir(CFG.runs_dir), reverse=True) if os.path.isdir(CFG.runs_dir) else []:
+        rid = name[:-5] if name.endswith(".json") else None
+        if rid and RUN_ID_RE.match(rid):
+            raw = read_json(os.path.join(CFG.runs_dir, name))
+            if raw:
+                out.append(run_record(raw)); seen.add(rid)
+    for name in sorted(os.listdir(req)) if os.path.isdir(req) else []:
+        rid = name[:-5] if name.endswith(".json") else None
+        if rid and RUN_ID_RE.match(rid) and rid not in seen:
+            raw = read_json(os.path.join(req, name))
+            if raw:
+                out.append(run_record(raw, queued=True))
+    out.sort(key=lambda r: r["id"] or "", reverse=True)
+    return out[:limit]
+
+
+def start_run(s, job, ip):
+    """Write a run request. Returns (record, None) or (None, (status, message))."""
+    ok, why = runs_enabled()
+    if not ok:
+        return None, (503, why)
+    if job not in RUN_JOBS:
+        return None, (400, "Choose triage, investigate or both.")
+    if not user_can_run(s):
+        log.warning("run refused for %s from %s: lacks %s", s.username, ip,
+                    ", ".join(f"{p} on {n}" for n, p in CFG.run_required))
+        return None, (403, "Your Elastic role does not permit starting runs.")
+    with RUNS_LOCK:
+        if any(run_active(r) for r in list_runs(50)):
+            return None, (409, "A run is already queued or in progress.")
+        now = utcnow()
+        rid = f"{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+        rec = {"id": rid, "job": job, "requested_by": s.username, "requested_at": iso(now), "client_ip": ip}
+        req = os.path.join(CFG.runs_dir, "requests")
+        tmp = os.path.join(req, f".{rid}.tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        os.replace(tmp, os.path.join(req, f"{rid}.json"))     # the path unit sees a complete file
+    log.info("run %s (%s) requested by %s from %s", rid, job, s.username, ip)
+    return run_record(rec, queued=True), None
+
+
+def run_log(rid, offset):
+    """Status plus the log from byte `offset` (the last part only on the first read)."""
+    if not RUN_ID_RE.match(rid):
+        return None
+    status = read_json(os.path.join(CFG.runs_dir, f"{rid}.json"))
+    if status:
+        rec = run_record(status)
+    else:
+        raw = read_json(os.path.join(CFG.runs_dir, "requests", f"{rid}.json"))
+        if not raw:
+            return None
+        rec = run_record(raw, queued=True)
+    text, truncated, path = "", False, os.path.join(CFG.runs_dir, f"{rid}.log")
+    if os.path.isfile(path):
+        size = os.path.getsize(path)
+        if offset == 0 and size > RUN_LOG_FIRST:
+            offset, truncated = size - RUN_LOG_FIRST, True
+        offset = min(max(offset, 0), size)
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read(RUN_LOG_CHUNK)
+        text, offset = data.decode("utf-8", "replace"), offset + len(data)
+    return {"run": rec, "log": text, "offset": offset, "truncated": truncated}
+
+# ------------------------------------------------------------------ settings
+
+import settings_agent as settings_mod   # noqa: E402  (validation and schema, no side effects)
+
+SETTINGS_LOCK = threading.Lock()
+
+
+def settings_enabled():
+    req = os.path.join(CFG.settings_dir, "requests")
+    if not os.path.isdir(req):
+        return False, "Settings are not set up on this orchestrator. Re-run the orchestrator installer to add them."
+    if not os.access(req, os.W_OK | os.X_OK):
+        return False, f"The assistant cannot write to {req}. Check its permissions."
+    return True, None
+
+
+def user_is_admin(s):
+    """Cached per session: does the analyst hold the admin cluster privileges
+    (default: all, which Elastic superusers have)?"""
+    if s.is_admin is None:
+        priv = es("POST", "/_security/user/_has_privileges", s.key,
+                  body={"cluster": CFG.settings_admin_cluster})
+        s.is_admin = bool(priv.get("has_all_requested"))
+    return s.is_admin
+
+
+def settings_request(kind, extra=None):
+    now = utcnow()
+    rid = f"{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+    req_dir = os.path.join(CFG.settings_dir, "requests")
+    tmp = os.path.join(req_dir, f".{rid}.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"id": rid, "kind": kind, **(extra or {})}, fh)
+    os.replace(tmp, os.path.join(req_dir, f"{rid}.json"))
+    return rid
+
+
+def wait_for(path, newer_than=None, timeout=8.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            mtime = os.path.getmtime(path)
+            if newer_than is None or mtime > newer_than:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def settings_view(s):
+    schema, by_key = settings_mod.load_schema()
+    ok, why = settings_enabled()
+    snap_path = os.path.join(CFG.settings_dir, "snapshot.json")
+    stale = False
+    if ok:
+        started = time.time() - 0.5
+        settings_request("export")
+        stale = not wait_for(snap_path, newer_than=started)
+    snap = read_json(snap_path) or {}
+    values = snap.get("values") or {}
+    out = []
+    for spec in schema["settings"]:
+        key = spec["key"] if spec["key"] in values else None
+        v = values.get(key) if key else None
+        item = {k: spec.get(k) for k in ("key", "category", "type", "default", "default_note", "description",
+                                         "choices", "min", "required")}
+        item["managed"] = bool(spec.get("managed"))
+        item["source"] = "env" if key else "default"
+        item["set_as"] = None
+        if spec["type"] == "secret":
+            item["value"] = None
+            item["is_set"] = bool(isinstance(v, dict) and v.get("set"))
+        else:
+            item["value"] = v if isinstance(v, str) else None
+        out.append(item)
+    known = {spec["key"] for spec in schema["settings"]}
+    other = [{"key": k, "value": (None if isinstance(v, dict) else v),
+              "is_set": bool(v.get("set")) if isinstance(v, dict) else None}
+             for k, v in sorted(values.items()) if k not in known]
+    can_edit = ok and user_is_admin(s)
+    return {"enabled": ok, "reason": why, "categories": schema["categories"], "settings": out,
+            "other": other, "snapshot_at": snap.get("at"), "modified": snap.get("modified"),
+            "env_file": snap.get("env_file"), "error": snap.get("error"), "stale": stale or not snap,
+            "can_edit": can_edit,
+            "admin_requirement": "the Elastic cluster privilege " + ", ".join(CFG.settings_admin_cluster)
+                                 + " (Elastic superusers have it)"}
+
+
+def settings_apply(s, changes, ip):
+    ok, why = settings_enabled()
+    if not ok:
+        return None, (503, why)
+    if not user_is_admin(s):
+        log.warning("settings change refused for %s from %s: not an administrator", s.username, ip)
+        return None, (403, "Only Elastic superusers can change settings.")
+    _, by_key = settings_mod.load_schema()
+    clean, errors = settings_mod.validate(changes, by_key)
+    if errors:
+        return None, (400, "; ".join(errors))
+    with SETTINGS_LOCK:
+        rid = settings_request("apply", {"requested_by": s.username, "changes": clean})
+        log.info("settings change %s requested by %s from %s: %s", rid, s.username, ip, ", ".join(sorted(clean)))
+        res_path = os.path.join(CFG.settings_dir, f"{rid}.result.json")
+        if not wait_for(res_path, timeout=15.0):
+            return None, (504, "The change is queued but the settings service has not answered yet. "
+                               "Reload the page in a minute; check journalctl -u siem-ai-settings if it persists.")
+    res = read_json(res_path) or {"ok": False, "errors": ["the settings service's answer could not be read"]}
+    if not res.get("ok"):
+        return None, (400, "; ".join(res.get("errors") or ["refused"]))
+    return {"changed": res.get("changed", []), "backup": res.get("backup")}, None
+
+# ------------------------------------------------------------------ analyst writes
+
+NOTES_LOCK = threading.Lock()
+
+
+def notes_view(s):
+    ok, why = settings_enabled()
+    snap = os.path.join(CFG.settings_dir, "notes.json")
+    stale = False
+    if ok:
+        started = time.time() - 0.5
+        settings_request("export")
+        stale = not wait_for(snap, newer_than=started)
+    data = read_json(snap) or {}
+    now = iso(utcnow())
+    notes = sorted(data.get("notes") or [], key=lambda n: n.get("created_at", ""), reverse=True)
+    for n in notes:
+        n["active"] = str(n.get("expires_at", "")) > now
+    can_add = ok and user_can_run(s)
+    return {"enabled": ok, "reason": why, "stale": stale or not data, "notes": notes,
+            "can_add": can_add, "is_admin": ok and user_is_admin(s), "me": s.username}
+
+
+def notes_text():
+    """Active standing notes for the chat prompt (from the last snapshot)."""
+    data = read_json(os.path.join(CFG.settings_dir, "notes.json")) or {}
+    now = iso(utcnow())
+    return "\n".join(f"- [{n.get('host') or 'all hosts'}] {n.get('text')} (by {n.get('created_by')}, "
+                     f"until {n.get('expires_at')})"
+                     for n in data.get("notes") or [] if str(n.get("expires_at", "")) > now)
+
+
+def notes_change(s, kind, payload, ip):
+    ok, why = settings_enabled()
+    if not ok:
+        return None, (503, why)
+    if not user_can_run(s):
+        return None, (403, "Your Elastic role does not permit this. Standing notes require "
+                           + ", ".join(f"{p} on {n}" for n, p in CFG.run_required) + ".")
+    if kind == "note_remove":
+        data = read_json(os.path.join(CFG.settings_dir, "notes.json")) or {}
+        note = next((n for n in data.get("notes") or [] if n.get("id") == payload.get("note_id")), None)
+        if not note:
+            return None, (404, "No such note.")
+        if note.get("created_by") != s.username and not user_is_admin(s):
+            return None, (403, "Only the note's author or an Elastic superuser can remove it.")
+    with NOTES_LOCK:
+        rid = settings_request(kind, {"requested_by": s.username, **payload})
+        log.info("standing note %s (%s) requested by %s from %s", rid, kind, s.username, ip)
+        res_path = os.path.join(CFG.settings_dir, f"{rid}.result.json")
+        if not wait_for(res_path, timeout=15.0):
+            return None, (504, "The request is queued but the settings service has not answered yet.")
+    res = read_json(res_path) or {"ok": False, "errors": ["the settings service's answer could not be read"]}
+    return (res, None) if res.get("ok") else (None, (400, "; ".join(res.get("errors") or ["refused"])))
+
+
+def directives_enabled():
+    for path, what in ((CFG.node_bin, "Node.js"), (CFG.directive_tool, "the fleet's directive tool"),
+                       (CFG.state_db, "the fleet queue")):
+        if not os.path.exists(path):
+            return False, f"Directives are not available on this orchestrator ({what} is missing): it runs no fleet."
+    return True, None
+
+
+def run_directive(s, body, dry_run, ip):
+    ok, why = directives_enabled()
+    if not ok:
+        return None, (503, why)
+    if not user_can_run(s):
+        return None, (403, "Your Elastic role does not permit sending directives. They require "
+                           + ", ".join(f"{p} on {n}" for n, p in CFG.run_required) + ".")
+    req = {"hostname": str(body.get("hostname", ""))[:253], "analyst": s.username,
+           "objective": str(body.get("objective", ""))[:4000], "ttl_hours": body.get("ttl_hours", 24),
+           "dry_run": bool(dry_run), "case": None}
+    cid = str(body.get("case_id") or "")
+    if cid:
+        if not CASE_ID_RE.match(cid):
+            return None, (400, "Invalid case.")
+        c = get_case(s.key, cid)["case"]
+        host = next((t[5:] for t in c.get("tags") or [] if t.startswith("host:")), "")
+        req["case"] = {"id": cid, "title": c.get("title") or "", "host": host,
+                       "excerpt": (c.get("description") or "")[:4000]}
+    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/"), "STATE_DB": CFG.state_db,
+           "KIBANA_URL": CFG.kibana_url, "KIBANA_SPACE": CFG.kibana_space}
+    try:
+        p = subprocess.run([CFG.node_bin, CFG.directive_tool], input=json.dumps(req).encode(),
+                           capture_output=True, env=env, timeout=30, check=False)
+        res = json.loads(p.stdout.decode() or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        log.error("directive tool failed: %s", exc)
+        return None, (500, "The directive could not be prepared. Ask an administrator to check the assistant's logs.")
+    if not res.get("ok"):
+        return None, (400, res.get("error") or "refused")
+    if not dry_run:
+        log.info("directive %s queued for %s by %s from %s%s", res.get("task_id"), res.get("node"), s.username,
+                 ip, f" (case {cid})" if cid else "")
+    return res, None
+
+
+def case_comment(s, case_id, comment):
+    kibana("POST", f"/api/cases/{case_id}/comments", s.key,
+           body={"type": "user", "comment": comment, "owner": "securitySolution"})
+
+
+def case_close(s, case_id, comment):
+    case_comment(s, case_id, comment)
+    c = kibana("GET", f"/api/cases/{case_id}", s.key)
+    kibana("PATCH", "/api/cases", s.key, body={"cases": [{"id": case_id, "version": c.get("version"),
+                                                          "status": "closed"}]})
+
+# ------------------------------------------------------------------ chat
+
+CHAT_JOBS = {}          # id -> job dict
+CHAT_LOCK = threading.Lock()
+CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+CHAT_HISTORY = 10       # turns kept per session
+
+
+def chat_enabled():
+    for path, what in ((CFG.chat_worker, "the chat worker"), (os.path.join(CFG.chat_lib, "investigate.py"),
+                       "the investigator library"), (CFG.chat_env, "the chat settings")):
+        if not os.access(path, os.R_OK):
+            return False, f"Chat is not set up on this orchestrator ({what} is missing). Re-run the orchestrator installer."
+    return True, None
+
+
+def decisions_text(notes):
+    out = []
+    for n in notes[:30]:
+        out.append(f"- {n.get('host')}: case \"{n.get('title')}\" closed by {n.get('closed_by') or 'an analyst'} "
+                   f"at {n.get('closed_at')}; AI verdict {n.get('ai_verdict') or 'not recorded'}")
+        for c in (n.get("comments") or [])[:5]:
+            out.append(f"    {c.get('author')} ({c.get('at')}): {str(c.get('text') or '')[:500]}")
+    return "\n".join(out)
+
+
+def chat_focus(s, focus):
+    """The case or report the analyst asked about, read with their key."""
+    if not isinstance(focus, dict):
+        return None
+    kind, fid = str(focus.get("kind", "")), str(focus.get("id", ""))
+    if kind == "case" and CASE_ID_RE.match(fid):
+        d = get_case(s.key, fid)
+        c = d["case"]
+        host = next((t[5:] for t in c.get("tags") or [] if t.startswith("host:")), None)
+        comments = "\n".join(f"{(x.get('created_by') or {}).get('username', '?')}: {x.get('comment')}"
+                             for x in d["comments"][-10:])
+        return {"label": f"Kibana case \"{c.get('title')}\" (status {c.get('status')}, host {host or 'unknown'})",
+                "host": host, "text": f"{c.get('description') or ''}\n\nComments:\n{comments or 'none'}"}
+    if kind in ("investigations", "correlations") and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", fid):
+        index = CFG.investigation_index if kind == "investigations" else CFG.correlation_index
+        d = get_report_doc(s.key, index, fid)
+        if not d:
+            return None
+        host = (d.get("host") or {}).get("name") if isinstance(d.get("host"), dict) else None
+        label = "Investigation report" if kind == "investigations" else "Triage report"
+        return {"label": f"{label} for {host or 'unknown host'}, verdict {d.get('verdict')}, {d.get('@timestamp')}",
+                "host": host, "text": str(d.get("report_markdown") or d.get("summary") or "")}
+    return None
+
+
+def running_chat(sid):
+    with CHAT_LOCK:
+        return next((j for j in CHAT_JOBS.values() if j["sid"] == sid and not j["done"]), None)
+
+
+def start_chat(s, question, focus, ip):
+    ok, why = chat_enabled()
+    if not ok:
+        return None, (503, why)
+    question = question.strip()
+    if not question or len(question) > 2000:
+        return None, (400, "Ask a question of up to 2,000 characters.")
+    with CHAT_LOCK:
+        mine = [j for j in CHAT_JOBS.values() if not j["done"] and j["sid"] == s.sid]
+        live = [j for j in CHAT_JOBS.values() if not j["done"]]
+        if mine:
+            return None, (409, "Your previous question is still being answered.")
+        if len(live) >= CFG.chat_max_concurrent:
+            return None, (429, "The assistant is answering other analysts' questions. Try again in a minute.")
+        jid = secrets.token_urlsafe(18)
+        job = {"id": jid, "sid": s.sid, "user": s.username, "question": question, "events": [],
+               "done": False, "proc": None, "started": time.monotonic(), "ended": None}
+        CHAT_JOBS[jid] = job
+    try:
+        try:
+            f = chat_focus(s, focus)
+        except Upstream:
+            f = None
+        mem = memory_index()
+    except Exception:
+        with CHAT_LOCK:
+            CHAT_JOBS.pop(jid, None)
+        raise
+    request = {"key": s.key, "question": question, "analyst": s.username,
+               "history": [{"question": t["question"], "answer": t["answer"]} for t in s.chats[-6:]],
+               "memory": mem["current"][-12000:], "decisions": decisions_text(mem["analyst_decisions"]),
+               "standing_notes": notes_text(),
+               "focus": f, "case_tag": CFG.case_tag,
+               "limits": {"steps": CFG.chat_steps, "tool_calls": CFG.chat_tool_calls}}
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": os.environ.get("HOME", "/"),
+           "CHAT_LIB_DIR": CFG.chat_lib, "CHAT_ENV_FILE": CFG.chat_env,
+           "CHAT_MODEL_FILE": os.path.join(CFG.settings_dir, "chat-model.env"),
+           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+    try:
+        proc = subprocess.Popen([CFG.chat_python, "-I", CFG.chat_worker], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                cwd=CFG.chat_lib, close_fds=True)
+    except OSError as exc:
+        with CHAT_LOCK:
+            del CHAT_JOBS[jid]
+        log.error("cannot start the chat worker: %s", exc)
+        return None, (500, "Chat is unavailable. Ask an administrator to check the assistant's logs.")
+    job["proc"] = proc
+    log.info("chat %s: question from %s (%d characters%s)", jid[:8], s.username, len(question),
+             f", focus {f['label'][:80]}" if f else "")
+    threading.Thread(target=_chat_reader, args=(job, s, request), daemon=True).start()
+    threading.Thread(target=_chat_stderr, args=(job,), daemon=True).start()
+    return {"id": jid}, None
+
+
+def _chat_stderr(job):
+    for line in job["proc"].stderr:
+        log.debug("chat %s: %s", job["id"][:8], line.decode("utf-8", "replace").rstrip()[:500])
+
+
+def _chat_reader(job, s, request):
+    proc = job["proc"]
+    try:
+        proc.stdin.write(json.dumps(request).encode())
+        proc.stdin.close()
+    except OSError:
+        pass
+    del request                       # the key stays only in the session
+    deadline = time.monotonic() + CFG.chat_timeout_min * 60
+    timer = threading.Timer(CFG.chat_timeout_min * 60, lambda: proc.poll() is None and proc.kill())
+    timer.daemon = True
+    timer.start()
+    answer = None
+    for raw in proc.stdout:
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        with CHAT_LOCK:
+            job["events"].append(ev)
+        if ev.get("type") == "answer":
+            answer = ev
+    proc.wait()
+    timer.cancel()
+    with CHAT_LOCK:
+        if answer is None and not any(e.get("type") == "error" for e in job["events"]):
+            msg = ("stopped after the time limit" if time.monotonic() >= deadline
+                   else "stopped" if job.get("cancelled") else "the worker ended without an answer")
+            job["events"].append({"type": "error", "message": msg})
+        job["done"], job["ended"] = True, time.monotonic()
+    if answer is not None:
+        turn = {"question": job["question"], "answer": answer.get("text", ""),
+                "evidence": answer.get("evidence", []), "queries": answer.get("queries", []),
+                "follow_up": answer.get("follow_up", []), "at": iso(utcnow())}
+        s.chats.append(turn)
+        del s.chats[:-CHAT_HISTORY]
+    names = [e.get("name") for e in job["events"] if e.get("type") == "tool"]
+    log.info("chat %s: %s for %s, %d queries%s", job["id"][:8], "answered" if answer else "no answer",
+             job["user"], len(names), f" ({', '.join(names[:12])})" if names else "")
+
+
+def cancel_chats(sid):
+    with CHAT_LOCK:
+        jobs = [j for j in CHAT_JOBS.values() if j["sid"] == sid and not j["done"]]
+    for j in jobs:
+        j["cancelled"] = True
+        if j["proc"] and j["proc"].poll() is None:
+            j["proc"].kill()
+
+
+def prune_chats():
+    now = time.monotonic()
+    with CHAT_LOCK:
+        for jid in [k for k, j in CHAT_JOBS.items() if j["done"] and now - (j["ended"] or now) > 600]:
+            del CHAT_JOBS[jid]
+
+
+def chat_events(s, jid, after):
+    with CHAT_LOCK:
+        j = CHAT_JOBS.get(jid)
+        if not j or j["sid"] != s.sid:
+            return None
+        after = max(0, after)
+        return {"events": j["events"][after:], "next": len(j["events"]), "done": j["done"],
+                "question": j["question"]}
+
+# ------------------------------------------------------------------ local data (read-only)
+
+def fleet_db():
+    if not os.path.exists(CFG.state_db):
+        raise FileNotFoundError(CFG.state_db)
+    con = sqlite3.connect(f"file:{urllib.parse.quote(CFG.state_db)}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def ledger_hash(prev, r):
+    parts = [prev, r["ts"], r["event"], r["node_uid"] or "", r["task_id"] or "", r["data"] or ""]
+    return hashlib.sha256("\u0000".join(parts).encode()).hexdigest()
+
+
+def fleet_overview():
+    with contextlib.closing(fleet_db()) as con:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        nodes = []
+        for b in con.execute("SELECT * FROM bindings ORDER BY hostname"):
+            q = con.execute("""SELECT COUNT(*) n, SUM(delivered_at IS NULL) waiting,
+                               SUM(delivered_at IS NOT NULL) delivered, MIN(enqueued_at) oldest
+                               FROM queue WHERE node_uid=?""", (b["node_uid"],)).fetchone()
+            nodes.append({"node_uid": b["node_uid"], "hostname": b["hostname"],
+                          "ips": json.loads(b["ips"] or "[]"), "macs": json.loads(b["macs"] or "[]"),
+                          "registered_at": b["registered_at"], "last_seen": b["last_seen"],
+                          "queued": q["n"], "waiting": q["waiting"] or 0,
+                          "in_progress": q["delivered"] or 0, "oldest_queued": q["oldest"]})
+        expired = [dict(r) for r in con.execute(
+            """SELECT e.id, b.hostname, e.enqueued_at, e.expires_at, e.expired_at FROM expired e
+               LEFT JOIN bindings b ON b.node_uid=e.node_uid ORDER BY e.expired_at DESC LIMIT 25""")]
+        # Verify the whole hash chain, as ledger-audit.js does
+        prev, ok, count, broken = "GENESIS", True, 0, None
+        for r in con.execute("SELECT * FROM ledger ORDER BY seq"):
+            count += 1
+            h = ledger_hash(prev, r)
+            if r["prev_hash"] != prev or r["hash"] != h:
+                ok, broken = False, r["seq"]
+                break
+            prev = r["hash"]
+        recent = [dict(r) for r in con.execute(
+            "SELECT seq, ts, event, node_uid, task_id, data FROM ledger ORDER BY seq DESC LIMIT 50")]
+        case_tasks = []
+        if "case_tasks" in tables:
+            case_tasks = [dict(r) for r in con.execute(
+                "SELECT * FROM case_tasks ORDER BY last_dispatched_at DESC LIMIT 50")]
+    return {"nodes": nodes, "expired": expired, "case_tasks": case_tasks,
+            "ledger": {"ok": ok, "entries": count, "broken_seq": broken, "recent": recent}}
+
+
+TASK_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def load_case_tasks():
+    try:
+        with open(CFG.case_tasks, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def list_reports(limit=200):
+    out, ct = [], load_case_tasks()
+    try:
+        names = [n for n in os.listdir(CFG.report_spool) if n.endswith(".json")]
+    except OSError:
+        return []
+    names.sort(key=lambda n: os.path.getmtime(os.path.join(CFG.report_spool, n)), reverse=True)
+    for n in names[:limit]:
+        try:
+            with open(os.path.join(CFG.report_spool, n), encoding="utf-8") as fh:
+                r = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        tid = str(r.get("task_id", n[:-5]))
+        out.append({"task_id": tid, "node_id": r.get("node_id"), "status": r.get("status"),
+                    "received": r.get("received"),
+                    "preview": re.sub(r"\s+", " ", str(r.get("findings", "")))[:240],
+                    "case_id": (ct.get(tid) or {}).get("case_id")})
+    return out
+
+
+def get_report(task_id):
+    if not TASK_RE.match(task_id):
+        return None
+    path = os.path.join(CFG.report_spool, f"{task_id}.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            r = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    r["case"] = load_case_tasks().get(task_id)
+    return r
+
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MAX_TEXT = 2_000_000
+
+
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read(MAX_TEXT)
+
+
+def memory_index():
+    d = CFG.investigator_dir
+    days = []
+    try:
+        days = sorted((n[:-3] for n in os.listdir(os.path.join(d, "memory"))
+                       if n.endswith(".md") and DATE_RE.match(n[:-3])), reverse=True)
+    except OSError:
+        pass
+    current = ""
+    try:
+        current = read_text(os.path.join(d, "MEMORY.md"))
+    except OSError:
+        pass
+    notes = []
+    try:
+        path = os.environ.get("ANALYST_NOTES_FILE") or os.path.join(d, ".analyst_notes.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        notes = data.get("notes", []) if isinstance(data, dict) else []
+    except (OSError, ValueError):
+        pass
+    return {"current": current, "days": days, "analyst_decisions": notes}
+
+
+def memory_day(day):
+    if not DATE_RE.match(day):
+        return None
+    try:
+        return read_text(os.path.join(CFG.investigator_dir, "memory", f"{day}.md"))
+    except OSError:
+        return None
+
+# ------------------------------------------------------------------ SIEM (analyst's key)
+
+LIST_EXCLUDES = ["report_markdown", "case_file", "evidence", "timeline_text", "alert_ids",
+                 "closed_alert_ids", "indicator_values", "unverified_indicators"]
+
+
+PAGE_SIZES = (10, 20, 50, 100)
+MAX_RESULT_WINDOW = 10000           # Elasticsearch's default index.max_result_window
+
+
+def search_reports(key, index, host=None, verdict=None, size=10, start=0):
+    """One page of reports, newest first, with the total number that match."""
+    filters = []
+    if host:
+        filters.append({"term": {"host.name": host}})
+    if verdict:
+        filters.append({"term": {"verdict": verdict}})
+    size = size if size in PAGE_SIZES else PAGE_SIZES[0]
+    start = max(0, min(start, MAX_RESULT_WINDOW - size))
+    r = es("POST", f"/{urllib.parse.quote(index)}/_search", key, body={
+        "from": start, "size": size, "track_total_hits": True, "sort": [{"@timestamp": "desc"}],
+        "query": {"bool": {"filter": filters}} if filters else {"match_all": {}},
+        "_source": {"excludes": LIST_EXCLUDES}})
+    hits = (r or {}).get("hits", {})
+    total = hits.get("total", 0)
+    total = total.get("value", 0) if isinstance(total, dict) else int(total or 0)
+    return {"items": [{"_id": h["_id"], "_index": h["_index"], **h.get("_source", {})}
+                      for h in hits.get("hits", [])],
+            "total": total, "from": start, "size": size, "max_from": MAX_RESULT_WINDOW - size}
+
+
+def get_report_doc(key, index, doc_id):
+    r = es("POST", f"/{urllib.parse.quote(index)}/_search", key, body={
+        "size": 1, "query": {"ids": {"values": [doc_id]}}})
+    hits = (r or {}).get("hits", {}).get("hits", [])
+    return {"_id": hits[0]["_id"], **hits[0].get("_source", {})} if hits else None
+
+
+CASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def find_cases(key, status, page, search):
+    q = {"owner": "securitySolution", "tags": CFG.case_tag, "sortField": "updatedAt",
+         "sortOrder": "desc", "perPage": 50, "page": max(1, page)}
+    if status in ("open", "in-progress", "closed"):
+        q["status"] = status
+    if search:
+        q["search"] = search[:200]
+    r = kibana("GET", "/api/cases/_find", key, query=q)
+    keep = ("id", "title", "status", "severity", "tags", "created_at", "updated_at", "closed_at",
+            "created_by", "closed_by", "totalAlerts", "totalComment")
+    return {"total": r.get("total", 0), "page": r.get("page", 1), "per_page": r.get("per_page", 50),
+            "cases": [{k: c.get(k) for k in keep} for c in r.get("cases", [])]}
+
+
+def enrolled_node(hostname):
+    """The node's hostname when it is enrolled with this orchestrator and directives
+    can be sent, else None. Matches exactly, as operator-directive.js does."""
+    if not hostname or not directives_enabled()[0]:
+        return None
+    try:
+        with contextlib.closing(fleet_db()) as con:
+            r = con.execute("SELECT hostname FROM bindings WHERE hostname=?", (hostname,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return None
+    return r["hostname"] if r else None
+
+
+def get_case(key, case_id):
+    c = kibana("GET", f"/api/cases/{case_id}", key)
+    comments, page = [], 1
+    while page <= 10:
+        r = kibana("GET", f"/api/cases/{case_id}/comments/_find", key,
+                   query={"perPage": 100, "page": page, "sortOrder": "asc"})
+        batch = r.get("comments", [])
+        comments.extend(x for x in batch if x.get("type") == "user")
+        if len(batch) < 100:
+            break
+        page += 1
+    try:
+        alerts = kibana("GET", f"/api/cases/{case_id}/alerts", key)
+    except Upstream:
+        alerts = None
+    fleet = [{"task_id": t, **v} for t, v in load_case_tasks().items() if v.get("case_id") == case_id]
+    host = next((t[5:] for t in c.get("tags") or [] if isinstance(t, str) and t.startswith("host:")), None)
+    return {"case": {k: c.get(k) for k in ("id", "title", "description", "status", "severity", "tags",
+                                           "created_at", "updated_at", "closed_at", "created_by",
+                                           "closed_by", "settings", "totalAlerts")},
+            "comments": [{"id": x.get("id"), "comment": x.get("comment"), "created_at": x.get("created_at"),
+                          "created_by": x.get("created_by")} for x in comments],
+            "alerts": alerts, "fleet_tasks": fleet, "directive_node": enrolled_node(host),
+            "kibana_url": f"{CFG.kibana_url}{'/s/' + CFG.kibana_space if CFG.kibana_space else ''}"
+                          f"/app/security/cases/{case_id}"}
+
+# ------------------------------------------------------------------ HTTP
+
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "Cache-Control": "no-store",
+}
+COOKIE = "__Host-soc_session"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "soc-assistant"
+    timeout = 30            # per-connection socket timeout, including the TLS handshake
+    sys_version = ""
+
+    def setup(self):
+        # TLS handshake here, in the request thread, bounded by the timeout
+        self.request.settimeout(self.timeout)
+        self.request.do_handshake()
+        super().setup()
+
+    def log_message(self, fmt, *args):
+        log.debug("%s %s", self.client_address[0], fmt % args)
+
+    # --- helpers
+    def send_json(self, status, obj, extra=None):
+        body = json.dumps(obj, default=str).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in {**SECURITY_HEADERS, **(extra or {})}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def error(self, status, message):
+        self.send_json(status, {"error": message})
+
+    def body_json(self, limit=8192):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > limit:
+            return None
+        try:
+            return json.loads(self.rfile.read(n))
+        except ValueError:
+            return None
+
+    def session(self):
+        c = SimpleCookie(self.headers.get("Cookie", ""))
+        return get_session(c[COOKIE].value if COOKIE in c else None)
+
+    def same_origin(self):
+        """State-changing requests must come from this site's own pages."""
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host", "")
+        return (self.headers.get("X-Requested-With") == "soc-assistant"
+                and (origin is None or urllib.parse.urlparse(origin).netloc == host))
+
+    # --- routing
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path)
+        if path.path.startswith("/api/"):
+            return self.api_get(path.path, urllib.parse.parse_qs(path.query))
+        return self.static(path.path)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if not self.same_origin():
+            return self.error(403, "Cross-site request refused.")
+        if path == "/api/login":
+            return self.api_login()
+        if path == "/api/logout":
+            return self.api_logout()
+        if path == "/api/runs":
+            return self.api_start_run()
+        if path.startswith("/api/chat"):
+            return self.api_chat_post(path)
+        if path == "/api/settings":
+            return self.api_settings_post()
+        if path.startswith(("/api/notes", "/api/directives")) or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path):
+            return self.api_writes_post(path)
+        return self.error(404, "Not found.")
+
+    def do_PUT(self):
+        self.error(405, "Not supported.")
+    do_DELETE = do_PATCH = do_PUT
+
+    # --- auth endpoints
+    def api_login(self):
+        ip = self.client_address[0]
+        b = self.body_json() or {}
+        user, pw = str(b.get("username", "")).strip(), str(b.get("password", ""))
+        if not user or not pw or len(user) > 256 or len(pw) > 1024:
+            return self.error(400, "Enter your Elastic username and password.")
+        if rate_limited(ip, user):
+            log.warning("sign-in rate limit hit for %s from %s", user, ip)
+            return self.error(429, "Too many failed sign-ins. Try again in 10 minutes.")
+        s, err = login(user, pw, ip)
+        del pw, b
+        if err:
+            if err[0] in (401, 403):
+                record_failure(ip, user)
+                log.warning("sign-in failed for %s from %s (%s)", user, ip, err[0])
+            return self.error(*err)
+        cookie = (f"{COOKIE}={s.sid}; Path=/; Secure; HttpOnly; SameSite=Strict; "
+                  f"Max-Age={CFG.max_hours * 3600}")
+        self.send_json(200, self.me(s), {"Set-Cookie": cookie})
+
+    def api_logout(self):
+        s = self.session()
+        if s:
+            with SESSIONS_LOCK:
+                SESSIONS.pop(s.sid, None)
+            log.info("sign-out: %s", s.username)
+            threading.Thread(target=end_session, args=(s, "signed out"), daemon=True).start()
+        self.send_json(200, {"ok": True},
+                       {"Set-Cookie": f"{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"})
+
+    def api_start_run(self):
+        s = self.session()
+        if not s:
+            return self.error(401, "Sign in first.")
+        b = self.body_json() or {}
+        try:
+            rec, err = start_run(s, str(b.get("job", "")), self.client_address[0])
+        except Upstream as exc:
+            log.warning("run permission check failed for %s: HTTP %s", s.username, exc.status)
+            return self.error(502, "Could not check your Elastic permissions. Try again shortly.")
+        except OSError as exc:
+            log.error("cannot write a run request: %s", exc)
+            return self.error(500, "Could not queue the run. Ask an administrator to check the assistant's logs.")
+        return self.error(*err) if err else self.send_json(202, rec)
+
+    def api_writes_post(self, path):
+        s = self.session()
+        if not s:
+            return self.error(401, "Sign in first.")
+        ip = self.client_address[0]
+        b = self.body_json(limit=32768) or {}
+        try:
+            if path == "/api/notes":
+                res, err = notes_change(s, "note_add", {"text": str(b.get("text", ""))[:2000],
+                                                        "host": b.get("host") or None,
+                                                        "expires_days": b.get("expires_days", 30)}, ip)
+            elif re.fullmatch(r"/api/notes/\d{8}T\d{6}Z-[0-9a-f]{8}/remove", path):
+                res, err = notes_change(s, "note_remove", {"note_id": path.split("/")[3]}, ip)
+            elif path in ("/api/directives/preview", "/api/directives"):
+                res, err = run_directive(s, b, path.endswith("/preview"), ip)
+            else:
+                m = re.fullmatch(r"/api/cases/([^/]+)/(comment|close)", path)
+                if not m or not CASE_ID_RE.match(m.group(1)):
+                    return self.error(404, "Not found.")
+                comment = str(b.get("comment", "")).strip()
+                if not 1 <= len(comment) <= 10000:
+                    return self.error(400, "Write a comment of up to 10,000 characters"
+                                      + (" (closing a case requires one)." if m.group(2) == "close" else "."))
+                (case_close if m.group(2) == "close" else case_comment)(s, m.group(1), comment)
+                log.info("case %s %s by %s from %s", m.group(1), "closed" if m.group(2) == "close" else "commented",
+                         s.username, ip)
+                res, err = {"ok": True}, None
+        except Upstream as exc:
+            if exc.status in (401, 403):
+                return self.error(403, "Elastic refused this for your account "
+                                       f"(HTTP {exc.status}). Your role may not include it.")
+            if exc.status == 409:
+                return self.error(409, "The case changed meanwhile. Reload it and try again.")
+            log.warning("write %s for %s failed upstream: HTTP %s %s", path, s.username, exc.status, exc.detail[:200])
+            return self.error(502, "Elastic did not accept the request. Try again shortly.")
+        except OSError as exc:
+            log.error("write %s failed: %s", path, exc)
+            return self.error(500, "The request could not be queued. Ask an administrator to check the assistant's logs.")
+        return self.error(*err) if err else self.send_json(200, res)
+
+    def api_settings_post(self):
+        s = self.session()
+        if not s:
+            return self.error(401, "Sign in first.")
+        b = self.body_json(limit=65536) or {}
+        try:
+            res, err = settings_apply(s, b.get("changes"), self.client_address[0])
+        except Upstream as exc:
+            log.warning("settings permission check failed for %s: HTTP %s", s.username, exc.status)
+            return self.error(502, "Could not check your Elastic permissions. Try again shortly.")
+        except OSError as exc:
+            log.error("cannot queue a settings change: %s", exc)
+            return self.error(500, "Could not queue the change. Ask an administrator to check the assistant's logs.")
+        return self.error(*err) if err else self.send_json(200, res)
+
+    def api_chat_post(self, path):
+        s = self.session()
+        if not s:
+            return self.error(401, "Sign in first.")
+        if path == "/api/chat":
+            b = self.body_json(limit=16384) or {}
+            res, err = start_chat(s, str(b.get("question", "")), b.get("focus"), self.client_address[0])
+            return self.error(*err) if err else self.send_json(202, res)
+        if path == "/api/chat/reset":
+            if running_chat(s.sid):
+                return self.error(409, "Wait for the current answer, or stop it, first.")
+            s.chats.clear()
+            return self.send_json(200, {"ok": True})
+        m = re.fullmatch(r"/api/chat/([A-Za-z0-9_-]{16,64})/cancel", path)
+        if m:
+            with CHAT_LOCK:
+                j = CHAT_JOBS.get(m.group(1))
+            if not j or j["sid"] != s.sid:
+                return self.error(404, "No such question.")
+            j["cancelled"] = True
+            if j["proc"] and j["proc"].poll() is None:
+                j["proc"].kill()
+            return self.send_json(200, {"ok": True})
+        return self.error(404, "Not found.")
+
+    @staticmethod
+    def me(s):
+        return {"username": s.username, "full_name": s.full_name, "expires": iso(s.expires),
+                "idle_minutes": CFG.idle_min, "kibana_url": CFG.kibana_url}
+
+    # --- read API
+    def api_get(self, path, q):
+        s = self.session()
+        if not s:
+            return self.error(401, "Sign in first.")
+        arg = lambda k, d="": (q.get(k) or [d])[0]
+        try:
+            if path == "/api/me":
+                return self.send_json(200, self.me(s))
+            if path == "/api/fleet":
+                return self.send_json(200, fleet_overview())
+            if path == "/api/reports":
+                return self.send_json(200, {"reports": list_reports()})
+            m = re.fullmatch(r"/api/reports/([^/]+)", path)
+            if m:
+                r = get_report(urllib.parse.unquote(m.group(1)))
+                return self.send_json(200, r) if r else self.error(404, "No such report.")
+            if path == "/api/memory":
+                return self.send_json(200, memory_index())
+            m = re.fullmatch(r"/api/memory/([0-9-]+)", path)
+            if m:
+                t = memory_day(m.group(1))
+                return self.send_json(200, {"day": m.group(1), "text": t}) if t is not None \
+                    else self.error(404, "No memory file for that day.")
+            m = re.fullmatch(r"/api/siem/(correlations|investigations)", path)
+            if m:
+                index = CFG.correlation_index if m.group(1) == "correlations" else CFG.investigation_index
+                try:
+                    size, start = int(arg("size", "10") or 10), int(arg("from", "0") or 0)
+                except ValueError:
+                    return self.error(400, "size and from must be numbers.")
+                return self.send_json(200, search_reports(
+                    s.key, index, arg("host") or None, arg("verdict") or None, size, start))
+            m = re.fullmatch(r"/api/siem/(correlations|investigations)/([A-Za-z0-9_-]{1,128})", path)
+            if m:
+                index = CFG.correlation_index if m.group(1) == "correlations" else CFG.investigation_index
+                d = get_report_doc(s.key, index, m.group(2))
+                return self.send_json(200, d) if d else self.error(404, "Not found.")
+            if path == "/api/settings":
+                return self.send_json(200, settings_view(s))
+            if path == "/api/notes":
+                return self.send_json(200, notes_view(s))
+            if path == "/api/directives":
+                ok, why = directives_enabled()
+                return self.send_json(200, {"enabled": ok, "reason": why, "can_send": ok and user_can_run(s)})
+            if path == "/api/chat":
+                ok, why = chat_enabled()
+                j = running_chat(s.sid)
+                return self.send_json(200, {"enabled": ok, "reason": why, "history": s.chats,
+                                            "running": j and {"id": j["id"], "question": j["question"]}})
+            m = re.fullmatch(r"/api/chat/([A-Za-z0-9_-]{16,64})", path)
+            if m:
+                r = chat_events(s, m.group(1), int(arg("after", "0") or 0))
+                return self.send_json(200, r) if r else self.error(404, "No such question.")
+            if path == "/api/runs":
+                ok, why = runs_enabled()
+                runs = list_runs()
+                req = ", ".join(f"{p} on {n}" for n, p in CFG.run_required) or "a privilege that is not configured"
+                return self.send_json(200, {"enabled": ok, "reason": why, "can_run": ok and user_can_run(s),
+                                            "required": req, "busy": any(run_active(r) for r in runs),
+                                            "runs": runs})
+            m = re.fullmatch(r"/api/runs/([0-9TZa-f-]{1,40})", path)
+            if m:
+                r = run_log(m.group(1), int(arg("offset", "0") or 0))
+                return self.send_json(200, r) if r else self.error(404, "No such run.")
+            if path == "/api/cases":
+                return self.send_json(200, find_cases(s.key, arg("status", "open"),
+                                                      int(arg("page", "1") or 1), arg("search")))
+            m = re.fullmatch(r"/api/cases/([^/]+)", path)
+            if m and CASE_ID_RE.match(m.group(1)):
+                return self.send_json(200, get_case(s.key, m.group(1)))
+            return self.error(404, "Not found.")
+        except Upstream as exc:
+            if exc.status in (401, 403):
+                return self.error(403, "Elastic refused this request for your account "
+                                       f"(HTTP {exc.status}). Your role may not include this data.")
+            if exc.status == 404:
+                return self.error(404, "Not found in Elastic.")
+            log.warning("upstream error for %s on %s: HTTP %s %s", s.username, path, exc.status, exc.detail[:200])
+            return self.error(502, "Elastic did not answer. Try again shortly.")
+        except FileNotFoundError:
+            return self.error(404, "This data is not present on this orchestrator.")
+        except (sqlite3.Error, ValueError) as exc:
+            log.warning("local data error on %s: %s", path, exc)
+            return self.error(500, "Could not read local fleet data.")
+
+    # --- static SPA
+    def static(self, path):
+        root = os.path.realpath(CFG.static_dir)
+        rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
+        full = os.path.realpath(os.path.join(root, rel))
+        if not full.startswith(root + os.sep) or not os.path.isfile(full):
+            full = os.path.join(root, "index.html")     # SPA fallback
+        if not os.path.isfile(full):
+            return self.error(404, "The web UI is not built (ASSISTANT_STATIC_DIR).")
+        with open(full, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        headers = dict(SECURITY_HEADERS)
+        if "/assets/" in full:
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # Failed handshakes and dropped connections are routine on a LAN
+        log.debug("connection error from %s", client_address[0], exc_info=True)
+
+
+def main():
+    global CFG, GRANT_KEY, ES_CTX
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--env", help="read settings from this file (testing)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    if a.env:
+        load_env_file(a.env)
+    CFG = Config()
+    CFG.validate()
+    try:
+        with open(CFG.grant_key_file, encoding="utf-8") as fh:
+            GRANT_KEY = fh.read().strip()
+    except OSError as exc:
+        raise SystemExit(f"soc-assistant: cannot read ASSISTANT_GRANT_KEY_FILE: {exc}")
+    if not GRANT_KEY:
+        raise SystemExit("soc-assistant: ASSISTANT_GRANT_KEY_FILE is empty")
+    ES_CTX = ssl.create_default_context(cafile=CFG.ca_cert or None)
+    if CFG.tls_insecure:
+        ES_CTX.check_hostname = False
+        ES_CTX.verify_mode = ssl.CERT_NONE
+        log.warning("ELASTIC_TLS_INSECURE=1: Elastic certificates are not verified (test use only)")
+    srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    srv_ctx.load_cert_chain(CFG.tls_cert, CFG.tls_key)
+    httpd = Server((CFG.bind, CFG.port), Handler)
+    # Handshake in the request thread, not in accept(): a client that never
+    # finishes its handshake must not block other connections.
+    httpd.socket = srv_ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=reaper, daemon=True).start()
+    log.info("SIEM AI Assistant on https://%s:%d; Elastic %s; Kibana %s%s",
+             CFG.bind, CFG.port, CFG.elastic_url, CFG.kibana_url,
+             f" (space {CFG.kibana_space})" if CFG.kibana_space else "")
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

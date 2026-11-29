@@ -1,0 +1,342 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Install, upgrade or remove the Agentic Security Fleet v0.2 node on Windows.
+
+.DESCRIPTION
+  Everything runs on Windows PowerShell 5.1, which is part of Windows: no
+  Node.js, OpenSSL or OpenClaw is installed. The script:
+    - copies the node code to %ProgramFiles%\agentic-fleet (Administrators and
+      SYSTEM can change it; others can only read it);
+    - keeps settings, certificates, secrets, the spool and logs in
+      %ProgramData%\agentic-fleet (SYSTEM and Administrators only);
+    - enrolls the node with the orchestrator: a non-exportable key in a machine
+      key container, a CSR, the enrollment secret, and the fleet CA plus client
+      certificate back (the server is verified by the fleet CA or its
+      fingerprint first);
+    - writes the per-node model settings (backend, URL, model, API key);
+    - registers the "Agentic Fleet Poll" scheduled task (SYSTEM, at startup,
+      restarts on failure) and "Agentic Fleet Exec", the remediation executor
+      (loopback only, dry-run unless -ExecLive; every action also needs an
+      approval minted on the orchestrator with this node's key).
+
+  Re-running it on an installed node upgrades the code in place and keeps the
+  settings, enrollment and secrets, unless you choose to change them.
+
+  Run from an elevated Windows PowerShell in the unpacked windows-node bundle:
+    powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
+  Remove:
+    powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1 -Uninstall
+
+.PARAMETER Reenroll
+  Enroll again even if the node already has a certificate (new key).
+.PARAMETER ExecLive
+  Make the remediation executor live (asks to confirm). Re-runs keep the
+  current mode; a new install is dry-run.
+.PARAMETER ExecDryRun
+  Put the remediation executor back in dry-run.
+.PARAMETER Uninstall
+  Remove the scheduled tasks and the code. Asks before deleting settings,
+  certificates, secrets and the node key.
+#>
+[CmdletBinding()]
+param([switch]$Reenroll, [switch]$ExecLive, [switch]$ExecDryRun, [switch]$Uninstall)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+function Log ($m) { Write-Host "[*] $m" -ForegroundColor Cyan }
+function Info ($m) { Write-Host "[+] $m" -ForegroundColor Green }
+function Warn ($m) { Write-Host "[!] $m" -ForegroundColor Yellow }
+function Die ($m) { Write-Host "[x] $m" -ForegroundColor Red; exit 1 }
+function Ask ($q, $default) {
+  $s = if ($default) { " [$default]" } else { '' }
+  $v = Read-Host "$q$s"
+  if ([string]::IsNullOrWhiteSpace($v)) { return $default } else { return $v.Trim() }
+}
+function Ask-Required ($q, $default) {
+  while ($true) { $v = Ask $q $default; if ($v) { return $v }; Warn 'A value is required.' }
+}
+function Ask-Secret ($q) {
+  $ss = Read-Host -AsSecureString $q
+  $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)
+  try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+}
+function Confirm-Yes ($q) { $a = Read-Host "$q [Y/n]"; return -not ($a -match '^(n|no)$') }
+function Confirm-No ($q) { $a = Read-Host "$q [y/N]"; return ($a -match '^(y|yes)$') }
+
+# ------------------------------------------------------------------ checks
+$me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Die 'Run this from an elevated PowerShell (Run as administrator).'
+}
+if ($PSVersionTable.PSVersion.Major -lt 5) { Die "Windows PowerShell 5.1 or later is required (found $($PSVersionTable.PSVersion))." }
+$release = 0
+try { $release = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop).Release } catch { }
+if ($release -lt 461808) {
+  Die '.NET Framework 4.7.2 or later is required (Windows 10 1803+, Windows 11 and Server 2019+ have it). Install it from Windows Update, then re-run.'
+}
+
+$bundle = Split-Path -Parent $PSScriptRoot
+$src = Join-Path $bundle 'agentic-fleet'
+$codeDir = Join-Path $env:ProgramFiles 'agentic-fleet'
+$dataDir = Join-Path $env:ProgramData 'agentic-fleet'
+$taskPoll = 'Agentic Fleet Poll'
+$script:copyLlmCa = $null
+$taskExec = 'Agentic Fleet Exec'
+
+# The shared module (ACL helpers, settings) from the bundle being installed.
+if (-not (Test-Path -LiteralPath (Join-Path $src 'AgenticFleet.psm1'))) { Die "the bundle is incomplete: $src\AgenticFleet.psm1 not found. Unpack windows-node.zip and run from it." }
+Import-Module (Join-Path $src 'AgenticFleet.psm1') -Force
+$paths = Get-FleetPaths
+
+# ------------------------------------------------------------------ uninstall
+if ($Uninstall) {
+  foreach ($t in @($taskPoll, $taskExec)) {
+    if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+      Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+      Unregister-ScheduledTask -TaskName $t -Confirm:$false; Info "removed scheduled task $t"
+    }
+  }
+  if (Test-Path -LiteralPath $codeDir) { Remove-Item -LiteralPath $codeDir -Recurse -Force; Info "removed $codeDir" }
+  if ((Test-Path -LiteralPath $dataDir) -and (Confirm-No "Also delete $dataDir (settings, certificates, secrets, reports, logs) and the node key? The node would have to enroll again.")) {
+    Remove-Item -LiteralPath $dataDir -Recurse -Force
+    Remove-FleetKey
+    Info "removed $dataDir and the node key"
+  } else { Info "kept $dataDir" }
+  Info 'Agentic Fleet node removed.'
+  exit 0
+}
+
+Log 'Agentic Security Fleet v0.2 - Windows node installer'
+
+# ------------------------------------------------------------------ older installs
+$old = @()
+foreach ($t in @('agentic-fleet-node-mcp', 'openclaw-node-mcp')) { if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { $old += "scheduled task $t" } }
+foreach ($r in @('Agentic Fleet node MCP 8771', 'OpenClaw node MCP 8771')) { if (Get-NetFirewallRule -DisplayName $r -ErrorAction SilentlyContinue) { $old += "firewall rule '$r'" } }
+$oldExec = Join-Path $env:ProgramFiles 'agentic-fleet-exec'
+if (Test-Path -LiteralPath $oldExec) { $old += "Node.js executor in $oldExec" }
+if ($old.Count) {
+  Warn 'Found pieces of an earlier (Node.js or OpenClaw based) node install:'
+  $old | ForEach-Object { Write-Host "    - $_" }
+  if (Confirm-Yes 'Remove them? (v0.2 nodes need no inbound port and no Node.js)') {
+    foreach ($t in @('agentic-fleet-node-mcp', 'openclaw-node-mcp', $taskExec)) {
+      if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $t -Confirm:$false }
+    }
+    foreach ($r in @('Agentic Fleet node MCP 8771', 'OpenClaw node MCP 8771')) { Remove-NetFirewallRule -DisplayName $r -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $oldExec) { Remove-Item -LiteralPath $oldExec -Recurse -Force }
+    Info 'earlier node pieces removed. OpenClaw itself, if still installed, can be removed with: openclaw uninstall'
+  }
+}
+
+# ------------------------------------------------------------------ settings
+$existing = Test-Path -LiteralPath $paths.Config
+$cfg = Read-FleetConfig
+$enrolled = Test-Path -LiteralPath (Join-Path $paths.Tls 'node.crt')
+$keepSettings = $false
+if ($existing) {
+  Info "existing node settings found in $($paths.Config)"
+  @"
+    Node host name : $($cfg.hostname)
+    Poll URL       : $($cfg.poll_url)
+    Report URL     : $($cfg.report_url)
+    Model          : $($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)
+    Enrolled       : $(if ($enrolled) { 'yes' } else { 'no' })
+"@ | Write-Host
+  $keepSettings = Confirm-Yes 'Keep these settings? (No asks for each one again)'
+}
+
+$secretsDir = $paths.Secrets
+if (-not $keepSettings) {
+  $hostDefault = if ($cfg.hostname) { $cfg.hostname } else { $env:COMPUTERNAME }
+  $nodeHost = Ask-Required "This node's host name, exactly as the SIEM reports it (host.name)" $hostDefault
+  $orchDefault = ''
+  if ($cfg.poll_url) { try { $orchDefault = ([Uri]$cfg.poll_url).Host } catch { } }
+  Write-Host '    Use the orchestrator name or IP address that its certificate lists (the installer printed it).'
+  $orch = Ask-Required 'Orchestrator host name or IP address' $orchDefault
+  $cfg.hostname = $nodeHost
+  $cfg.registration_url = "https://${orch}:8772/register"
+  $cfg.poll_url = "https://${orch}:8773/poll"
+  $cfg.report_url = "https://${orch}:8770/mcp"
+
+  Write-Host ''
+  Write-Host '    Model for investigations on this node. Prompts carry command lines, user names and addresses,'
+  Write-Host '    so the URL must be https:// unless the model runs on this machine.'
+  $backend = (Ask 'Model backend (ollama, openai, anthropic, litellm, gemini)' $cfg.LLM_BACKEND).ToLowerInvariant()
+  while (@('ollama', 'openai', 'anthropic', 'litellm', 'gemini') -notcontains $backend) { Warn 'Unknown backend.'; $backend = (Ask 'Model backend' 'ollama').ToLowerInvariant() }
+  $urlDefaults = @{ ollama = 'http://localhost:11434'; openai = 'https://api.openai.com/v1'; anthropic = 'https://api.anthropic.com'; litellm = ''; gemini = 'https://generativelanguage.googleapis.com/v1beta' }
+  $urlDefault = if ($cfg.LLM_URL -and $backend -eq $cfg.LLM_BACKEND) { $cfg.LLM_URL } else { $urlDefaults[$backend] }
+  while ($true) {
+    $url = Ask-Required 'Model URL' $urlDefault
+    try { Assert-FleetUrl -Name 'Model URL' -Url $url -What 'prompts'; break } catch { Warn $_.Exception.Message }
+  }
+  $modelDefault = if ($cfg.LLM_MODEL -and $backend -eq $cfg.LLM_BACKEND) { $cfg.LLM_MODEL } elseif ($backend -eq 'ollama') { 'gemma4:31b' } else { '' }
+  $cfg.LLM_BACKEND = $backend; $cfg.LLM_URL = $url
+  $cfg.LLM_MODEL = Ask-Required 'Model name' $modelDefault
+  Write-Host '    Model endpoint certificate: "fleet" if it is behind deploy/setup-ollama-tls.sh (fleet CA),'
+  Write-Host '    a CA file path for another private CA, or blank for a public endpoint (Windows trusted roots).'
+  $caDefault = if ($cfg.LLM_CA_CERT -eq (Join-Path $paths.Tls 'ca.crt')) { 'fleet' } else { $cfg.LLM_CA_CERT }
+  $ca = Ask 'Model CA (fleet, a file path, or blank)' $caDefault
+  if ($ca -eq 'fleet') {
+    $cfg.LLM_CA_CERT = Join-Path $paths.Tls 'ca.crt'
+  } elseif ($ca) {
+    if (-not (Test-Path -LiteralPath $ca)) { Die "file not found: $ca" }
+    $caDest = Join-Path $paths.Tls 'llm-ca.crt'
+    $cfg.LLM_CA_CERT = $caDest
+    $script:copyLlmCa = (Resolve-Path -LiteralPath $ca).Path
+  } else { $cfg.LLM_CA_CERT = '' }
+}
+
+$needKey = @('openai', 'anthropic', 'litellm', 'gemini') -contains $cfg.LLM_BACKEND
+$haveKey = Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')
+$newApiKey = $null
+if ($needKey -and (-not $haveKey -or -not $keepSettings)) {
+  $prompt = if ($haveKey) { 'Model API key (blank keeps the current one)' } else { 'Model API key' }
+  while ($true) { $newApiKey = Ask-Secret $prompt; if ($newApiKey -or $haveKey) { break }; Warn "The $($cfg.LLM_BACKEND) backend needs an API key." }
+}
+
+$tokenFile = Join-Path $secretsDir 'report-ingest.token'
+$newToken = $null
+if (-not (Test-Path -LiteralPath $tokenFile) -or -not $keepSettings) {
+  while ($true) {
+    $p = if (Test-Path -LiteralPath $tokenFile) { 'Report-ingest token from the orchestrator (blank keeps the current one)' } else { 'Report-ingest token from the orchestrator' }
+    $newToken = Ask-Secret $p
+    if ($newToken -or (Test-Path -LiteralPath $tokenFile)) { break }
+    Warn 'The token is required to submit reports.'
+  }
+}
+
+$doEnroll = (-not $enrolled) -or $Reenroll -or (-not $keepSettings -and (Confirm-No 'Enroll this node again (new key and certificate)?'))
+$enrollSecret = $null; $caFile = $null; $pin = $null
+if ($doEnroll) {
+  Write-Host ''
+  Write-Host '    Enrollment. The registration server is verified before the secret is sent: give the fleet CA'
+  Write-Host '    file (ca.crt from the orchestrator) or the server fingerprint the orchestrator installer printed.'
+  $v = Ask-Required 'Fleet CA file path, or the fingerprint (sha256:AA:BB:...)' ''
+  if ($v -match '^(sha256:)?([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$' -or $v -match '^(sha256:)?[0-9A-Fa-f]{64}$') { $pin = $v }
+  elseif (Test-Path -LiteralPath $v) { $caFile = (Resolve-Path -LiteralPath $v).Path }
+  else { Die "not a file and not a SHA-256 fingerprint: $v" }
+  $enrollSecret = Ask-Secret 'Enrollment secret from the orchestrator (sudo cat /etc/agentic-fleet/enrollment.secret)'
+  if (-not $enrollSecret) { Die 'the enrollment secret is required' }
+}
+
+# Remediation executor: always installed. Its key is required (one per node,
+# made on the orchestrator); re-runs keep it.
+$execKeyFile = Join-Path $paths.Exec 'approval.key'
+$newExecKey = $null
+$haveExecKey = Test-Path -LiteralPath $execKeyFile
+if (-not $haveExecKey -or -not $keepSettings) {
+  while ($true) {
+    $p = "Remediation key for $($cfg.hostname) (on the orchestrator: sudo cat /etc/agentic-fleet/exec-keys/$($cfg.hostname).key)"
+    if ($haveExecKey) { $p += ' (blank keeps the current one)' }
+    $newExecKey = Ask-Secret $p
+    if (-not $newExecKey -and $haveExecKey) { break }
+    if ($newExecKey -match '^[0-9a-fA-F]{64,}$') { break }
+    Warn 'The remediation key is at least 64 hex characters. Create it on the orchestrator first (its installer printed the command).'
+  }
+}
+$wasLive = ($cfg.EXEC_LIVE -eq $true) -or ([string]$cfg.EXEC_LIVE -eq '1')
+$execLive = $wasLive
+if ($ExecDryRun) { $execLive = $false }
+if ($ExecLive -and -not $wasLive) {
+  Warn 'LIVE: actions approved on the orchestrator will run (firewall blocks, taskkill, service disable).'
+  $execLive = Confirm-No 'Make the remediation executor live?'
+}
+$cfg.EXEC_LIVE = $execLive
+
+Write-Host ''
+Log 'Review'
+@"
+    Node host name   : $($cfg.hostname)
+    Orchestrator     : $($cfg.poll_url) (poll), $($cfg.report_url) (reports)
+    Model            : $($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)
+    Enroll           : $(if ($doEnroll) { 'yes' } else { 'no (already enrolled)' })
+    Executor         : $(if ($execLive) { 'LIVE (approved actions run)' } else { 'dry-run (approved actions are logged, not run)' })
+    Code             : $codeDir
+    Data             : $dataDir
+"@ | Write-Host
+if (-not (Confirm-Yes 'Proceed?')) { Die 'aborted' }
+
+# ------------------------------------------------------------------ files
+Log "Installing the node code in $codeDir"
+foreach ($t in @($taskPoll, $taskExec)) { if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue } }
+if (-not (Test-Path -LiteralPath $codeDir)) { New-Item -ItemType Directory -Path $codeDir | Out-Null }
+Set-FleetAdminOnlyAcl $codeDir -ReadUsers
+Get-ChildItem -LiteralPath $codeDir -File | Remove-Item -Force
+Copy-Item -Path (Join-Path $src '*') -Destination $codeDir -Recurse -Force
+Get-ChildItem -LiteralPath $codeDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+(Get-Content -LiteralPath (Join-Path $bundle 'VERSION') -ErrorAction SilentlyContinue) | Set-Content -LiteralPath (Join-Path $codeDir 'VERSION') -ErrorAction SilentlyContinue
+
+Log "Writing settings and secrets in $dataDir"
+foreach ($d in @($paths.Root, $paths.Tls, $paths.Secrets, $paths.Spool, $paths.Logs, $paths.Exec)) {
+  if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+}
+Set-FleetAdminOnlyAcl $paths.Root
+$utf8 = Get-FleetUtf8
+if ($script:copyLlmCa) { Copy-Item -LiteralPath $script:copyLlmCa -Destination $cfg.LLM_CA_CERT -Force }
+$out = [ordered]@{}
+foreach ($p in $cfg.PSObject.Properties) { $out[$p.Name] = $p.Value }
+[System.IO.File]::WriteAllText($paths.Config, (ConvertTo-FleetJson $out -Pretty), $utf8)
+if ($newToken) { [System.IO.File]::WriteAllText($tokenFile, $newToken, $utf8) }
+if ($newApiKey) { [System.IO.File]::WriteAllText((Join-Path $secretsDir 'llm-api.key'), $newApiKey, $utf8) }
+if ($newExecKey) { [System.IO.File]::WriteAllText($execKeyFile, $newExecKey.ToLowerInvariant(), $utf8) }
+$newToken = $null; $newApiKey = $null; $newExecKey = $null
+
+# ------------------------------------------------------------------ enrollment
+if ($doEnroll) {
+  Log 'Enrolling with the orchestrator'
+  $secretTmp = Join-Path $secretsDir 'enroll.tmp'
+  [System.IO.File]::WriteAllText($secretTmp, $enrollSecret, $utf8)
+  $enrollSecret = $null
+  try {
+    $a = @{ SecretFile = $secretTmp }
+    if ($caFile) { $a.CaFile = $caFile } else { $a.Pin = $pin }
+    if ($enrolled -or $Reenroll) { $a.NewKey = $true }
+    & (Join-Path $codeDir 'Register-FleetNode.ps1') @a
+  } catch { Die "enrollment failed: $($_.Exception.Message)" }
+  finally { Remove-Item -LiteralPath $secretTmp -Force -ErrorAction SilentlyContinue }
+  Info "enrolled as $(Get-Content -LiteralPath (Join-Path $paths.Tls 'node-uid.txt'))"
+}
+
+# ------------------------------------------------------------------ model check
+Log 'Checking the model endpoint'
+try {
+  Import-Module (Join-Path $codeDir 'FleetModel.psm1') -Force
+  $ms = Get-FleetModelSettings (Read-FleetConfig)
+  $ms.timeout = [math]::Min($ms.timeout, 180)
+  $ping = [ordered]@{ name = 'ping'; description = 'Confirms that tool calling works.'; parameters = [ordered]@{ type = 'object'; properties = [ordered]@{ ok = [ordered]@{ type = 'boolean' } } } }
+  $r = Invoke-FleetModel -Settings $ms -System 'Reply only by calling the ping tool.' -User 'Call ping with ok=true.' -Tools @($ping)
+  if (@($r.calls | Where-Object { $_.name -eq 'ping' }).Count) { Info "model $($ms.backend)/$($ms.model) answered with a tool call" }
+  else { Warn "model $($ms.backend)/$($ms.model) answered without a tool call; investigations need a model with tool calling." }
+} catch { Warn "model check failed: $($_.Exception.Message). Investigations will fail until the model is reachable; fix node.json or the API key and re-run." }
+
+# ------------------------------------------------------------------ scheduled tasks
+function Register-FleetTask ($name, $script, $description) {
+  $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $action = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$(Join-Path $codeDir $script)`"" -WorkingDirectory $codeDir
+  $trigger = New-ScheduledTaskTrigger -AtStartup
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+  $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+  Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+  Register-ScheduledTask -TaskName $name -Description $description -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null
+  Start-ScheduledTask -TaskName $name
+}
+Log "Registering the '$taskPoll' scheduled task (SYSTEM, at startup)"
+Register-FleetTask $taskPoll 'Start-FleetPoll.ps1' 'Agentic Security Fleet: polls the orchestrator and runs read-only investigations.'
+Log "Registering the '$taskExec' scheduled task (SYSTEM, $(if ($execLive) { 'LIVE' } else { 'dry-run' }), 127.0.0.1:8774)"
+Register-FleetTask $taskExec 'Start-FleetExec.ps1' 'Agentic Security Fleet: governed remediation executor (loopback only).'
+Start-Sleep -Seconds 5
+$state = (Get-ScheduledTask -TaskName $taskPoll).State
+if ($state -eq 'Running') { Info "$taskPoll is running" } else { Warn "$taskPoll state is '$state': see $($paths.Logs)\poll.log" }
+$pollLog = Join-Path $paths.Logs 'poll.log'
+if (Test-Path -LiteralPath $pollLog) { Get-Content -LiteralPath $pollLog -Tail 3 | ForEach-Object { Write-Host "    $_" } }
+
+Write-Host ''
+Info 'Windows node install complete.'
+@"
+    Logs     : $($paths.Logs)  (poll.log, investigate.log, exec.log)
+    Reports  : $($paths.Spool)
+    Settings : $($paths.Config)  (re-run this installer to change them)
+  On the orchestrator, the node appears under its host name in the Fleet tab of the SIEM AI Assistant,
+  and in: node ~/agentic-fleet/registration/queue-status.js (as the orchestrator's service user)
+"@ | Write-Host

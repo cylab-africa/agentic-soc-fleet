@@ -1,0 +1,605 @@
+# shellcheck shell=bash
+# fleet.sh — v0.2 orchestrator steps used by install-orchestrator.sh (fresh
+# install, or a re-run that upgrades an earlier v0.2-da3f643 or later install).
+# Sourced after common.sh; not meant to be executed directly.
+#
+# Callers set: REPO_ROOT. Functions set and use the globals documented at
+# each function. Every step is idempotent, so a re-run converges.
+
+FLEET_KEY_FILE=/etc/agentic-fleet/siem/fleet-kibana.apikey
+INVESTIGATOR_DIR="${INVESTIGATOR_DIR:-/opt/siem_ai_investigator}"
+
+# Sets NODE_BIN; dies unless a Node.js >= 22.5 is on PATH (node:sqlite).
+fleet_require_node() {
+  command -v node >/dev/null 2>&1 || die "Node.js not found. Install a system-wide Node.js >= 22.5 first (the queue uses the built-in node:sqlite)."
+  NODE_BIN="$(command -v node)"
+  node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=5)?0:1)' \
+    || die "Node.js $(node -v) is too old; v22.5 or later is required (node:sqlite)."
+  command -v npm >/dev/null 2>&1 || die "npm not found (it ships with Node.js)."
+}
+
+# Sets SERVICE_USER, STATE_DIR, V02_DIR, RS_DIR, T (transport source dir).
+fleet_paths() {
+  SERVICE_USER="$USER"
+  STATE_DIR="/var/lib/agentic-fleet/state"
+  V02_DIR="$HOME/agentic-fleet"
+  RS_DIR="$HOME/agentic-fleet-report-sink"
+  T="$REPO_ROOT/transport"
+}
+
+# ------------------------------------------------------------ earlier fleet names
+# A fleet installed before the rename ran as openclaw-* units with its files
+# under /etc/openclaw and friends. There is no upgrade from it: it is removed
+# and the fleet installed fresh, and its nodes enroll again with the new CA.
+# `openclaw uninstall` removes OpenClaw, not these units.
+OLD_FLEET_UNITS=(openclaw-report-sink.service openclaw-registration.service openclaw-poll.service
+                 openclaw-case-dispatch.timer openclaw-case-dispatch.service
+                 openclaw-audit.timer openclaw-audit.service)
+
+old_fleet_dirs() {
+  printf '%s\n' /etc/openclaw /var/lib/openclaw /opt/openclaw-mint "$HOME/openclaw-v02" "$HOME/openclaw-report-sink"
+}
+
+old_fleet_found() {
+  local u d
+  for u in "${OLD_FLEET_UNITS[@]}"; do [ -e "/etc/systemd/system/$u" ] && return 0; done
+  while IFS= read -r d; do [ -e "$d" ] && return 0; done < <(old_fleet_dirs)
+  return 1
+}
+
+# Stops, disables and deletes the old units (and their drop-ins); moves the old
+# directories aside to <dir>.removed-<time>, so the old CA and secrets stay
+# recoverable until the operator deletes them.
+fleet_remove_old_install() {
+  old_fleet_found || return 0
+  local u d stamp moved=()
+  warn "This host has a fleet installed under its earlier OpenClaw names. It is not upgraded: it is
+    removed, and this run installs the fleet fresh. Nodes enrolled with it must enroll again."
+  for u in "${OLD_FLEET_UNITS[@]}"; do
+    [ -e "/etc/systemd/system/$u" ] && printf '    unit  %-32s %s, %s\n' "$u" \
+      "$(systemctl is-enabled "$u" 2>/dev/null || true)" "$(systemctl is-active "$u" 2>/dev/null || true)"
+  done
+  while IFS= read -r d; do [ -e "$d" ] && printf '    dir   %s\n' "$d"; done < <(old_fleet_dirs)
+  confirm "Remove the earlier installation (units deleted, directories moved aside to *.removed-<time>)?" \
+    || die "The earlier installation must be removed first (its services hold the fleet's ports). Aborted."
+  for u in "${OLD_FLEET_UNITS[@]}"; do
+    [ -e "/etc/systemd/system/$u" ] || continue
+    sudo systemctl disable --now "$u" >/dev/null 2>&1 || true
+    sudo rm -f "/etc/systemd/system/$u"
+    sudo rm -rf "/etc/systemd/system/$u.d"
+  done
+  sudo systemctl daemon-reload
+  sudo systemctl reset-failed >/dev/null 2>&1 || true
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  while IFS= read -r d; do
+    [ -e "$d" ] || continue
+    sudo mv "$d" "$d.removed-$stamp"; moved+=("$d.removed-$stamp")
+  done < <(old_fleet_dirs)
+  info "earlier installation removed. Moved aside (delete when no longer needed; the old CA key is in"
+  info "/etc/openclaw.removed-$stamp/ca):"
+  for d in "${moved[@]}"; do info "  $d"; done
+}
+
+# ------------------------------------------------------------ SIEM AI investigator
+# investigator_env KEY -> value from the investigator's .env (empty if absent)
+investigator_env() {
+  sudo test -f "$INVESTIGATOR_DIR/.env" || return 0
+  sudo sed -n "s/^$1=//p" "$INVESTIGATOR_DIR/.env" | tail -n1 | sed 's/^["'\'']//; s/["'\'']$//'
+}
+investigator_installed() { sudo test -f "$INVESTIGATOR_DIR/.env" && sudo test -f "$INVESTIGATOR_DIR/investigate.py"; }
+# True when the installed investigator honors ANALYST_IGNORE_USERS
+investigator_current() { sudo grep -q 'ANALYST_IGNORE_USERS' "$INVESTIGATOR_DIR/siem_common.py" 2>/dev/null; }
+
+# Runs the investigator's own installer. Everything this script has already
+# asked (Elastic URLs, certificate check, superuser) is handed over as the
+# environment settings install.sh uses without prompting, so nothing is asked
+# twice; the password stays in memory (this subshell's environment only).
+# --no-test: no first correlation run during the install.
+investigator_install() {
+  log "SIEM AI investigator (siem-investigator/install.sh)"
+  info "Keep one installation per Elasticsearch cluster: a second installation"
+  info "invalidates the first one's keys."
+  fleet_superuser
+  local kca
+  kca="$(investigator_env KIBANA_CA_CERT)"
+  ( cd "$REPO_ROOT/siem-investigator"
+    export ELASTIC_SUPERUSER="$ES_SU" ELASTIC_SUPERUSER_PASSWORD="$ES_SU_PW"
+    if [ -n "${ELASTIC_URL:-}" ]; then
+      export ELASTIC_URL KIBANA_URL KIBANA_SPACE
+      if [ "${ELASTIC_TLS_INSECURE:-0}" = 1 ]; then
+        export ES_VERIFY_TLS=false
+      else
+        export ES_VERIFY_TLS=true ES_CA_CERT="${ELASTIC_CA_CERT:-none}" KIBANA_CA_CERT="${kca:-none}"
+      fi
+    fi
+    exec ./install.sh --no-test ) \
+    || die "the SIEM AI investigator installer failed; fix the error above and re-run."
+}
+
+# Offer to install, upgrade or keep the investigator. $1 = "required" makes a
+# missing installation fatal when declined.
+investigator_offer() {
+  if investigator_installed; then
+    if ! investigator_current; then
+      warn "The SIEM AI investigator in $INVESTIGATOR_DIR predates ANALYST_IGNORE_USERS. Upgrade it,
+    or the fleet's case comments will be read as analyst decisions."
+      if confirm "Upgrade the SIEM AI investigator now (recommended)?"; then investigator_install
+      else warn "Keeping the old investigator. Upgrade it before enabling case dispatch."; fi
+    elif confirm "The SIEM AI investigator is installed in $INVESTIGATOR_DIR. Run its installer again (upgrade or change settings)?"; then
+      investigator_install
+    else
+      info "keeping the existing SIEM AI investigator installation."
+    fi
+  else
+    if [ "${1:-}" = required ] && ! confirm_yes "No SIEM AI investigator in $INVESTIGATOR_DIR. Install it now (case dispatch needs it)?"; then
+      die "Case dispatch needs the SIEM AI investigator. Install it, or set INVESTIGATOR_DIR to its directory, and re-run."
+    fi
+    investigator_install
+  fi
+}
+
+# ------------------------------------------------------------ existing installation
+# The installer's answers, recorded at the end of a full install, so a re-run
+# offers them. No secrets.
+FLEET_SETTINGS=/etc/agentic-fleet/orchestrator.env
+
+fleet_installed() { [ -f /etc/systemd/system/agentic-fleet-report-sink.service ]; }
+
+# file_kv FILE KEY -> the value in a KEY=value file (empty if absent)
+file_kv() {
+  sudo test -f "$1" || return 0
+  sudo sed -n "s/^$2=//p" "$1" | tail -n1 | sed "s/^[\"']//; s/[\"']\$//"
+}
+
+# Sets DET_* from the existing installation: the recorded answers first, then
+# what the installed files show (certificate, firewall rule, dispatcher
+# settings and timer, assistant settings). Unknown values stay empty.
+fleet_detect() {
+  local cd=/etc/agentic-fleet/siem/case-dispatch.env ae=/etc/agentic-fleet/assistant/assistant.env
+  local crt=/etc/agentic-fleet/mcp-tls/orchestrator.crt san
+  DET_HOSTNAME="$(file_kv "$FLEET_SETTINGS" ORCHESTRATOR_HOSTNAME)"
+  DET_IP="$(file_kv "$FLEET_SETTINGS" ORCHESTRATOR_IP)"
+  if { [ -z "$DET_HOSTNAME" ] || [ -z "$DET_IP" ]; } && sudo test -f "$crt"; then
+    san="$(sudo openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null || true)"
+    [ -n "$DET_HOSTNAME" ] || DET_HOSTNAME="$(printf '%s' "$san" | grep -oE 'DNS:[^, ]+' | head -n1 | cut -d: -f2)"
+    [ -n "$DET_IP" ] || DET_IP="$(printf '%s' "$san" | grep -oE 'IP Address:[0-9.]+' | head -n1 | cut -d: -f2)"
+  fi
+  DET_SUBNET="$(file_kv "$FLEET_SETTINGS" FLEET_SUBNET_CIDR)"
+  if [ -z "$DET_SUBNET" ] && command -v ufw >/dev/null 2>&1; then
+    DET_SUBNET="$(sudo ufw status 2>/dev/null | awk '$1 == "8770/tcp" && $2 == "ALLOW" {print $3; exit}')"
+    [ "$DET_SUBNET" = Anywhere ] && DET_SUBNET=""
+  fi
+  DET_KIBANA_USER="$(file_kv "$FLEET_SETTINGS" FLEET_KIBANA_USER)"
+  DET_REPORTER="$(file_kv "$FLEET_SETTINGS" CASE_REPORTER)"
+  [ -n "$DET_REPORTER" ] || DET_REPORTER="$(file_kv "$cd" CASE_REPORTER)"
+  DET_EVERY="$(file_kv "$FLEET_SETTINGS" DISPATCH_EVERY_MIN)"
+  [ -n "$DET_EVERY" ] || DET_EVERY="$(sed -n 's/^OnUnitActiveSec=\([0-9]*\)min$/\1/p' \
+    /etc/systemd/system/agentic-fleet-case-dispatch.timer 2>/dev/null | head -n1)"
+  # Elastic settings: the fleet's dispatcher, else the assistant's
+  local src=""
+  if sudo test -f "$cd"; then src=$cd; elif sudo test -f "$ae"; then src=$ae; fi
+  DET_ELASTIC_URL=""; DET_KIBANA_URL=""; DET_KIBANA_SPACE=""; DET_CA=""; DET_INSECURE=""
+  if [ -n "$src" ]; then
+    DET_ELASTIC_URL="$(file_kv "$src" ELASTIC_URL)"
+    DET_KIBANA_URL="$(file_kv "$src" KIBANA_URL)"
+    DET_KIBANA_SPACE="$(file_kv "$src" KIBANA_SPACE)"
+    if [ "$src" = "$cd" ]; then
+      DET_CA="$(file_kv "$src" TLS_CA_CERT)"; DET_INSECURE="$(file_kv "$src" TLS_INSECURE)"
+    else
+      DET_CA="$(file_kv "$src" ELASTIC_CA_CERT)"; DET_INSECURE="$(file_kv "$src" ELASTIC_TLS_INSECURE)"
+    fi
+  fi
+  return 0
+}
+
+# Uses the detected Elastic settings as the answers. False when they are incomplete.
+fleet_use_detected_elastic() {
+  [ -n "${DET_ELASTIC_URL:-}" ] && [ -n "${DET_KIBANA_URL:-}" ] || return 1
+  ELASTIC_URL="$DET_ELASTIC_URL"; KIBANA_URL="$DET_KIBANA_URL"; KIBANA_SPACE="$DET_KIBANA_SPACE"
+  ELASTIC_CA_CERT="$DET_CA"; ELASTIC_TLS_INSECURE="${DET_INSECURE:-0}"
+  [ "$ELASTIC_TLS_INSECURE" = 1 ] && ELASTIC_CA_CERT=""
+  return 0
+}
+
+# Clears the Elastic answers, so fleet_prompt_elastic asks for each one again
+# (prompt() does not ask for a value that is already set).
+fleet_forget_elastic() { unset ELASTIC_URL KIBANA_URL KIBANA_SPACE; ELASTIC_CA_CERT=""; ELASTIC_TLS_INSECURE=0; }
+
+# Records the answers of a full install for the next run.
+fleet_save_settings() {
+  sudo install -m 644 -o root -g root /dev/null "$FLEET_SETTINGS.new"
+  sudo tee "$FLEET_SETTINGS.new" >/dev/null <<EOF
+# Answers of the last install-orchestrator.sh run (offered again on a re-run).
+# The services do not read this file. No secrets.
+ORCHESTRATOR_HOSTNAME=$ORCHESTRATOR_HOSTNAME
+ORCHESTRATOR_IP=$ORCHESTRATOR_IP
+FLEET_SUBNET_CIDR=$FLEET_SUBNET_CIDR
+FLEET_KIBANA_USER=$FLEET_KIBANA_USER
+CASE_REPORTER=$CASE_REPORTER
+DISPATCH_EVERY_MIN=$DISPATCH_EVERY_MIN
+EOF
+  sudo mv "$FLEET_SETTINGS.new" "$FLEET_SETTINGS"
+}
+
+# Default Elastic settings from the investigator's .env, when present.
+fleet_elastic_defaults() {
+  DEF_ELASTIC_URL="$(investigator_env ELASTIC_URL)"
+  DEF_KIBANA_URL="$(investigator_env KIBANA_URL)"
+  DEF_KIBANA_SPACE="$(investigator_env KIBANA_SPACE)"
+  DEF_CA="$(investigator_env ES_CA_CERT)"
+  if [ -n "${DET_ELASTIC_URL:-}" ]; then      # the existing fleet or assistant settings
+    DEF_ELASTIC_URL="$DET_ELASTIC_URL"; DEF_KIBANA_URL="$DET_KIBANA_URL"
+    DEF_KIBANA_SPACE="$DET_KIBANA_SPACE"; DEF_CA="$DET_CA"
+    if [ "${DET_INSECURE:-0}" = 1 ]; then DEF_TLS=3; elif [ -n "$DET_CA" ]; then DEF_TLS=1; else DEF_TLS=2; fi
+    return 0
+  fi
+  # Default certificate check: 1 = CA file, 2 = system trust, 3 = not checked
+  if [ -n "$DEF_CA" ]; then DEF_TLS=1
+  elif { investigator_env ES_VERIFY_TLS; investigator_env KIBANA_VERIFY_TLS; } | grep -qiE '^(false|0|no|off)$'; then DEF_TLS=3
+  elif investigator_installed; then DEF_TLS=2
+  elif sudo test -r /etc/elasticsearch/certs/http_ca.crt 2>/dev/null; then DEF_TLS=1; DEF_CA=/etc/elasticsearch/certs/http_ca.crt
+  else DEF_TLS=1; fi
+  return 0
+}
+
+# One-line description of the Elastic TLS choice, for the review screens
+fleet_tls_desc() {
+  if [ "${ELASTIC_TLS_INSECURE:-0}" = 1 ]; then echo "not checked (test environments only)"
+  elif [ -n "${ELASTIC_CA_CERT:-}" ]; then echo "checked with $ELASTIC_CA_CERT"
+  else echo "checked with the system's trusted CAs"; fi
+}
+
+# Elastic settings prompts, asked once and passed on to the investigator's
+# installer. Sets ELASTIC_URL, KIBANA_URL, KIBANA_SPACE, ELASTIC_CA_CERT and
+# ELASTIC_TLS_INSECURE (1: certificates not checked).
+fleet_prompt_elastic() {
+  fleet_elastic_defaults
+  prompt ELASTIC_URL "Elasticsearch URL" "${DEF_ELASTIC_URL:-https://elastic.example.edu:9200}"
+  prompt KIBANA_URL  "Kibana URL" "${DEF_KIBANA_URL:-https://kibana.example.edu:5601}"
+  prompt KIBANA_SPACE "Kibana space ID for the AI cases (press Enter for the default space)" "$DEF_KIBANA_SPACE"
+  echo
+  echo "  How should the Elasticsearch and Kibana certificates be checked?"
+  echo "    1) With a CA certificate file, such as http_ca.crt from a self-managed Elasticsearch"
+  echo "    2) With the CAs this server already trusts (public or company CA)"
+  echo "    3) Not checked (test environments only)"
+  local c=""
+  while :; do
+    read -r -p "  Choose 1, 2 or 3 [$DEF_TLS]: " c; c="${c:-$DEF_TLS}"
+    case "$c" in 1|2|3) break ;; *) warn "Type 1, 2 or 3." ;; esac
+  done
+  ELASTIC_CA_CERT=""; ELASTIC_TLS_INSECURE=0
+  case "$c" in
+    1) while :; do
+         read -r -p "  Path to the CA certificate file${DEF_CA:+ [$DEF_CA]}: " ELASTIC_CA_CERT
+         ELASTIC_CA_CERT="${ELASTIC_CA_CERT:-$DEF_CA}"
+         [ -n "$ELASTIC_CA_CERT" ] && sudo test -r "$ELASTIC_CA_CERT" && break
+         warn "Cannot read '${ELASTIC_CA_CERT}'. Copy the file to this server and give its path."
+       done ;;
+    3) ELASTIC_TLS_INSECURE=1
+       warn "Certificates will not be checked. Use this in test environments only." ;;
+  esac
+  return 0
+}
+
+# The fleet services run as $USER, which may not read the investigator's
+# certs/ directory. Copy the CA to a world-readable path they can use.
+fleet_stage_ca() {
+  [ -n "$ELASTIC_CA_CERT" ] || return 0
+  sudo test -r "$ELASTIC_CA_CERT" || die "cannot read $ELASTIC_CA_CERT"
+  if [ ! -r "$ELASTIC_CA_CERT" ] || [[ "$ELASTIC_CA_CERT" == "$INVESTIGATOR_DIR"/* ]]; then
+    sudo install -d -m 755 /etc/agentic-fleet/siem-ca
+    sudo install -m 644 "$ELASTIC_CA_CERT" /etc/agentic-fleet/siem-ca/elastic-ca.crt
+    ELASTIC_CA_CERT=/etc/agentic-fleet/siem-ca/elastic-ca.crt
+    info "Elastic CA copied to $ELASTIC_CA_CERT (readable by the fleet services)"
+  fi
+}
+
+# ------------------------------------------------------------ Elastic superuser
+# Asks once per run; kept in memory only and cleared by fleet_forget_superuser.
+fleet_superuser() {
+  [ -n "${ES_SU_PW:-}" ] && return 0
+  info "Needs an Elastic superuser credential, used only while this script runs and never written."
+  ES_SU="${ES_SU:-}"; prompt ES_SU "Elastic superuser name" "elastic"
+  prompt_secret ES_SU_PW "Elastic superuser password"
+}
+fleet_forget_superuser() { unset ES_SU_PW; }
+
+# ------------------------------------------------------------ code
+# /var/lib/agentic-fleet holds the queue/ledger (state/), the report spool and
+# the retry directories. Owned by the service account; state/ is not world-readable.
+fleet_data_dirs() {
+  sudo install -d -m 755 -o "$SERVICE_USER" -g "$SERVICE_USER" /var/lib/agentic-fleet
+  sudo install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR"
+}
+
+fleet_install_code() {
+  log "Installing the v0.2 orchestrator code in $V02_DIR"
+  fleet_data_dirs
+  mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec"
+  cp "$T/common/"{launcher,state,mcp-pin}.js "$V02_DIR/common/"
+  cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check}.js "$V02_DIR/registration/"
+  cp "$T/case-dispatch/"{case-dispatch,elastic-setup}.js "$V02_DIR/case-dispatch/"
+  cp "$T/node-exec/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
+  cat > "$V02_DIR/package.json" <<'JSON'
+{ "name": "agentic-fleet-orchestrator", "private": true, "type": "module",
+  "dependencies": { "express": "^4.19.0" } }
+JSON
+  ( cd "$V02_DIR" && npm install --omit=dev >/dev/null )
+  [ -f "$REPO_ROOT/VERSION" ] && cp "$REPO_ROOT/VERSION" "$V02_DIR/VERSION"
+  return 0
+}
+
+fleet_install_report_sink_code() {
+  log "Deploying the report-sink (transport/report-sink/server.js)"
+  mkdir -p "$RS_DIR"
+  cp "$T/report-sink/server.js" "$RS_DIR/server.js"
+  ( cd "$RS_DIR"
+    [ -f package.json ] || npm init -y >/dev/null
+    npm pkg set type=module >/dev/null
+    npm install @modelcontextprotocol/sdk express zod >/dev/null )
+  sudo mkdir -p /var/lib/agentic-fleet/reports /var/lib/agentic-fleet/dashboard-pending /var/lib/agentic-fleet/case-comment-pending
+  sudo chown -R "$SERVICE_USER:$SERVICE_USER" /var/lib/agentic-fleet
+}
+
+# ------------------------------------------------------------ fleet Kibana user + key
+# Uses ELASTIC_URL, KIBANA_URL, KIBANA_SPACE, ELASTIC_CA_CERT, FLEET_KIBANA_USER.
+fleet_elastic_key() {
+  sudo install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_USER" /etc/agentic-fleet/siem
+  if sudo test -s "$FLEET_KEY_FILE" && \
+     ! confirm "A fleet API key exists ($FLEET_KEY_FILE). Create a new one? (No keeps it)"; then
+    info "keeping $FLEET_KEY_FILE"; return 0
+  fi
+  log "Creating Kibana role fleet_case_dispatch, user $FLEET_KIBANA_USER and its API key"
+  fleet_superuser
+  local json key
+  json="$(jq -n --arg es "$ELASTIC_URL" --arg kb "$KIBANA_URL" --arg sp "$KIBANA_SPACE" \
+    --arg ca "$ELASTIC_CA_CERT" --arg u "$ES_SU" --arg p "$ES_SU_PW" --arg usr "$FLEET_KIBANA_USER" \
+    --arg ins "${ELASTIC_TLS_INSECURE:-0}" \
+    '{elastic_url:$es, kibana_url:$kb, insecure:($ins == "1"),
+      space:(if $sp == "" then null else $sp end), ca:(if $ca == "" then null else $ca end),
+      username:$u, password:$p, user:$usr}')"
+  key="$(printf '%s' "$json" | "$NODE_BIN" "$V02_DIR/case-dispatch/elastic-setup.js")" \
+    || { unset json; die "Elastic setup failed (see the message above)."; }
+  unset json
+  sudo install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" /dev/null "$FLEET_KEY_FILE"
+  printf '%s' "$key" | sudo tee "$FLEET_KEY_FILE" >/dev/null
+  unset key
+  info "API key written to $FLEET_KEY_FILE (mode 600)"
+}
+
+# List the fleet user in the investigator's ANALYST_IGNORE_USERS, so the
+# fleet's case comments never count as analyst decisions (guide Section 13.5).
+fleet_analyst_ignore() {
+  local env="$INVESTIGATOR_DIR/.env" cur
+  if ! sudo test -f "$env"; then
+    warn "No $env found. Add ANALYST_IGNORE_USERS=$FLEET_KIBANA_USER to the SIEM AI investigator's .env,
+    or the fleet's case comments will be read as analyst decisions."
+    return 0
+  fi
+  if sudo grep -q '^ANALYST_IGNORE_USERS=' "$env"; then
+    cur="$(sudo sed -n 's/^ANALYST_IGNORE_USERS=//p' "$env" | tail -n1)"
+    if ! printf '%s' "$cur" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -qxF "$FLEET_KIBANA_USER"; then
+      sudo sed -i "s|^ANALYST_IGNORE_USERS=.*|ANALYST_IGNORE_USERS=${cur:+$cur,}$FLEET_KIBANA_USER|" "$env"
+    fi
+  else
+    printf 'ANALYST_IGNORE_USERS=%s\n' "$FLEET_KIBANA_USER" | sudo tee -a "$env" >/dev/null
+  fi
+  info "SIEM AI investigator: ANALYST_IGNORE_USERS includes $FLEET_KIBANA_USER ($env)"
+}
+
+# ------------------------------------------------------------ systemd units
+# Base report-sink unit (fresh install only). Case-comment settings are in a
+# drop-in, so an upgrade adds them without touching an operator-edited unit.
+fleet_write_report_sink_unit() {
+  sudo tee /etc/systemd/system/agentic-fleet-report-sink.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet report-sink MCP server
+After=network.target
+[Service]
+User=$SERVICE_USER
+Environment=HOME=$HOME
+Environment=REPORT_INGEST_TOKEN=$REPORT_INGEST_TOKEN
+Environment=REPORT_SPOOL=/var/lib/agentic-fleet/reports
+Environment=NODE_EXTRA_CA_CERTS=/etc/agentic-fleet/mcp-tls/ca.crt
+# Optional Kibana report dashboards (off unless both are set) — see docs/10-report-dashboards.md
+#Environment=DASHBOARD_ES_URL=$ELASTIC_URL
+#Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey
+#Environment=DASHBOARD_INDEX=agentic-soc-reports
+# Optional MITRE ATT&CK mapping before shipping (needs dashboard shipping) — see docs/10:
+#Environment=ATTACK_MAP_ENABLED=1
+#Environment=ATTACK_MAP_API_URL=<LITELLM_GATEWAY_URL>/v1/chat/completions
+#Environment=ATTACK_MAP_API_KEY_FILE=/etc/agentic-fleet/mcp-tls/attack-map.apikey
+#Environment=ATTACK_MAP_MODEL=gpt-6-luna
+ExecStart=$NODE_BIN $RS_DIR/server.js
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+fleet_write_report_sink_dropin() {
+  sudo mkdir -p /etc/systemd/system/agentic-fleet-report-sink.service.d
+  sudo tee /etc/systemd/system/agentic-fleet-report-sink.service.d/case-dispatch.conf >/dev/null <<EOF
+# v0.2 case dispatch: node findings for case-dispatched tasks are posted to the
+# Kibana case as comments by the fleet user (owner of the API key below).
+[Service]
+Environment=HOME=$HOME
+Environment=DASHBOARD_PENDING_DIR=/var/lib/agentic-fleet/dashboard-pending
+Environment=CASE_COMMENT_KIBANA_URL=$KIBANA_URL
+Environment=CASE_COMMENT_APIKEY_FILE=$FLEET_KEY_FILE
+Environment=CASE_COMMENT_PENDING_DIR=/var/lib/agentic-fleet/case-comment-pending
+Environment=KIBANA_SPACE=$KIBANA_SPACE
+${ELASTIC_CA_CERT:+Environment=CASE_COMMENT_CA_CERT=$ELASTIC_CA_CERT}
+$([ "${ELASTIC_TLS_INSECURE:-0}" = 1 ] && echo "Environment=CASE_COMMENT_INSECURE_TLS=1")
+EOF
+}
+
+fleet_write_reg_poll_units() {
+  log "Writing the registration (:8772) and poll (:8773) services"
+  sudo tee /etc/systemd/system/agentic-fleet-registration.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet registration server
+After=network.target
+[Service]
+User=$SERVICE_USER
+Environment=HOME=$HOME
+Environment=REG_ENROLLMENT_SECRET_FILE=/etc/agentic-fleet/enrollment.secret
+Environment=REG_TLS_DIR=/etc/agentic-fleet/mcp-tls
+Environment=REG_CA_CERT=/etc/agentic-fleet/ca/ca.crt
+Environment=REG_CA_KEY=/etc/agentic-fleet/ca/ca.key
+ExecStart=$NODE_BIN $V02_DIR/registration/registration-server.js
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-poll.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet poll server
+After=network.target
+[Service]
+User=$SERVICE_USER
+Environment=HOME=$HOME
+Environment=POLL_TLS_DIR=/etc/agentic-fleet/mcp-tls
+ExecStart=$NODE_BIN $V02_DIR/registration/poll-server.js
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# Uses CASE_REPORTER, DISPATCH_EVERY_MIN. An existing settings file is kept,
+# so operator edits (HOST_NODE_OVERRIDES, TTLs) survive an upgrade.
+fleet_write_case_dispatch() {
+  local envf=/etc/agentic-fleet/siem/case-dispatch.env
+  log "Installing the case dispatcher (every $DISPATCH_EVERY_MIN min)"
+  if sudo test -s "$envf"; then
+    info "keeping $envf (operator settings)"
+  else
+    sudo install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" /dev/null "$envf"
+    sudo tee "$envf" >/dev/null <<EOF
+# Case dispatcher settings (transport/case-dispatch/case-dispatch.js). Each run
+# reads this file; no restart is needed after a change.
+KIBANA_URL=$KIBANA_URL
+ELASTIC_URL=$ELASTIC_URL
+KIBANA_SPACE=$KIBANA_SPACE
+FLEET_API_KEY_FILE=$FLEET_KEY_FILE
+TLS_CA_CERT=$ELASTIC_CA_CERT
+# 1 = do not verify Elastic/Kibana certificates (test environments only)
+TLS_INSECURE=${ELASTIC_TLS_INSECURE:-0}
+CASE_REPORTER=$CASE_REPORTER
+CASE_TAG=ai-investigation
+CASE_MAX_IDLE_DAYS=7
+# host.name=node-hostname pairs, for hosts whose SIEM name differs from the
+# node's enrolled hostname. Empty is the normal state.
+HOST_NODE_OVERRIDES=
+# Hours an undelivered directive waits for its node, by severity
+QUEUE_TTL_CRITICAL_H=72
+QUEUE_TTL_HIGH_H=48
+QUEUE_TTL_MEDIUM_H=24
+QUEUE_TTL_LOW_H=12
+EOF
+  fi
+  sudo tee /etc/systemd/system/agentic-fleet-case-dispatch.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet case dispatcher (AI cases -> node queue)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=$SERVICE_USER
+Environment=HOME=$HOME
+EnvironmentFile=$envf
+ExecStart=$NODE_BIN $V02_DIR/case-dispatch/case-dispatch.js
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-case-dispatch.timer >/dev/null <<EOF
+[Unit]
+Description=Run the Agentic Fleet case dispatcher every $DISPATCH_EVERY_MIN minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=${DISPATCH_EVERY_MIN}min
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Uses ORCHESTRATOR_IP. Sets PIN_FILE, PIN_ARGS.
+fleet_write_audit() {
+  PIN_FILE="$STATE_DIR/mcp-pins/report-sink.json"
+  PIN_ARGS="--url https://$ORCHESTRATOR_IP:8770/mcp --token-file /etc/agentic-fleet/mcp-tls/report-ingest.token --ca /etc/agentic-fleet/mcp-tls/ca.crt --cert /etc/agentic-fleet/mcp-tls/orchestrator.crt --key /etc/agentic-fleet/mcp-tls/orchestrator.key --pin $PIN_FILE"
+  sudo tee /etc/systemd/system/agentic-fleet-audit.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet ledger + MCP pin audit
+[Service]
+Type=oneshot
+User=$SERVICE_USER
+Environment=HOME=$HOME
+ExecStart=$NODE_BIN $V02_DIR/registration/ledger-audit.js
+ExecStart=$NODE_BIN $V02_DIR/registration/pin-check.js $PIN_ARGS
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-audit.timer >/dev/null <<'EOF'
+[Unit]
+Description=Daily Agentic Fleet audit
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Pin the report-sink's MCP tool descriptions (first time only; needs the
+# report-sink running). A changed description later fails the audit.
+fleet_pin_once() {
+  mkdir -p "$(dirname "$PIN_FILE")"
+  [ -s "$PIN_FILE" ] && { info "report-sink tools already pinned ($PIN_FILE)"; return 0; }
+  # shellcheck disable=SC2086
+  "$NODE_BIN" "$V02_DIR/registration/pin-check.js" $PIN_ARGS --write \
+    && info "pinned the report-sink tool descriptions ($PIN_FILE)" \
+    || warn "could not pin the report-sink tools; run later: $NODE_BIN $V02_DIR/registration/pin-check.js $PIN_ARGS --write"
+}
+
+fleet_install_mint() {
+  log "Installing the root-owned approval-minting tool (/opt/agentic-fleet-mint)"
+  sudo install -d -o root -g root -m 755 /opt/agentic-fleet-mint
+  sudo install -o root -g root -m 644 "$T/node-exec/"{intent,approvals,mint-approval}.js /opt/agentic-fleet-mint/
+  printf '{ "name": "agentic-fleet-mint", "private": true, "type": "module" }\n' | sudo tee /opt/agentic-fleet-mint/package.json >/dev/null
+  sudo install -d -o root -g root -m 700 /etc/agentic-fleet/exec-keys
+  [ "$(stat -c %U "$(readlink -f "$NODE_BIN")")" = root ] \
+    || warn "$NODE_BIN is not root-owned; minting runs it as root, so use a system-wide Node.js (e.g. /usr/bin/node)."
+}
+
+fleet_restart_services() {
+  sudo systemctl daemon-reload
+  sudo systemctl enable agentic-fleet-report-sink agentic-fleet-registration agentic-fleet-poll >/dev/null
+  sudo systemctl restart agentic-fleet-report-sink agentic-fleet-registration agentic-fleet-poll
+  sleep 2
+  local u
+  for u in agentic-fleet-report-sink agentic-fleet-registration agentic-fleet-poll; do
+    systemctl is-active --quiet "$u" && info "$u active" || warn "$u not active — check: journalctl -u $u -n 30"
+  done
+}
+
+# Dry run (shadow mode), then enable the timer only on confirmation.
+# FLEET_FRESH=1 (a new install): Enter enables the timer; on a re-run it does not.
+fleet_dispatch_dry_run_and_enable() {
+  log "Case dispatcher dry run (shadow mode: nothing is queued)"
+  local rc ask=confirm
+  [ "${FLEET_FRESH:-0}" = 1 ] && ask=confirm_yes
+  set +e
+  ( set -a; . /etc/agentic-fleet/siem/case-dispatch.env; set +a
+    exec "$NODE_BIN" "$V02_DIR/case-dispatch/case-dispatch.js" --dry-run )
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    warn "The dry run failed (see above). The dispatch timer is NOT enabled. Fix the settings in
+    /etc/agentic-fleet/siem/case-dispatch.env, then:  sudo systemctl enable --now agentic-fleet-case-dispatch.timer"
+  elif systemctl is-enabled --quiet agentic-fleet-case-dispatch.timer 2>/dev/null; then
+    sudo systemctl restart agentic-fleet-case-dispatch.timer
+    info "agentic-fleet-case-dispatch.timer already enabled (restarted)"
+  elif "$ask" "Enable the case dispatch timer now (queues the alerts listed above for their nodes)?"; then
+    sudo systemctl enable --now agentic-fleet-case-dispatch.timer
+    info "agentic-fleet-case-dispatch.timer enabled"
+  else
+    info "Dispatch timer not enabled. Enable it later:  sudo systemctl enable --now agentic-fleet-case-dispatch.timer"
+  fi
+}

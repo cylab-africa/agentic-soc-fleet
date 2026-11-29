@@ -14,8 +14,8 @@
 //
 // Usage:
 //   node register-node.js --url https://orch:8772/register \
-//     --secret-file /etc/openclaw/enrollment.secret \
-//     --tls-dir /etc/openclaw/mcp-tls [--hostname NAME] \
+//     --secret-file /etc/agentic-fleet/enrollment.secret \
+//     --tls-dir /etc/agentic-fleet/mcp-tls [--hostname NAME] \
 //     ( --ca /path/ca.crt | --pin sha256:AA:BB:... )
 
 import fs from 'node:fs';
@@ -30,7 +30,7 @@ function arg(name, def) {
 }
 
 const URL_       = arg('url', process.env.REG_URL);
-const TLS_DIR    = arg('tls-dir', process.env.MCP_TLS_DIR || '/etc/openclaw/mcp-tls');
+const TLS_DIR    = arg('tls-dir', process.env.MCP_TLS_DIR || '/etc/agentic-fleet/mcp-tls');
 const HOSTNAME   = arg('hostname', os.hostname());
 const SECRETFILE = arg('secret-file', process.env.REG_ENROLLMENT_SECRET_FILE);
 const CA_PATH    = arg('ca', null);

@@ -23,11 +23,11 @@ import { openState, getBindings, upsertBinding, findBindingByHostname, ledgerApp
   from '../common/state.js';
 
 const PORT       = Number(process.env.REG_PORT || 8772);
-const TLS_DIR    = process.env.REG_TLS_DIR || '/etc/openclaw/mcp-tls';
-const CA_CERT    = process.env.REG_CA_CERT || '/etc/openclaw/ca/ca.crt';
-const CA_KEY     = process.env.REG_CA_KEY  || '/etc/openclaw/ca/ca.key';
+const TLS_DIR    = process.env.REG_TLS_DIR || '/etc/agentic-fleet/mcp-tls';
+const CA_CERT    = process.env.REG_CA_CERT || '/etc/agentic-fleet/ca/ca.crt';
+const CA_KEY     = process.env.REG_CA_KEY  || '/etc/agentic-fleet/ca/ca.key';
 const CERT_DAYS  = Number(process.env.REG_CERT_DAYS || 1095);        // 3 years
-const db = openState();   // STATE_DB or ~/.openclaw/workspace/state/fleet.db
+const db = openState();   // STATE_DB or /var/lib/agentic-fleet/state/fleet.db
 
 // Enrollment secret (shared, operator-set). Read from a permission-restricted
 // file so it never appears in the unit file or the process list.

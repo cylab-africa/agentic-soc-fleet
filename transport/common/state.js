@@ -19,9 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export function defaultDbPath() {
-  return process.env.STATE_DB
-    || (process.env.HOME ? `${process.env.HOME}/.openclaw/workspace/state/fleet.db`
-                         : '/var/lib/openclaw/fleet.db');
+  return process.env.STATE_DB || '/var/lib/agentic-fleet/state/fleet.db';
 }
 
 export function openState(dbPath = defaultDbPath()) {
@@ -83,7 +81,7 @@ function importLegacyJson(db) {
           ips: v.ips || [],
           cert_fingerprint: String(v.cert_fingerprint || '').replace(/:/g, '').toLowerCase(),
           registered_at: v.registered_at || null, last_seen: v.last_seen || null,
-        }, { noExport: true });
+        });
         n++;
       }
       if (n) { ledgerAppend(db, { event: 'import-bindings', data: { count: n } }); console.log(`imported ${n} binding(s) from bindings.json`); }
@@ -100,19 +98,6 @@ function importLegacyJson(db) {
       if (n) { ledgerAppend(db, { event: 'import-queue', data: { count: n } }); console.log(`imported ${n} queued directive(s) from queue.json`); }
     }
   }
-  exportBindingsJson(db);
-}
-
-// Read-only snapshot for consumers that are shell skills (soc-alert-poll reads
-// bindings.json with jq). Regenerated in full from the DB after every change
-// and written atomically, so concurrent writers cannot lose an update in it —
-// the DB is the source of truth and the file is always a complete copy.
-export function exportBindingsJson(db) {
-  if (!db._stateDir) return;
-  const p = path.join(db._stateDir, 'bindings.json');
-  const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(getBindings(db), null, 2));
-  fs.renameSync(tmp, p);
 }
 
 // --- append-only hash-chained ledger ------------------------------------
@@ -186,7 +171,6 @@ export function upsertBinding(db, uid, b, opts = {}) {
     macs: JSON.stringify(b.macs || []), ips: JSON.stringify(b.ips || []),
     fp: b.cert_fingerprint, registered_at: b.registered_at, last_seen: b.last_seen,
   });
-  if (!opts.noExport) exportBindingsJson(db);
 }
 
 export function touchBinding(db, uid, { ips, macs, last_seen }) {
@@ -197,7 +181,6 @@ export function touchBinding(db, uid, { ips, macs, last_seen }) {
     : JSON.parse(cur.macs || '[]');
   db.prepare('UPDATE bindings SET ips=?, macs=?, last_seen=? WHERE node_uid=?')
     .run(JSON.stringify(ips || []), JSON.stringify(mergedMacs), last_seen, uid);
-  exportBindingsJson(db);
 }
 
 // --- directive queue ------------------------------------------------------
@@ -260,21 +243,7 @@ export function expireStale(db, now = new Date()) {
     ledgerAppend(db, { event: 'expire', node_uid: r.node_uid, task_id: r.id,
                        data: { enqueued_at: r.enqueued_at, expires_at: r.expires_at } });
   }
-  exportExpiredJson(db);
   return rows;
-}
-
-// Snapshot of recent expiries for the soc-alert-poll skill (jq), written
-// atomically like bindings.json. Directive text is omitted.
-export function exportExpiredJson(db, limit = 500) {
-  if (!db._stateDir) return;
-  const rows = db.prepare(`SELECT e.id, e.node_uid, b.hostname, e.enqueued_at, e.expires_at, e.expired_at
-                           FROM expired e LEFT JOIN bindings b ON b.node_uid = e.node_uid
-                           ORDER BY e.expired_at DESC LIMIT ?`).all(limit);
-  const p = path.join(db._stateDir, 'expired.json');
-  const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(rows, null, 2));
-  fs.renameSync(tmp, p);
 }
 
 // What to hand a polling node. Directives already delivered but not yet acked
@@ -308,4 +277,35 @@ export function ackDirectives(db, uid, ids) {
   let n = 0;
   for (const id of ids) n += del.run(uid, String(id)).changes;
   return n;
+}
+
+// ------------------------------------------------------------------- case tasks
+// Tasks linked to a Kibana case: written by the case dispatcher and by operator
+// directives sent from a case in the SIEM AI Assistant. The report-sink posts
+// the node's finding to the case through the case-tasks.json snapshot.
+export function ensureCaseTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS case_dispatch (
+      case_id TEXT NOT NULL, alert_id TEXT NOT NULL, task_id TEXT, dispatched_at TEXT,
+      PRIMARY KEY (case_id, alert_id));
+    CREATE TABLE IF NOT EXISTS case_tasks (
+      task_id TEXT PRIMARY KEY, case_id TEXT, node TEXT, rules TEXT, severity TEXT,
+      alerts INTEGER DEFAULT 0, first_dispatched_at TEXT, last_dispatched_at TEXT,
+      expiry_reported INTEGER DEFAULT 0);
+  `);
+}
+
+// Snapshot for the report-sink (task -> case, rules, severity), written
+// atomically (temporary file, then rename). caseUrl(id) builds the Kibana link.
+export function exportCaseTasks(db, caseUrl) {
+  const rows = db.prepare(`SELECT * FROM case_tasks
+                           WHERE last_dispatched_at >= ? ORDER BY last_dispatched_at DESC`)
+    .all(new Date(Date.now() - 30 * 86400e3).toISOString());
+  const out = {};
+  for (const r of rows) out[r.task_id] = { case_id: r.case_id, case_url: caseUrl(r.case_id),
+    node: r.node, rules: JSON.parse(r.rules || '[]'), severity: r.severity };
+  const p = path.join(db._stateDir, 'case-tasks.json');
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
+  fs.renameSync(tmp, p);
 }

@@ -1,0 +1,50 @@
+# SIEM AI investigator
+
+The SIEM AI analyst pipeline, vendored into the fleet repository so the
+orchestrator installer and the release bundles carry it. It runs on the
+orchestrator:
+
+- `correlate.py` groups new Elastic and integration alerts by host every hour and
+  asks a model for a verdict. It closes benign and false-positive alerts.
+- `investigate.py` investigates malicious and inconclusive hosts with read-only
+  query tools and opens a Kibana Security case, tagged `ai-investigation` and
+  `host:<name>`, as the user `svc-siem-investigator`.
+- `siem_common.py` is shared by both. `install.sh` installs the pipeline;
+  `siem-host-correlations.dashboard.ndjson` is its Kibana dashboard.
+
+Operation and settings are documented in the pipeline's setup guide
+(*SIEM AI Analyst Pipeline: Setup and Operations Guide*, Version 2.0).
+
+## Installing
+
+Use the orchestrator installer, which runs `install.sh` here:
+
+```bash
+./deploy/install-orchestrator.sh --mode investigator   # the pipeline only
+./deploy/install-orchestrator.sh --mode full           # the pipeline + fleet dispatch
+```
+
+`install.sh` runs as a login account that can use `sudo` (not as root), asks
+for an Elastic superuser credential that it does not store, and schedules the
+hourly job with cron.
+
+**One installation per Elasticsearch cluster.** The installer uses fixed names
+for the Elastic objects it creates (API key `correlate-runtime`, role
+`siem_investigator`, user `svc-siem-investigator` and its key
+`siem-investigator`), so a second installation on the same cluster invalidates
+the first one's keys.
+
+## With fleet dispatch
+
+In the `full` option, the case dispatcher
+([`transport/case-dispatch`](../transport/case-dispatch/README.md)) queues the
+alerts attached to the open AI cases for the security node each case names, and
+the report-sink posts the node's finding to the case as a comment under the
+fleet's own Kibana user. The installer adds that user to `ANALYST_IGNORE_USERS`
+in the pipeline's `.env`, so the fleet's comments are never read as analyst
+decisions. Only analysts close cases.
+
+## Updating the vendored copy
+
+Copy the five files over from the pipeline's source and record the change in
+`CHANGELOG.md`. Keep the file names: `install.sh` looks for them beside itself.

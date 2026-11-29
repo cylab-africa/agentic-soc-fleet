@@ -24,8 +24,8 @@ const has = (name) => process.argv.includes(`--${name}`);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const POLICY_PATH = arg('policy', process.env.REMEDIATION_POLICY || path.join(__dirname, 'policy.json'));
 const DB_PATH     = arg('db', process.env.REMEDIATION_DB
-  || (process.env.ProgramData ? `${process.env.ProgramData}\\openclaw\\exec\\remediation.db`
-                              : '/var/lib/openclaw-exec/remediation.db'));
+  || (process.env.ProgramData ? `${process.env.ProgramData}\\agentic-fleet\\exec\\remediation.db`
+                              : '/var/lib/agentic-fleet-exec/remediation.db'));
 const KEY_FILE    = arg('key-file', process.env.REMEDIATION_KEY_FILE);
 const INTENT_FILE = arg('intent', null);
 const APPROVAL    = arg('approval', null);

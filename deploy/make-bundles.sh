@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Build per-host v0.2 install bundles from a git ref, so the orchestrator and
+# nodes (which have no git) only need scp + tar/Expand-Archive.
+#
+# Usage: deploy/make-bundles.sh [ref] [outdir]
+#   ref     default: origin/v0.2-dev. "worktree" bundles the working copy,
+#           uncommitted changes included, labelled <HEAD>-dirty (for testing
+#           before a commit; never deploy a dirty bundle to production)
+#   outdir  default: ./dist
+# Produces <outdir>/v0.2-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,SHA256SUMS}
+# There is no upgrade from v0.1 or from a fleet installed before the rename:
+# install-orchestrator.sh installs v0.2 fresh, and a re-run upgrades v0.2-da3f643
+# or later.
+set -euo pipefail
+
+REF="${1:-origin/v0.2-dev}"
+OUT="${2:-dist}"
+PATHS=(transport workspace siem-investigator assistant deploy)
+WORK=$(mktemp -d)
+# Portable archives: no extended attributes, ACLs or macOS metadata (GNU tar on
+# the hosts warns "Ignoring unknown extended header keyword
+# LIBARCHIVE.xattr.com.apple.provenance" otherwise), and every file owned by
+# root, so extracting with sudo never assigns the build host's uid.
+if tar --version 2>/dev/null | grep -q bsdtar; then
+  TGZ_OPTS=(--no-xattrs --no-acls --no-mac-metadata --uid 0 --gid 0 --uname root --gname root)
+else
+  TGZ_OPTS=(--no-xattrs --no-acls --no-selinux --owner=0 --group=0 --numeric-owner)
+fi
+export COPYFILE_DISABLE=1     # macOS: no ._* AppleDouble files
+mktgz() { local out="$1"; shift; tar "${TGZ_OPTS[@]}" -czf "$out" "$@"; }
+trap 'rm -rf "$WORK"' EXIT
+if [ "$REF" = worktree ]; then
+  SHA="$(git rev-parse --short HEAD)-dirty"
+  # tracked and untracked files, minus .gitignore'd ones (node_modules, dist)
+  git ls-files -z --cached --others --exclude-standard -- "${PATHS[@]}" \
+    | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
+    | tar --null -T - -cf - | tar -x -C "$WORK"
+else
+  SHA=$(git rev-parse --short "$REF")
+  git archive "$REF" "${PATHS[@]}" | tar -x -C "$WORK"
+fi
+DEST="$OUT/v0.2-$SHA"
+T="$WORK/transport"; W="$WORK/workspace"; DP="$WORK/deploy"
+mkdir -p "$DEST"
+DEST="$(cd "$DEST" && pwd)"   # absolute: later steps cd elsewhere
+
+# --- orchestrator bundle (deploy/install-orchestrator.sh installs and upgrades) ---
+# The SOC assistant web UI is built here, so the orchestrator needs no npm for it.
+command -v npm >/dev/null 2>&1 || { echo "npm is required on the build host (SOC assistant web UI)" >&2; exit 1; }
+( cd "$WORK/assistant/web" && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null )
+I="$WORK/orchestrator-install"
+mkdir -p "$I/deploy" "$I/assistant/web"
+cp "$DP/install-orchestrator.sh" "$DP/setup-ollama-tls.sh" "$I/deploy/"
+cp -r "$DP/lib" "$I/deploy/lib"
+cp -r "$T" "$I/transport"
+cp -r "$WORK/siem-investigator" "$I/siem-investigator"
+cp -r "$WORK/assistant/backend" "$WORK/assistant/deploy" "$WORK/assistant/README.md" "$I/assistant/"
+cp -r "$WORK/assistant/web/dist" "$I/assistant/web/dist"
+echo "v0.2-$SHA" > "$I/VERSION"
+find "$I" -name node_modules -prune -exec rm -rf {} + 2>/dev/null || true
+chmod 755 "$I/deploy/"*.sh "$I/siem-investigator/install.sh"
+mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
+
+# --- Ubuntu (Linux) node ---
+# Node.js poll client, report client and the bounded investigation loop
+# (transport/node-loop/, which replaced OpenClaw in v0.2). tools-macos.js is
+# included so the same tree serves macOS nodes.
+U="$WORK/ubuntu"
+mkdir -p "$U/agentic-fleet/registration" "$U/agentic-fleet/node-mcp" "$U/agentic-fleet/node-loop" "$U/agentic-fleet/node-exec" "$U/deploy"
+cp "$T/registration/"{register-node,poll-client}.js "$U/agentic-fleet/registration/"
+cp "$T/node-mcp/report-client.js" "$U/agentic-fleet/node-mcp/"
+cp "$T/node-loop/"{investigate-node,check-model,model,tools-common,tools-linux,tools-macos}.js "$T/node-loop/loop-spec.json" "$U/agentic-fleet/node-loop/"
+cp "$T/node-exec/"{intent,gate,approvals,executor,exec-core,exec-service,exec-client}.js "$T/node-exec/policy.json" "$U/agentic-fleet/node-exec/"
+mkdir -p "$U/deploy/lib"
+cp "$DP/install-node-linux.sh" "$U/deploy/"; cp "$DP/lib/node.sh" "$U/deploy/lib/"
+chmod 755 "$U/deploy/"*.sh
+printf '{ "name": "agentic-fleet-node", "private": true, "type": "module" }\n' > "$U/agentic-fleet/package.json"
+echo "v0.2-$SHA" > "$U/VERSION"
+mktgz "$DEST/ubuntu-node.tgz" -C "$U" .
+
+# --- macOS node --- (same code; macOS installer instead of the Linux ones)
+M="$WORK/macos"
+mkdir -p "$M/deploy/lib"
+cp -R "$U/agentic-fleet" "$U/VERSION" "$M/"
+cp "$T/node-exec/pf-anchor.conf" "$M/agentic-fleet/node-exec/"   # pf rules for block_ip on macOS
+cp "$DP/install-node-macos.sh" "$M/deploy/"; cp "$DP/lib/node.sh" "$M/deploy/lib/"; chmod 755 "$M/deploy/"*.sh
+mktgz "$DEST/macos-node.tgz" -C "$M" .
+
+# --- Windows node ---
+# Windows PowerShell 5.1 only (built into Windows): no Node.js, OpenSSL or
+# OpenClaw on Windows nodes. See docs/design/v0.2-node-loop.md.
+N="$WORK/windows"
+mkdir -p "$N/agentic-fleet" "$N/deploy"
+cp "$T/windows/"*.ps1 "$T/windows/"*.psm1 "$N/agentic-fleet/"
+cp "$T/node-loop/loop-spec.json" "$T/node-exec/policy.json" "$N/agentic-fleet/"
+cp "$DP/install-node-windows.ps1" "$N/deploy/"
+echo "v0.2-$SHA" > "$N/VERSION"
+# Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI
+# code page, so non-ASCII text would be garbled: keep the scripts ASCII.
+if LC_ALL=C grep -l '[^ -~	]' "$N"/agentic-fleet/*.ps1 "$N"/agentic-fleet/*.psm1 "$N"/deploy/*.ps1 2>/dev/null; then
+  echo "non-ASCII characters in the Windows scripts above; Windows PowerShell 5.1 would misread them" >&2; exit 1
+fi
+# zip adds to an existing archive, so start a new one (no stale files from an earlier build)
+rm -f "$DEST/windows-node.zip"
+( cd "$N" && zip -qrX "$DEST/windows-node.zip" . )
+
+( cd "$DEST" && shasum -a 256 orchestrator-install.tgz ubuntu-node.tgz macos-node.tgz windows-node.zip > SHA256SUMS )
+echo "bundles for $REF ($SHA) in $DEST"
+cat "$DEST/SHA256SUMS"

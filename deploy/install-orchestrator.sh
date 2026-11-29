@@ -1,175 +1,377 @@
 #!/usr/bin/env bash
 #
 # install-orchestrator.sh — provision the Agentic SOC Fleet orchestrator on
-# Ubuntu 24.04. Follows docs/03-orchestrator-setup.md. Interactive: prompts for
-# every placeholder from docs/01-introduction.md. Does fleet setup only — it
-# does NOT install OpenClaw or configure a model provider; OpenClaw must be
-# installed and onboarded first (the script aborts via `openclaw -V` otherwise).
+# Ubuntu 24.04 (v0.2). Two installation options:
 #
-# Run from a checkout of this repository:
-#   ./deploy/install-orchestrator.sh          # run as the service user (NOT sudo); it calls sudo itself
+#   investigator  The SIEM AI investigator only: correlate.py + investigate.py,
+#                 installed by siem-investigator/install.sh. They correlate and
+#                 investigate SIEM alerts and open Kibana Security cases. No
+#                 fleet components; nothing is dispatched to security nodes.
+#
+#   full          The SIEM AI investigator plus the fleet dispatch components:
+#                 fleet CA and orchestrator certificate, report-sink (:8770),
+#                 registration (:8772) and poll (:8773) servers with the SQLite
+#                 directive queue, the case dispatcher (queues the alerts of
+#                 open AI cases for the node the case names), the daily audit
+#                 timer and the root-owned approval-minting tool.
+#
+# Either option can also install the SIEM AI Assistant web UI.
+#
+# Neither option needs OpenClaw on the orchestrator.
+#
+# This script also upgrades: re-run it from a newer bundle on a v0.2-da3f643 or
+# later install. It detects what is installed (no option menu), shows the
+# installed settings and asks once whether to keep them. It keeps the fleet CA, orchestrator certificate (unless you
+# issue a new one), enrollment secret, report-ingest token, queue, ledger and
+# enrolled nodes. A fleet installed before the rename (openclaw-* units,
+# /etc/openclaw) is not upgraded: the script offers to remove it, then installs
+# fresh, and its nodes enroll again.
+#
+# Run from the unpacked orchestrator bundle (deploy/make-bundles.sh)
+# or a copy of the repository, as the account the services will run under
+# (NOT with sudo; it calls sudo itself):
+#   ./deploy/install-orchestrator.sh                     # asks which option
+#   ./deploy/install-orchestrator.sh --mode investigator
+#   ./deploy/install-orchestrator.sh --mode full
+#   ./deploy/install-orchestrator.sh --update-assistant  # update the web UI only
+#   ./deploy/install-orchestrator.sh --remove-assistant  # remove the web UI only
+#
+# --update-assistant updates only the SIEM AI Assistant (code, web UI, units,
+# Chat settings) from this bundle. It takes every setting from the installed
+# assistant.env and keeps its certificate and Elastic key, so it asks only to
+# proceed; the investigator and the fleet are not touched.
+#
+# No password is stored. The Elastic superuser password (to create the fleet's
+# and the assistant's Elastic users and keys) is kept in memory for this run
+# only; the SIEM investigator's installer asks for its own and keeps it the
+# same way.
 #
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
 # shellcheck source=deploy/lib/common.sh
 . "$HERE/lib/common.sh"
+# shellcheck source=deploy/lib/fleet.sh
+. "$HERE/lib/fleet.sh"
+# shellcheck source=deploy/lib/assistant.sh
+. "$HERE/lib/assistant.sh"
+trap 'fleet_forget_superuser' EXIT
 
+MODE=""; REMOVE_ASSISTANT=0; UPDATE_ASSISTANT=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode) MODE="${2:?--mode needs investigator or full}"; shift 2 ;;
+    --mode=*) MODE="${1#*=}"; shift ;;
+    --remove-assistant) REMOVE_ASSISTANT=1; shift ;;
+    --update-assistant) UPDATE_ASSISTANT=1; shift ;;
+    -h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
 
-log "Agentic SOC Fleet — orchestrator installer"
+log "Agentic SOC Fleet — orchestrator installer (v0.2${REPO_ROOT:+, $(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo 'repository copy')})"
 require_ubuntu24
 require_sudo
-require_openclaw   # OpenClaw must already be installed and onboarded (model configured)
+if [ "$REMOVE_ASSISTANT" = 1 ]; then
+  [ -z "$MODE" ] && [ "$UPDATE_ASSISTANT" = 0 ] || die "--remove-assistant cannot be combined with --mode or --update-assistant"
+  [ -f /etc/systemd/system/soc-assistant.service ] || sudo test -d "$ASSISTANT_ETC" \
+    || die "The SIEM AI Assistant is not installed on this host."
+  confirm "Remove the SIEM AI Assistant web UI (its services, settings and run logs)? The investigator and the fleet are not changed." \
+    || die "aborted"
+  command -v jq >/dev/null 2>&1 || sudo apt-get install -y jq >/dev/null
+  assistant_remove
+  log "SIEM AI Assistant removed."
+  exit 0
+fi
 
-# ---------------------------------------------------------------- placeholders
-prompt SERVICE_USER          "Service account that runs OpenClaw" "${SUDO_USER:-$USER}"
-prompt ORCHESTRATOR_HOSTNAME "Orchestrator hostname (cert SAN / SIEM host.name)" "$(hostname -s)"
-prompt ORCHESTRATOR_IP       "Orchestrator IP address" "$(hostname -I 2>/dev/null | awk '{print $1}')"
-prompt ORGANIZATION          "Organization (embedded in the fleet CA subject)" "CMU-Africa"
-prompt FLEET_SUBNET_CIDR     "Fleet subnet CIDR (firewall scope)" "10.0.0.0/24"
-prompt ELASTIC_URL           "Elastic base URL (alerts indices)" "https://elastic.example.edu:9200"
-prompt_secret ELASTIC_API_KEY "Elastic API key (read-only, alerts indices)"
-prompt ALERT_POLL_SCHEDULE   "Alert-poll cron schedule" "0 * * * *"
-prompt ALERT_LOOKBACK        "First-run lookback window (before a cursor exists)" "24h"
-prompt_or_generate REPORT_INGEST_TOKEN "Report-ingest bearer token (shared with every node)"
+if [ "$UPDATE_ASSISTANT" = 1 ]; then
+  [ -z "$MODE" ] || die "--update-assistant cannot be combined with --mode"
+  sudo test -f "$ASSISTANT_ETC/assistant.env" \
+    || die "The SIEM AI Assistant is not installed on this host. Install it with --mode investigator or --mode full."
+  sudo test -s "$ASSISTANT_ETC/grant.apikey" && sudo test -s "$ASSISTANT_ETC/assistant.crt" \
+    || die "The SIEM AI Assistant's certificate or Elastic key is missing. Re-run with --mode to set it up again."
+  # Every setting from the installed assistant.env: prompt() asks nothing that is set
+  ELASTIC_URL="$(assistant_env_get ELASTIC_URL)"; KIBANA_URL="$(assistant_env_get KIBANA_URL)"
+  KIBANA_SPACE="$(assistant_env_get KIBANA_SPACE)"; ELASTIC_CA_CERT="$(assistant_env_get ELASTIC_CA_CERT)"
+  ELASTIC_TLS_INSECURE="$(assistant_env_get ELASTIC_TLS_INSECURE)"
+  ASSISTANT_PORT="$(assistant_env_get ASSISTANT_PORT)"; ANALYST_SUBNET="$(assistant_env_get ANALYST_SUBNET)"
+  NODE_BIN="$(assistant_env_get FLEET_NODE_BIN)"; [ -x "${NODE_BIN:-}" ] || NODE_BIN=""
+  [ -n "$ELASTIC_URL" ] && [ -n "$ASSISTANT_PORT" ] \
+    || die "$ASSISTANT_ETC/assistant.env lacks ELASTIC_URL or ASSISTANT_PORT. Re-run with --mode to set it up again."
+  ASSISTANT_KEEP_CREDENTIALS=1
+  investigator_installed || warn "No SIEM AI investigator in $INVESTIGATOR_DIR: Chat, Memory, Settings and Run analysis need it."
+  cat <<EOF
 
+  Update the SIEM AI Assistant from this bundle:
+    Address           : https://$(hostname -I 2>/dev/null | awk '{print $1}'):$ASSISTANT_PORT/ (analysts: ${ANALYST_SUBNET:-asked below})
+    Elasticsearch     : $ELASTIC_URL
+    Kibana            : ${KIBANA_URL:-none}${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
+    Elastic TLS       : $(fleet_tls_desc)
+    Kept              : certificate, Elastic key, tuned values in assistant.env
+    Not changed       : the SIEM AI investigator, the fleet services
+EOF
+  confirm_yes "Proceed?" || die "aborted"
+  assistant_install
+  log "SIEM AI Assistant updated."
+  exit 0
+fi
+
+# A new fleet install (no fleet services yet): some questions default to yes
+FLEET_FRESH=0; [ -f /etc/systemd/system/agentic-fleet-report-sink.service ] || FLEET_FRESH=1
+
+[ -x "$REPO_ROOT/siem-investigator/install.sh" ] || die "missing siem-investigator/install.sh — run from the complete bundle or repository."
+
+# A fleet from before the rename: removed (after confirmation), never upgraded
+fleet_remove_old_install
+
+# What is installed decides the question
+HAS_ASSISTANT=0; [ -f /etc/systemd/system/soc-assistant.service ] && HAS_ASSISTANT=1
+if [ -z "$MODE" ] && fleet_installed; then
+  echo
+  info "Found: AI investigator + fleet dispatch$([ "$HAS_ASSISTANT" = 1 ] && echo ", SIEM AI Assistant"). This run upgrades it"
+  info "in place (CA, secrets, queue, ledger and enrolled nodes are kept)."
+  info "To update only the web UI instead: ./deploy/install-orchestrator.sh --update-assistant"
+  MODE=full
+elif [ -z "$MODE" ] && investigator_installed; then
+  echo
+  info "Found: AI investigator only (no fleet dispatch)$([ "$HAS_ASSISTANT" = 1 ] && echo ", SIEM AI Assistant")."
+  if confirm "Add fleet dispatch (queue the alerts of open AI cases to security nodes)? No upgrades what is installed"; then
+    MODE=full
+  else
+    MODE=investigator
+  fi
+fi
+if [ -z "$MODE" ]; then
+  cat <<'EOF'
+
+  Which components should this orchestrator run?
+    1) AI investigator only — correlate and investigate SIEM alerts, open Kibana
+       cases. Nothing is dispatched to security nodes.
+    2) AI investigator + fleet dispatch — also queue the alerts of open AI cases
+       to the security node each case names, and post node findings to the case.
+EOF
+  read -r -p "Choose 1 or 2 [1]: " _choice
+  case "${_choice:-1}" in 1) MODE=investigator ;; 2) MODE=full ;; *) die "choose 1 or 2" ;; esac
+fi
+case "$MODE" in investigator|full) ;; *) die "--mode must be investigator or full" ;; esac
+info "installation option: $MODE"
+
+WANT_ASSISTANT=0
+if [ "$HAS_ASSISTANT" = 1 ]; then
+  confirm_yes "Update the SIEM AI Assistant web UI too?" && WANT_ASSISTANT=1
+else
+  confirm_yes "Also install the SIEM AI Assistant web UI (analysts sign in with their Elastic accounts)?" && WANT_ASSISTANT=1
+fi
+if [ "$WANT_ASSISTANT" = 0 ] && [ "$HAS_ASSISTANT" = 1 ]; then
+  warn "The SIEM AI Assistant is installed and will not be updated by this run, so its Chat may lag
+    behind the investigator. To remove it: ./deploy/install-orchestrator.sh --remove-assistant"
+fi
+
+# ================================================================ settings
+if [ "$MODE" = full ]; then
+  fleet_require_node
+  fleet_paths
+  echo
+  log "Fleet settings"
+  fleet_detect
+  KEEP=0
+  if fleet_installed && [ -n "$DET_HOSTNAME" ] && [ -n "$DET_IP" ] && [ -n "$DET_SUBNET" ] \
+     && [ -n "$DET_EVERY" ] && [ -n "$DET_ELASTIC_URL" ] && [ -n "$DET_KIBANA_URL" ]; then
+    fleet_use_detected_elastic
+    cat <<EOF
+  Settings of the installed fleet:
+    Hostname / IP     : $DET_HOSTNAME / $DET_IP
+    Fleet subnet      : $DET_SUBNET
+    Elasticsearch     : $ELASTIC_URL
+    Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
+    Elastic TLS       : $(fleet_tls_desc)
+    Fleet Kibana user : ${DET_KIBANA_USER:-svc-fleet-report-sink}
+    Case reporter     : ${DET_REPORTER:-svc-siem-investigator}
+    Dispatch interval : every $DET_EVERY min
+EOF
+    if confirm_yes "Keep these settings?"; then
+      KEEP=1
+      ORCHESTRATOR_HOSTNAME="$DET_HOSTNAME"; ORCHESTRATOR_IP="$DET_IP"; FLEET_SUBNET_CIDR="$DET_SUBNET"
+      FLEET_KIBANA_USER="${DET_KIBANA_USER:-svc-fleet-report-sink}"
+      CASE_REPORTER="${DET_REPORTER:-svc-siem-investigator}"; DISPATCH_EVERY_MIN="$DET_EVERY"
+    fi
+  fi
+  if [ "$KEEP" = 0 ]; then
+    fleet_forget_elastic
+    # Detected values are the defaults; Enter keeps each one
+    prompt ORCHESTRATOR_HOSTNAME "Orchestrator hostname (certificate SAN)" "${DET_HOSTNAME:-$(hostname -s)}"
+    prompt ORCHESTRATOR_IP       "Orchestrator IP address (certificate SAN, node URLs)" "${DET_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+    prompt FLEET_SUBNET_CIDR     "Fleet subnet CIDR (firewall scope)" "${DET_SUBNET:-10.0.0.0/24}"
+    fleet_prompt_elastic
+    prompt FLEET_KIBANA_USER     "Kibana user for the fleet's case reads and comments" "${DET_KIBANA_USER:-svc-fleet-report-sink}"
+    prompt CASE_REPORTER         "Kibana user of the SIEM AI investigator (case reporter)" "${DET_REPORTER:-svc-siem-investigator}"
+    prompt DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
+  fi
+  [[ "$DISPATCH_EVERY_MIN" =~ ^[1-9][0-9]*$ ]] || die "the dispatch interval must be a whole number of minutes"
+  if [ -s /etc/agentic-fleet/mcp-tls/report-ingest.token ]; then
+    REPORT_INGEST_TOKEN="$(cat /etc/agentic-fleet/mcp-tls/report-ingest.token)"
+    info "report-ingest token: existing token kept (nodes already use it)"
+  else
+    prompt_or_generate REPORT_INGEST_TOKEN "Report-ingest bearer token (shared with every node)" y
+  fi
+elif [ "$WANT_ASSISTANT" = 1 ]; then
+  echo
+  log "Settings for the SIEM AI Assistant"
+  fleet_detect
+  if [ "$HAS_ASSISTANT" = 1 ] && fleet_use_detected_elastic; then
+    cat <<EOF
+  Elastic settings of the installed assistant:
+    Elasticsearch     : $ELASTIC_URL
+    Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
+    Elastic TLS       : $(fleet_tls_desc)
+EOF
+    confirm_yes "Keep these settings?" || { fleet_forget_elastic; fleet_prompt_elastic; }
+  else
+    fleet_prompt_elastic
+  fi
+fi
+
+# ================================================================ review
 echo
 log "Review"
-cat <<EOF
-  Service user      : $SERVICE_USER
+if [ "$MODE" = full ]; then
+  cat <<EOF
+  Option            : AI investigator + fleet dispatch
+  Service account   : $SERVICE_USER (services run as this account)
   Hostname / IP     : $ORCHESTRATOR_HOSTNAME / $ORCHESTRATOR_IP
-  Organization      : $ORGANIZATION
-  Fleet subnet      : $FLEET_SUBNET_CIDR
-  Elastic URL       : $ELASTIC_URL
-  Poll schedule     : $ALERT_POLL_SCHEDULE   (first-run lookback: $ALERT_LOOKBACK)
-  Report-ingest tok : (set; keep this to configure each node)
+  Fleet CA          : $([ -f /etc/agentic-fleet/ca/ca.crt ] && echo "existing (/etc/agentic-fleet/ca)" || echo "none yet (asked below)")
+  Fleet subnet      : $FLEET_SUBNET_CIDR (tcp 8770, 8772-8773)
+  Elasticsearch     : $ELASTIC_URL
+  Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
+  Elastic TLS       : $(fleet_tls_desc)
+  Fleet Kibana user : $FLEET_KIBANA_USER (role fleet_case_dispatch)
+  Cases dispatched  : open/in-progress, tag ai-investigation, reporter $CASE_REPORTER
+  Dispatch interval : every $DISPATCH_EVERY_MIN min (enabled only after a dry run, if you confirm)
+  Node.js           : $(node -v) ($NODE_BIN)
+EOF
+else
+  echo "  Option            : AI investigator only (no fleet dispatch)"
+  if [ "$WANT_ASSISTANT" = 1 ]; then
+    echo "  Elasticsearch     : $ELASTIC_URL"
+    echo "  Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}"
+    echo "  Elastic TLS       : $(fleet_tls_desc)"
+  fi
+fi
+cat <<EOF
+  AI Assistant      : $([ "$WANT_ASSISTANT" = 1 ] && echo "yes (SIEM AI Assistant web UI)" || echo no)
+  AI investigator   : installed or upgraded by siem-investigator/install.sh. It receives
+                      the answers above and the superuser credential, so it asks only
+                      for its own settings (model backend, limits, hourly schedule)
 EOF
 confirm "Proceed with installation?" || die "aborted"
 
-# ------------------------------------------------- apt prerequisites
+# ================================================================ AI investigator
+if [ "$MODE" = full ]; then investigator_offer required; else investigator_offer; fi
+
+if [ "$MODE" = investigator ]; then
+  if [ "$WANT_ASSISTANT" = 1 ]; then
+    sudo apt-get install -y jq openssl ufw >/dev/null
+    fleet_stage_ca
+    assistant_install
+  fi
+  echo
+  log "Orchestrator install complete (AI investigator only)."
+  cat <<EOF
+Next:
+  - Check the hourly job and its logs: /var/log/correlate.log, /var/log/investigate.log
+  - Review the AI cases in Kibana (Security > Cases, tag ai-investigation)$([ "$WANT_ASSISTANT" = 1 ] && echo " or in the SIEM AI Assistant")
+  - To dispatch the AI cases' alerts to security nodes later, re-run with --mode full.
+EOF
+  exit 0
+fi
+
+# ================================================================ full: fleet dispatch
 log "Installing apt prerequisites"
 sudo apt-get update -y
-sudo apt-get install -y curl git jq openssl ufw ca-certificates nodejs npm
+sudo apt-get install -y curl jq openssl ufw ca-certificates
+fleet_stage_ca
 
 # ------------------------------------------------- fleet CA + orchestrator cert
-if [ ! -f /etc/openclaw/ca/ca.crt ]; then
-  warn "No fleet CA found at /etc/openclaw/ca/ca.crt."
+if [ ! -f /etc/agentic-fleet/ca/ca.crt ]; then
+  warn "No fleet CA found at /etc/agentic-fleet/ca/ca.crt."
   if confirm "Create a NEW fleet CA on this host? (choose No if the CA lives on a separate provisioning host)"; then
-    sudo mkdir -p /etc/openclaw/ca && sudo chown "$USER:$USER" /etc/openclaw/ca
-    ( cd /etc/openclaw/ca && umask 077
+    ORGANIZATION="${ORGANIZATION:-}"
+    while [ -z "$ORGANIZATION" ]; do
+      prompt ORGANIZATION "Organization name for the fleet CA certificate (its subject O=)"
+    done
+    sudo mkdir -p /etc/agentic-fleet/ca && sudo chown "$USER:$USER" /etc/agentic-fleet/ca
+    ( cd /etc/agentic-fleet/ca && umask 077
       openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out ca.key
       openssl req -x509 -new -key ca.key -sha256 -days 1825 -out ca.crt \
-        -subj "/CN=OpenClaw Fleet CA/O=$ORGANIZATION" )
-    warn "Protect /etc/openclaw/ca/ca.key (mode 600, back up offline). Only ca.crt is distributed."
+        -subj "/CN=Agentic Fleet CA/O=$ORGANIZATION" )
+    warn "Protect /etc/agentic-fleet/ca/ca.key (mode 600, back up offline). Only ca.crt is distributed."
   else
-    die "Place the fleet CA (ca.crt + ca.key) in /etc/openclaw/ca on this host, or run the CA/cert step on the provisioning host and re-run with the material staged."
+    die "Place the fleet CA (ca.crt + ca.key) in /etc/agentic-fleet/ca on this host, then re-run. The registration server needs the key to sign node certificates."
   fi
 fi
-log "Issuing orchestrator certificate (serverAuth + clientAuth, SAN=$ORCHESTRATOR_IP/$ORCHESTRATOR_HOSTNAME)"
-issue_cert orchestrator "$ORCHESTRATOR_IP" "$ORCHESTRATOR_HOSTNAME"
-install_tls_material orchestrator
+[ -f /etc/agentic-fleet/ca/ca.key ] || die "/etc/agentic-fleet/ca/ca.key is missing; the registration server needs it to sign node certificates."
+if [ -f /etc/agentic-fleet/mcp-tls/orchestrator.crt ] && \
+   ! confirm "An orchestrator certificate exists. Issue a new one? (No keeps it; nodes enrolled with --pin would need the new fingerprint)"; then
+  info "keeping /etc/agentic-fleet/mcp-tls/orchestrator.crt"
+else
+  log "Issuing orchestrator certificate (serverAuth + clientAuth, SAN=$ORCHESTRATOR_IP/$ORCHESTRATOR_HOSTNAME)"
+  issue_cert orchestrator "$ORCHESTRATOR_IP" "$ORCHESTRATOR_HOSTNAME"
+  install_tls_material orchestrator
+fi
 
-# ------------------------------------------------- report-sink MCP server
-log "Deploying the report-sink MCP server (transport/report-sink/server.js)"
-RS_DIR="$HOME/openclaw-report-sink"; mkdir -p "$RS_DIR"
-cp "$REPO_ROOT/transport/report-sink/server.js" "$RS_DIR/server.js"
-( cd "$RS_DIR"
-  [ -f package.json ] || npm init -y >/dev/null
-  npm pkg set type=module >/dev/null
-  npm install @modelcontextprotocol/sdk express zod >/dev/null )
-log "Installing openclaw-report-sink.service"
-sudo tee /etc/systemd/system/openclaw-report-sink.service >/dev/null <<EOF
-[Unit]
-Description=OpenClaw report-sink MCP server
-After=network.target
-[Service]
-User=$SERVICE_USER
-Environment=REPORT_INGEST_TOKEN=$REPORT_INGEST_TOKEN
-Environment=REPORT_SPOOL=/var/lib/openclaw/reports
-Environment=NODE_EXTRA_CA_CERTS=/etc/openclaw/mcp-tls/ca.crt
-# Optional Kibana report dashboards (off unless both are set) — see docs/10-report-dashboards.md
-#Environment=DASHBOARD_ES_URL=<ELASTIC_URL>
-#Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/openclaw/mcp-tls/dashboard-ingest.apikey
-#Environment=DASHBOARD_INDEX=agentic-soc-reports
-# Optional MITRE ATT&CK mapping of each report before shipping (needs dashboard
-# shipping above; a direct, tool-less model call per report) — see docs/10:
-#Environment=ATTACK_MAP_ENABLED=1
-#Environment=ATTACK_MAP_API_URL=<LITELLM_GATEWAY_URL>/v1/chat/completions
-#Environment=ATTACK_MAP_API_KEY_FILE=/etc/openclaw/mcp-tls/attack-map.apikey
-#Environment=ATTACK_MAP_MODEL=gpt-6-luna
-#Environment=ATTACK_MAP_TIMEOUT_MS=60000
-# Override only if the orchestrator workspace is not under this service user's HOME:
-#Environment=REPORT_INFLIGHT=$HOME/.openclaw/workspace/state/inflight.json
-ExecStart=$NODE_BIN $RS_DIR/server.js
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo mkdir -p /var/lib/openclaw/reports
-sudo chown -R "$SERVICE_USER:$SERVICE_USER" /var/lib/openclaw/reports
-sudo systemctl daemon-reload
-sudo systemctl enable --now openclaw-report-sink
-sleep 1; systemctl is-active --quiet openclaw-report-sink && info "report-sink active" || warn "report-sink not active — check: journalctl -u openclaw-report-sink -n 30"
+# ------------------------------------------------- report-ingest token + enrollment secret
+sudo install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" /dev/null /etc/agentic-fleet/mcp-tls/report-ingest.token.new
+printf '%s' "$REPORT_INGEST_TOKEN" | sudo tee /etc/agentic-fleet/mcp-tls/report-ingest.token.new >/dev/null
+sudo mv /etc/agentic-fleet/mcp-tls/report-ingest.token.new /etc/agentic-fleet/mcp-tls/report-ingest.token
+if ! sudo test -s /etc/agentic-fleet/enrollment.secret; then
+  log "Creating the node enrollment secret (/etc/agentic-fleet/enrollment.secret)"
+  sudo install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" /dev/null /etc/agentic-fleet/enrollment.secret
+  openssl rand -hex 32 | sudo tee /etc/agentic-fleet/enrollment.secret >/dev/null
+else
+  info "enrollment secret: existing secret kept"
+fi
 
-# ------------------------------------------------- gateway trusts the fleet CA
-log "Wiring NODE_EXTRA_CA_CERTS into the user gateway (MCP client trust)"
-trust_ca_user_gateway
+# ------------------------------------------------- code, Elastic objects, units
+fleet_install_code
+fleet_elastic_key
+fleet_analyst_ignore
+fleet_install_report_sink_code
+fleet_write_report_sink_unit
+fleet_write_report_sink_dropin
+fleet_write_reg_poll_units
+fleet_write_case_dispatch
+fleet_write_audit
+fleet_restart_services
+fleet_pin_once
+sudo systemctl enable --now agentic-fleet-audit.timer >/dev/null
+fleet_install_mint
 
-# ------------------------------------------------- SIEM credentials
-log "Writing /etc/openclaw/siem/siem.env"
-sudo mkdir -p /etc/openclaw/siem
-sudo tee /etc/openclaw/siem/siem.env >/dev/null <<EOF
-ELASTIC_URL=$ELASTIC_URL
-ELASTIC_API_KEY=$ELASTIC_API_KEY
-HOST_NODE_OVERRIDES=
-IP_NODE_OVERRIDES=
-EXPECTED_SCANNER_IPS=
-EOF
-sudo chown "$SERVICE_USER:$SERVICE_USER" /etc/openclaw/siem/siem.env
-sudo chmod 600 /etc/openclaw/siem/siem.env
-
-# ------------------------------------------------- workspace files + poll skill
-log "Deploying orchestrator workspace files"
-WS="$HOME/.openclaw/workspace"; mkdir -p "$WS/skills/soc-alert-poll" "$WS/state"
-cp "$REPO_ROOT/workspace/orchestrator/SOUL.md"   "$WS/SOUL.md"
-cp "$REPO_ROOT/workspace/orchestrator/AGENTS.md" "$WS/AGENTS.md"
-cp "$REPO_ROOT/workspace/orchestrator/MEMORY.md" "$WS/MEMORY.md"
-sed "s/now-<ALERT_LOOKBACK>/now-$ALERT_LOOKBACK/g" \
-  "$REPO_ROOT/workspace/orchestrator/skills/soc-alert-poll/SKILL.md" \
-  > "$WS/skills/soc-alert-poll/SKILL.md"
-info "resolved <ALERT_LOOKBACK> -> now-$ALERT_LOOKBACK in the deployed poll skill."
-
-# ------------------------------------------------- register node(s)
-while confirm "Register a security node now? (needs its hostname, IP, and invoke token)"; do
-  NODE_HOST=""; NODE_IP=""; NODE_TOKEN=""
-  prompt NODE_HOST "  Node SIEM host.name (== its MCP server name)" ""
-  prompt NODE_IP   "  Node IP address" ""
-  prompt_secret NODE_TOKEN "  That node's CLIENT_INVOKE_TOKEN"
-  openclaw config set --batch-json "[{\"path\":\"mcp.servers.$NODE_HOST\",\"value\":{\"url\":\"https://$NODE_IP:8771/mcp\",\"transport\":\"streamable-http\",\"headers\":{\"Authorization\":\"Bearer $NODE_TOKEN\"},\"sslVerify\":true,\"clientCert\":\"/etc/openclaw/mcp-tls/orchestrator.crt\",\"clientKey\":\"/etc/openclaw/mcp-tls/orchestrator.key\",\"toolFilter\":{\"exclude\":[\"remediate\"]}}}]"
-  info "registered node '$NODE_HOST'."
-done
-
-# ------------------------------------------------- firewall
-log "Firewall: allow $FLEET_SUBNET_CIDR -> tcp/8770 (report sink)"
+log "Firewall: allow $FLEET_SUBNET_CIDR -> tcp/8770 (report-sink), tcp/8772-8773 (registration, poll)"
 sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8770 proto tcp || warn "ufw rule not applied (is ufw enabled?)"
+sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8772:8773 proto tcp || warn "ufw rule not applied (is ufw enabled?)"
 
-# ------------------------------------------------- schedule the poll
-log "Scheduling the SIEM alert poll ($ALERT_POLL_SCHEDULE)"
-openclaw cron add --name "SIEM alert poll" --cron "$ALERT_POLL_SCHEDULE" \
-  --agent main --session isolated \
-  --message "Load the soc-alert-poll skill and run one polling cycle." || \
-  warn "cron add failed; add it manually per docs/03-orchestrator-setup.md."
+fleet_save_settings
+fleet_dispatch_dry_run_and_enable
+[ "$WANT_ASSISTANT" = 1 ] && assistant_install
+fleet_forget_superuser
 
-# ------------------------------------------------- restart gateway
-log "Restarting the OpenClaw gateway"
-restart_user_gateway
+if command -v openclaw >/dev/null 2>&1 || [ -x "$HOME/.npm-global/bin/openclaw" ]; then
+  warn "OpenClaw is installed on this host. It is not needed for dispatch. If it still schedules
+    the soc-alert-poll job, disable it (openclaw cron disable <job-id>), or alerts are dispatched twice."
+fi
 
 echo
-log "Orchestrator install complete."
+log "Orchestrator install complete (AI investigator + fleet dispatch)."
+FP="$(openssl x509 -in /etc/agentic-fleet/mcp-tls/orchestrator.crt -noout -fingerprint -sha256 | cut -d= -f2)"
 cat <<EOF
 Next:
-  - Keep the report-ingest token to configure each node.
-  - Verify node trust once nodes are up:  openclaw mcp probe --json
-  - Test the poll:                        openclaw cron run <JOB_ID>   (see: openclaw cron list)
-  - Confirm the cursor advances:          cat ~/.openclaw/workspace/state/alert-cursor.json | jq
+  - Give each node, over a trusted channel: the report-ingest token, the enrollment
+    secret (sudo cat /etc/agentic-fleet/enrollment.secret) and the fleet CA
+    (/etc/agentic-fleet/ca/ca.crt) or this server fingerprint: $FP
+  - Enroll each node with its installer; enrolled nodes appear in:
+      node $V02_DIR/registration/queue-status.js
+  - Per-node remediation keys (one per node, root-only):
+      sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key'
+  - Watch dispatch:  journalctl -u agentic-fleet-case-dispatch -n 30
+  - Node findings appear on each case as comments by $FLEET_KIBANA_USER.
 EOF

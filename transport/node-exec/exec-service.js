@@ -10,8 +10,13 @@
 // policy gate, digest-bound HMAC approval, single-use consumption, then argv.
 //
 // Endpoint:
-//   Linux    systemd socket activation (fd 3; /run/openclaw-exec.sock, mode
+//   Linux    systemd socket activation (fd 3; /run/agentic-fleet-exec.sock, mode
 //            0660, group = <NODE_USER>'s group), or --listen <path>.
+//   macOS    Unix socket (default /var/run/agentic-fleet/exec.sock, in a root-owned
+//            0755 directory the service creates), started by
+//            the LaunchDaemon agentic-fleet.exec; EXEC_SOCKET_GID and
+//            EXEC_SOCKET_MODE set its group and mode (the installer uses the
+//            admin group, 0660).
 //   Windows  TCP on 127.0.0.1 (--listen <port>, default 8774). Loopback only.
 // The endpoint is not the security boundary: any request needs an approval
 // minted with the remediation key, which only this service and the
@@ -24,12 +29,13 @@
 // Config (flags override env):
 //   --policy   EXEC_POLICY    default <this dir>/policy.json
 //   --key-file EXEC_KEY_FILE  default $CREDENTIALS_DIRECTORY/approval-key
-//   --db       EXEC_DB        default /var/lib/openclaw-exec/remediation.db
-//                             (Windows: %ProgramData%\openclaw\exec\remediation.db)
+//   --db       EXEC_DB        default /var/lib/agentic-fleet-exec/remediation.db
+//                             (Windows: %ProgramData%\agentic-fleet\exec\remediation.db;
+//                             macOS: /var/db/agentic-fleet-exec/remediation.db)
 //   --listen   EXEC_LISTEN    socket path or loopback port
 //   --live     EXEC_LIVE=1    actually run mapped commands (default: dry-run)
 //
-// At start-up on Linux the service refuses to run if its code, policy, key, or
+// At start-up on Linux and macOS the service refuses to run if its code, policy, key, or
 // the Node binary can be modified by a non-root user — otherwise the agent
 // could rewrite what root executes. EXEC_SKIP_OWNERSHIP_CHECK=1 disables this
 // for tests only.
@@ -40,11 +46,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadPolicy } from './gate.js';
 import { openApprovals, readKey } from './approvals.js';
-import { handle, CODES } from './exec-core.js';
+import { handle, CODES, PF_RULES } from './exec-core.js';
 
 const MAX_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10000;
 const WIN = process.platform === 'win32';
+const MAC = process.platform === 'darwin';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function arg(name, env, def) {
@@ -55,12 +62,13 @@ function arg(name, env, def) {
 const POLICY = arg('policy', 'EXEC_POLICY', path.join(__dirname, 'policy.json'));
 const KEY_FILE = arg('key-file', 'EXEC_KEY_FILE',
   process.env.CREDENTIALS_DIRECTORY ? path.join(process.env.CREDENTIALS_DIRECTORY, 'approval-key') : null);
-const DB = arg('db', 'EXEC_DB', WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'openclaw', 'exec', 'remediation.db')
-                                    : '/var/lib/openclaw-exec/remediation.db');
-const LISTEN = arg('listen', 'EXEC_LISTEN', WIN ? '8774' : null);
+const DB = arg('db', 'EXEC_DB', WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'agentic-fleet', 'exec', 'remediation.db')
+                                    : MAC ? '/var/db/agentic-fleet-exec/remediation.db'
+                                    : '/var/lib/agentic-fleet-exec/remediation.db');
+const LISTEN = arg('listen', 'EXEC_LISTEN', WIN ? '8774' : MAC ? '/var/run/agentic-fleet/exec.sock' : null);
 const LIVE = process.argv.includes('--live') || process.env.EXEC_LIVE === '1';
 
-function fatal(msg) { console.error(`openclaw-exec: ${msg}`); process.exit(1); }
+function fatal(msg) { console.error(`agentic-fleet-exec: ${msg}`); process.exit(1); }
 
 // Linux: every path root executes or trusts must be root-owned and not writable
 // by group/other, all the way up to /.
@@ -79,8 +87,10 @@ function assertRootOnly(p) {
 
 if (!KEY_FILE) fatal('no key: set --key-file / EXEC_KEY_FILE or LoadCredential=approval-key');
 if (!WIN && process.env.EXEC_SKIP_OWNERSHIP_CHECK !== '1') {
-  if (process.getuid() !== 0) fatal('must run as root (systemd unit openclaw-exec.service)');
-  for (const p of [process.execPath, __dirname, POLICY, KEY_FILE]) assertRootOnly(p);
+  if (process.getuid() !== 0) fatal(`must run as root (${MAC ? 'LaunchDaemon agentic-fleet.exec' : 'systemd unit agentic-fleet-exec.service'})`);
+  const trusted = [process.execPath, __dirname, POLICY, KEY_FILE];
+  if (MAC) trusted.push(PF_RULES);
+  for (const p of trusted) assertRootOnly(p);
 }
 
 const policy = loadPolicy(POLICY);
@@ -119,12 +129,27 @@ server.on('error', (e) => fatal(`listen failed: ${e.message}`));
 const activated = !WIN && process.env.LISTEN_FDS && Number(process.env.LISTEN_PID) === process.pid;
 const mode = LIVE ? 'LIVE' : 'dry-run';
 if (activated) {
-  server.listen({ fd: 3 }, () => console.log(`openclaw-exec listening on systemd socket (${mode})`));
+  server.listen({ fd: 3 }, () => console.log(`agentic-fleet-exec listening on systemd socket (${mode})`));
 } else if (LISTEN && /^\d+$/.test(LISTEN)) {
-  server.listen({ host: '127.0.0.1', port: Number(LISTEN) }, () => console.log(`openclaw-exec listening on 127.0.0.1:${LISTEN} (${mode})`));
+  server.listen({ host: '127.0.0.1', port: Number(LISTEN) }, () => console.log(`agentic-fleet-exec listening on 127.0.0.1:${LISTEN} (${mode})`));
 } else if (LISTEN) {
+  // The socket's directory must be root-only to write, so nobody can replace
+  // the socket (macOS clears /var/run at boot, so it is created here).
+  if (!WIN && process.env.EXEC_SKIP_OWNERSHIP_CHECK !== '1') {
+    fs.mkdirSync(path.dirname(LISTEN), { recursive: true, mode: 0o755 });
+    assertRootOnly(path.dirname(LISTEN));
+  }
   try { fs.unlinkSync(LISTEN); } catch {}
-  server.listen(LISTEN, () => console.log(`openclaw-exec listening on ${LISTEN} (${mode})`));
+  // Create the socket with no access, then open it to the configured group.
+  const oldMask = process.umask(0o177);
+  server.listen(LISTEN, () => {
+    process.umask(oldMask);
+    try {
+      if (process.env.EXEC_SOCKET_GID) fs.chownSync(LISTEN, process.getuid(), Number(process.env.EXEC_SOCKET_GID));
+      if (process.env.EXEC_SOCKET_MODE) fs.chmodSync(LISTEN, parseInt(process.env.EXEC_SOCKET_MODE, 8));
+    } catch (e) { fatal(`cannot set the socket's group or mode: ${e.message}`); }
+    console.log(`agentic-fleet-exec listening on ${LISTEN} (${mode})`);
+  });
 } else {
   fatal('no endpoint: expected systemd socket activation or --listen');
 }

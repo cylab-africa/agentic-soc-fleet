@@ -1,0 +1,736 @@
+{
+ "categories": [
+  {
+   "id": "elastic",
+   "title": "Elasticsearch and Kibana"
+  },
+  {
+   "id": "model",
+   "title": "Model"
+  },
+  {
+   "id": "triage",
+   "title": "Triage (correlate.py)"
+  },
+  {
+   "id": "investigation",
+   "title": "Investigation (investigate.py)"
+  },
+  {
+   "id": "cases",
+   "title": "Kibana cases"
+  },
+  {
+   "id": "memory",
+   "title": "Memory and analyst decisions"
+  },
+  {
+   "id": "context",
+   "title": "Host context and threat intelligence"
+  },
+  {
+   "id": "storage",
+   "title": "Data streams and files"
+  }
+ ],
+ "settings": [
+  {
+   "key": "ELASTIC_URL",
+   "category": "elastic",
+   "type": "url",
+   "default": null,
+   "description": "Elasticsearch endpoint, without a trailing slash.",
+   "required": true
+  },
+  {
+   "key": "ELASTIC_API_KEY",
+   "category": "elastic",
+   "type": "secret",
+   "default": null,
+   "description": "Runtime API key of the triage stage (correlate-runtime), created by install.sh.",
+   "managed": true
+  },
+  {
+   "key": "INVESTIGATE_API_KEY",
+   "category": "elastic",
+   "type": "secret",
+   "default": null,
+   "description": "API key of the investigator service user (svc-siem-investigator), created by install.sh.",
+   "managed": true
+  },
+  {
+   "key": "ES_VERIFY_TLS",
+   "category": "elastic",
+   "type": "bool",
+   "default": "true",
+   "description": "Check the Elasticsearch certificate. false is for test environments only."
+  },
+  {
+   "key": "ES_CA_CERT",
+   "category": "elastic",
+   "type": "path",
+   "default": null,
+   "description": "CA certificate file for Elasticsearch, when it is not signed by a public CA."
+  },
+  {
+   "key": "KIBANA_URL",
+   "category": "elastic",
+   "type": "url",
+   "default": null,
+   "description": "Kibana endpoint for cases, the dashboard and Fleet. Empty: no cases."
+  },
+  {
+   "key": "KIBANA_CA_CERT",
+   "category": "elastic",
+   "type": "path",
+   "default": null,
+   "description": "CA certificate file for Kibana, only when it differs from Elasticsearch's."
+  },
+  {
+   "key": "KIBANA_VERIFY_TLS",
+   "category": "elastic",
+   "type": "bool",
+   "default": null,
+   "description": "Check the Kibana certificate. Unset: same as ES_VERIFY_TLS.",
+   "default_note": "same as ES_VERIFY_TLS"
+  },
+  {
+   "key": "KIBANA_SPACE",
+   "category": "elastic",
+   "type": "string",
+   "default": "",
+   "description": "Kibana space ID for cases. Empty: the default space."
+  },
+  {
+   "key": "ES_TIMEOUT",
+   "category": "elastic",
+   "type": "int",
+   "default": "120",
+   "description": "Seconds to wait for one Elasticsearch or Kibana request before it counts as failed.",
+   "min": 1
+  },
+  {
+   "key": "LLM_BACKEND",
+   "category": "model",
+   "type": "choice",
+   "default": "ollama",
+   "description": "Model provider.",
+   "choices": [
+    "ollama",
+    "litellm",
+    "anthropic",
+    "openai",
+    "gemini"
+   ]
+  },
+  {
+   "key": "LLM_URL",
+   "category": "model",
+   "type": "url",
+   "default": null,
+   "description": "Model endpoint. https:// unless the model runs on this server.",
+   "default_note": "depends on LLM_BACKEND (Ollama: http://localhost:11434)"
+  },
+  {
+   "key": "LLM_MODEL",
+   "category": "model",
+   "type": "string",
+   "default": null,
+   "description": "Model name.",
+   "default_note": "depends on LLM_BACKEND (Ollama: gemma4:31b)"
+  },
+  {
+   "key": "LLM_API_KEY",
+   "category": "model",
+   "type": "secret",
+   "default": null,
+   "description": "API key for hosted model providers and LiteLLM."
+  },
+  {
+   "key": "LLM_CA_CERT",
+   "category": "model",
+   "type": "path",
+   "default": null,
+   "description": "CA certificate file for the model endpoint."
+  },
+  {
+   "key": "LLM_VERIFY_TLS",
+   "category": "model",
+   "type": "bool",
+   "default": "true",
+   "description": "Check the model endpoint's certificate. false is for test environments only."
+  },
+  {
+   "key": "LLM_MAX_TOKENS",
+   "category": "model",
+   "type": "int",
+   "default": "128000",
+   "description": "Upper bound on reply length (hosted providers and LiteLLM).",
+   "min": 256
+  },
+  {
+   "key": "LLM_TIMEOUT",
+   "category": "model",
+   "type": "int",
+   "default": null,
+   "description": "Seconds to wait for one model reply.",
+   "default_note": "900 for Ollama, otherwise 300",
+   "min": 1
+  },
+  {
+   "key": "OLLAMA_NUM_CTX",
+   "category": "model",
+   "type": "int",
+   "default": "262144",
+   "description": "Ollama only: context window the model is loaded with.",
+   "min": 2048
+  },
+  {
+   "key": "MODEL_CHECK",
+   "category": "model",
+   "type": "bool",
+   "default": "true",
+   "description": "Send a small test request before each run, so a misconfigured model stops the run early."
+  },
+  {
+   "key": "MODEL_RETRIES",
+   "category": "model",
+   "type": "int",
+   "default": "1",
+   "description": "Retries after a failed model request.",
+   "min": 0
+  },
+  {
+   "key": "LOOKBACK_HOURS",
+   "category": "triage",
+   "type": "int",
+   "default": "24",
+   "description": "How far back the first run (or a reset) reads alerts.",
+   "min": 1
+  },
+  {
+   "key": "MAX_DOCS",
+   "category": "triage",
+   "type": "int",
+   "default": "1000",
+   "description": "Row limit for each query (the alert pull and each host's linked events).",
+   "min": 1
+  },
+  {
+   "key": "LINK_WINDOW_MINUTES",
+   "category": "triage",
+   "type": "int",
+   "default": "60",
+   "description": "Window around each alert for linked events.",
+   "min": 1
+  },
+  {
+   "key": "ALERT_STATUSES",
+   "category": "triage",
+   "type": "list",
+   "default": "open,acknowledged",
+   "description": "Alert statuses triage reads (open, acknowledged, closed)."
+  },
+  {
+   "key": "INCLUDE_BUILDING_BLOCKS",
+   "category": "triage",
+   "type": "bool",
+   "default": "false",
+   "description": "Include building block alerts (low-level rule outputs Kibana hides by default)."
+  },
+  {
+   "key": "CLOSE_BENIGN_ALERTS",
+   "category": "triage",
+   "type": "bool",
+   "default": "true",
+   "description": "Close alerts judged benign or false positive, tagged for review."
+  },
+  {
+   "key": "CLOSE_MIN_CONFIDENCE",
+   "category": "triage",
+   "type": "choice",
+   "default": "low",
+   "description": "Lowest confidence at which alerts are closed.",
+   "choices": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "key": "CORRELATE_RETRY_RUNS",
+   "category": "triage",
+   "type": "int",
+   "default": "3",
+   "description": "Runs a host is retried after a model error.",
+   "min": 1
+  },
+  {
+   "key": "INTEGRATION_ALERTS",
+   "category": "triage",
+   "type": "bool",
+   "default": "true",
+   "description": "Include alerts from integrations (network and other security products)."
+  },
+  {
+   "key": "INTEGRATION_SOURCES",
+   "category": "triage",
+   "type": "list",
+   "default": "all",
+   "description": "Integration alert sources to include, or all."
+  },
+  {
+   "key": "INTEGRATION_DELAY_MINUTES",
+   "category": "triage",
+   "type": "int",
+   "default": "2",
+   "description": "Minutes to wait for late integration alerts.",
+   "min": 0
+  },
+  {
+   "key": "INTEGRATION_ROWS_PER_HOST",
+   "category": "triage",
+   "type": "int",
+   "default": "200",
+   "description": "Integration alert groups read per host.",
+   "min": 1
+  },
+  {
+   "key": "INTEGRATION_IGNORE_RULES",
+   "category": "triage",
+   "type": "string",
+   "default": "",
+   "description": "Integration alert names that triage drops, separated by commas or semicolons; * and ? are wildcards, such as SURICATA STREAM *. Empty: none dropped."
+  },
+  {
+   "key": "CUSTOM_ALERT_SOURCES",
+   "category": "triage",
+   "type": "string",
+   "default": "",
+   "description": "Extra alert sources: label|pattern|endpoint or network|all or alerts, separated by ;."
+  },
+  {
+   "key": "ALERT_INDICES",
+   "category": "triage",
+   "type": "list",
+   "default": "logs-endpoint.alerts-*,.alerts-security.alerts-default",
+   "description": "Alert indices read by triage and investigation: Elastic Defend alerts and the Security alerts of the default space."
+  },
+  {
+   "key": "CONTEXT_INDICES",
+   "category": "triage",
+   "type": "list",
+   "default": "logs-endpoint.events.*,logs-system.security-*,logs-system.auth-*",
+   "description": "Event indices triage reads around each host's alerts for linked activity."
+  },
+  {
+   "key": "THREAT_INTEL_INDICES",
+   "category": "triage",
+   "type": "list",
+   "default": "logs-ti_*",
+   "description": "Threat-intelligence indices matched against alert indicators."
+  },
+  {
+   "key": "AUTH_INDICES",
+   "category": "triage",
+   "type": "list",
+   "default": "logs-system.security-*,logs-system.auth-*",
+   "description": "Authentication log indices."
+  },
+  {
+   "key": "ENDPOINT_EVENTS_PREFIX",
+   "category": "triage",
+   "type": "string",
+   "default": "logs-endpoint.events.",
+   "description": "Prefix of the Elastic Defend event indices."
+  },
+  {
+   "key": "MAX_INVESTIGATIONS_PER_RUN",
+   "category": "investigation",
+   "type": "int",
+   "default": "3",
+   "description": "Hosts investigated per run.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATE_MIN_CONFIDENCE",
+   "category": "investigation",
+   "type": "list",
+   "default": "high",
+   "description": "Confidence levels of malicious triage verdicts that are investigated."
+  },
+  {
+   "key": "INVESTIGATE_INCONCLUSIVE",
+   "category": "investigation",
+   "type": "bool",
+   "default": "true",
+   "description": "Also investigate inconclusive triage verdicts."
+  },
+  {
+   "key": "INVESTIGATE_LOOKBACK_HOURS",
+   "category": "investigation",
+   "type": "int",
+   "default": "24",
+   "description": "How far back investigation looks for triage reports.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATE_COOLDOWN_HOURS",
+   "category": "investigation",
+   "type": "int",
+   "default": "6",
+   "description": "Hours before the same host is investigated again.",
+   "min": 0
+  },
+  {
+   "key": "INVESTIGATE_DEFER_MAX_HOURS",
+   "category": "investigation",
+   "type": "int",
+   "default": "72",
+   "description": "Longest a qualifying report waits before it is dropped.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATE_RETRY_RUNS",
+   "category": "investigation",
+   "type": "int",
+   "default": "3",
+   "description": "Runs a failed investigation is retried.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATE_RUN_MINUTES",
+   "category": "investigation",
+   "type": "int",
+   "default": "45",
+   "description": "Time budget for one investigation run.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATION_MAX_STEPS",
+   "category": "investigation",
+   "type": "int",
+   "default": "25",
+   "description": "Model steps per investigation.",
+   "min": 2
+  },
+  {
+   "key": "INVESTIGATION_MAX_TOOL_CALLS",
+   "category": "investigation",
+   "type": "int",
+   "default": "60",
+   "description": "Queries per investigation.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATION_TOKEN_BUDGET",
+   "category": "investigation",
+   "type": "int",
+   "default": "300000",
+   "description": "Model tokens per investigation.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATION_MAX_MINUTES",
+   "category": "investigation",
+   "type": "int",
+   "default": "30",
+   "description": "Time limit per investigation.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATION_PAD_HOURS",
+   "category": "investigation",
+   "type": "int",
+   "default": "24",
+   "description": "Hours before the first alert that queries cover by default.",
+   "min": 1
+  },
+  {
+   "key": "INVESTIGATION_SCAN_HOURS",
+   "category": "investigation",
+   "type": "int",
+   "default": "24",
+   "min": 1,
+   "description": "Longest window, in hours, for one persistence_scan or timeline query; longer requests are cut to it, so a busy cluster is not overloaded."
+  },
+  {
+   "key": "INVESTIGATION_LOOKBACK_DAYS",
+   "category": "investigation",
+   "type": "int",
+   "default": "30",
+   "description": "Earliest data the queries may reach.",
+   "min": 1
+  },
+  {
+   "key": "TOOL_CALLS_PER_STEP",
+   "category": "investigation",
+   "type": "int",
+   "default": "6",
+   "description": "Queries per model step.",
+   "min": 1
+  },
+  {
+   "key": "TOOL_MAX_ROWS",
+   "category": "investigation",
+   "type": "int",
+   "default": "100",
+   "description": "Rows returned per query.",
+   "min": 1
+  },
+  {
+   "key": "TOOL_MAX_CHARS",
+   "category": "investigation",
+   "type": "int",
+   "default": "24000",
+   "description": "Characters of one query result shown to the model.",
+   "min": 2000
+  },
+  {
+   "key": "RECENT_RESULTS_CHARS",
+   "category": "investigation",
+   "type": "int",
+   "default": "60000",
+   "description": "Characters of recent results kept in each prompt.",
+   "min": 2000
+  },
+  {
+   "key": "CASES_ENABLED",
+   "category": "cases",
+   "type": "bool",
+   "default": null,
+   "description": "Open Kibana cases for investigations.",
+   "default_note": "true when KIBANA_URL is set"
+  },
+  {
+   "key": "CASE_MIN_VERDICT",
+   "category": "cases",
+   "type": "choice",
+   "default": "inconclusive",
+   "description": "Lowest verdict that opens a case.",
+   "choices": [
+    "benign",
+    "false_positive",
+    "inconclusive",
+    "likely_malicious",
+    "confirmed_malicious"
+   ]
+  },
+  {
+   "key": "CASES_ATTACH_ALERTS",
+   "category": "cases",
+   "type": "bool",
+   "default": "true",
+   "description": "Attach the host's alerts to its case."
+  },
+  {
+   "key": "CASE_REUSE_HOURS",
+   "category": "cases",
+   "type": "int",
+   "default": "72",
+   "description": "Hours in which a new investigation of the same host updates its open case instead of opening another.",
+   "min": 0
+  },
+  {
+   "key": "MEMORY_CONTEXT_DAYS",
+   "category": "memory",
+   "type": "int",
+   "default": "1",
+   "description": "Days of memory files given to the model.",
+   "min": 0
+  },
+  {
+   "key": "MEMORY_MAX_CHARS",
+   "category": "memory",
+   "type": "int",
+   "default": "30000",
+   "description": "Characters of memory given to the model.",
+   "min": 0
+  },
+  {
+   "key": "ANALYST_NOTE_DAYS",
+   "category": "memory",
+   "type": "int",
+   "default": "7",
+   "description": "Days a closed AI case counts as an analyst decision.",
+   "min": 0
+  },
+  {
+   "key": "ANALYST_IGNORE_USERS",
+   "category": "memory",
+   "type": "list",
+   "default": "",
+   "description": "Kibana users whose comments and closures are not analyst decisions (for example the fleet's svc-fleet-report-sink)."
+  },
+  {
+   "key": "FLEET_HOST_CONTEXT",
+   "category": "context",
+   "type": "bool",
+   "default": null,
+   "description": "Give the model each host's context from Elastic Fleet (criticality, env, role and owner tags, OS, policy).",
+   "default_note": "true when KIBANA_URL is set"
+  },
+  {
+   "key": "FLEET_MAX_AGENTS",
+   "category": "context",
+   "type": "int",
+   "default": "10000",
+   "description": "Fleet agents read per run.",
+   "min": 1
+  },
+  {
+   "key": "ABUSEIPDB_API_KEY",
+   "category": "context",
+   "type": "secret",
+   "default": null,
+   "description": "Enables AbuseIPDB lookups of public IP addresses."
+  },
+  {
+   "key": "VIRUSTOTAL_API_KEY",
+   "category": "context",
+   "type": "secret",
+   "default": null,
+   "description": "Enables VirusTotal lookups of public IP addresses, file hashes and domains."
+  },
+  {
+   "key": "INTERNAL_IP_RANGES",
+   "category": "context",
+   "type": "list",
+   "default": "",
+   "description": "Public addresses and CIDR ranges of your organization, never sent to reputation services."
+  },
+  {
+   "key": "INTERNAL_DOMAIN_SUFFIXES",
+   "category": "context",
+   "type": "list",
+   "default": "",
+   "description": "Domains of your organization, never sent to VirusTotal."
+  },
+  {
+   "key": "TI_IN_TRIAGE",
+   "category": "context",
+   "type": "bool",
+   "default": "false",
+   "description": "Also run reputation lookups during triage."
+  },
+  {
+   "key": "TI_TRIAGE_MAX_PER_HOST",
+   "category": "context",
+   "type": "int",
+   "default": "3",
+   "description": "Lookups per host during triage.",
+   "min": 0
+  },
+  {
+   "key": "TI_MAX_LOOKUPS_PER_RUN",
+   "category": "context",
+   "type": "int",
+   "default": "20",
+   "description": "Reputation lookups per run.",
+   "min": 0
+  },
+  {
+   "key": "TI_CACHE_HOURS",
+   "category": "context",
+   "type": "int",
+   "default": "24",
+   "description": "Hours a reputation result is reused.",
+   "min": 0
+  },
+  {
+   "key": "THREAT_INTEL_TIMEOUT",
+   "category": "context",
+   "type": "int",
+   "default": "10",
+   "description": "Seconds per reputation request.",
+   "min": 1
+  },
+  {
+   "key": "CORRELATION_INDEX",
+   "category": "storage",
+   "type": "string",
+   "default": "siem-host-correlations",
+   "description": "Data stream of triage reports. Set by install.sh; the dashboard depends on it.",
+   "managed": true
+  },
+  {
+   "key": "INVESTIGATION_INDEX",
+   "category": "storage",
+   "type": "string",
+   "default": "siem-host-investigations",
+   "description": "Data stream of investigation reports. Set by install.sh.",
+   "managed": true
+  },
+  {
+   "key": "ILM_POLICY",
+   "category": "storage",
+   "type": "string",
+   "default": "logs@lifecycle",
+   "description": "Lifecycle policy of both data streams.",
+   "managed": true
+  },
+  {
+   "key": "STATE_FILE",
+   "category": "storage",
+   "type": "path",
+   "default": null,
+   "description": "Triage checkpoint file.",
+   "default_note": ".correlate_state.json in the install directory",
+   "managed": true
+  },
+  {
+   "key": "INVESTIGATE_STATE_FILE",
+   "category": "storage",
+   "type": "path",
+   "default": null,
+   "description": "Investigation checkpoint file.",
+   "default_note": ".investigate_state.json in the install directory",
+   "managed": true
+  },
+  {
+   "key": "STANDING_NOTES_FILE",
+   "category": "storage",
+   "type": "path",
+   "default": null,
+   "description": "Standing notes file: analysts' notes from the SIEM AI Assistant, which triage and investigation read. Written only by the assistant's settings service.",
+   "default_note": ".standing_notes.json in the install directory",
+   "managed": true
+  },
+  {
+   "key": "MEMORY_FILE",
+   "category": "storage",
+   "type": "path",
+   "default": null,
+   "description": "Memory file.",
+   "default_note": "MEMORY.md in the install directory",
+   "managed": true
+  },
+  {
+   "key": "ANALYST_NOTES_FILE",
+   "category": "storage",
+   "type": "path",
+   "default": null,
+   "description": "Analyst decisions file.",
+   "default_note": ".analyst_notes.json in the install directory",
+   "managed": true
+  },
+  {
+   "key": "TI_CACHE_FILE",
+   "category": "storage",
+   "type": "path",
+   "default": null,
+   "description": "Reputation cache file.",
+   "default_note": ".ti_cache.json in the install directory",
+   "managed": true
+  },
+  {
+   "key": "PROGRESS_INTERVAL",
+   "category": "storage",
+   "type": "int",
+   "default": null,
+   "description": "Seconds between progress lines while waiting for the model.",
+   "default_note": "30 in a terminal, otherwise 0 (off)",
+   "min": 0
+  }
+ ]
+}

@@ -15,6 +15,7 @@
         "origin":            { "type": "keyword" },
         "rule_names":        { "type": "keyword" },
         "severity":          { "type": "keyword" },
+        "case_id":           { "type": "keyword" },
         "findings":          { "type": "text" },
         "findings_preview":  { "type": "text",
                                "fields": { "keyword": { "type": "keyword", "ignore_above": 320 } } },

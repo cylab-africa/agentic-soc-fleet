@@ -8,9 +8,8 @@ The orchestrator records a `node_uid` binding. All later traffic uses the
 mutual-TLS polling port (separate component). Design:
 [`docs/design/v0.2-node-fetch.md`](../../docs/design/v0.2-node-fetch.md).
 
-> Status: v0.2 work in progress on `v0.2-dev`. `soc-alert-poll` dispatches to
-> enrolled nodes through this queue; nodes not yet enrolled still get the v0.1
-> push.
+> Status: v0.2 work in progress on `v0.2-dev`. The case dispatcher
+> (`transport/case-dispatch/`) queues directives for enrolled nodes here.
 
 ## Flow
 
@@ -32,15 +31,14 @@ Runs on the orchestrator (or a host trusted to hold the fleet CA key).
 | Env | Default | Purpose |
 |---|---|---|
 | `REG_PORT` | `8772` | Listen port (server TLS). |
-| `REG_TLS_DIR` | `/etc/openclaw/mcp-tls` | Server `orchestrator.crt`/`.key`. |
-| `REG_CA_CERT` | `/etc/openclaw/ca/ca.crt` | Fleet CA cert (returned to nodes). |
-| `REG_CA_KEY` | `/etc/openclaw/ca/ca.key` | Fleet CA key (signs client certs). |
+| `REG_TLS_DIR` | `/etc/agentic-fleet/mcp-tls` | Server `orchestrator.crt`/`.key`. |
+| `REG_CA_CERT` | `/etc/agentic-fleet/ca/ca.crt` | Fleet CA cert (returned to nodes). |
+| `REG_CA_KEY` | `/etc/agentic-fleet/ca/ca.key` | Fleet CA key (signs client certs). |
 | `REG_ENROLLMENT_SECRET_FILE` | — (**required**) | File holding the shared enrollment secret. |
 | `REG_CERT_DAYS` | `1095` | Issued client-cert validity (3 years). |
-| `REG_BINDINGS` | `$HOME/.openclaw/workspace/state/bindings.json` | Binding table (atomic writes). |
 
 ```bash
-REG_ENROLLMENT_SECRET_FILE=/etc/openclaw/enrollment.secret \
+REG_ENROLLMENT_SECRET_FILE=/etc/agentic-fleet/enrollment.secret \
   node transport/registration/registration-server.js
 ```
 
@@ -51,8 +49,8 @@ No external dependencies (uses `openssl` + Node built-ins). Run once per node:
 ```bash
 node register-node.js \
   --url https://<orchestrator>:8772/register \
-  --secret-file /etc/openclaw/enrollment.secret \
-  --tls-dir /etc/openclaw/mcp-tls \
+  --secret-file /etc/agentic-fleet/enrollment.secret \
+  --tls-dir /etc/agentic-fleet/mcp-tls \
   [--hostname <name>] \
   ( --ca /path/to/ca.crt | --pin sha256:<hex> )
 ```
@@ -95,12 +93,12 @@ node reports, not the TCP source address, so NAT does not confuse routing.
 - **`enqueue-directive.js`** (orchestrator) — queues a directive for an
   enrolled `hostname` or `node_uid`: `--id`, `--ttl-hours`, `--dedup-key`
   (merge into a pending undelivered directive with the same key), `--json`.
-  `soc-alert-poll` dispatches through it.
+  The case dispatcher uses the same queue functions.
 - **`queue-status.js`** (orchestrator) — read-only view of each node's queue,
   last poll, and recent expiries.
 - **`poll-client.js`** (node) — outbound mutual-TLS poll loop: reports current
-  IP/MAC, runs each directive by spawning the local OpenClaw agent, **submits
-  the agent's report itself** via `report-client`, and acks the directive only
+  IP/MAC, runs each directive through the bounded read-only investigation
+  loop (`transport/node-loop/`), **submits the report itself** via `report-client`, and acks the directive only
   after a confirmed submit. `--once` for a single cycle; `--interval` for the loop.
   Runs at most `POLL_MAX_CONCURRENT` (default 1) investigations at once and
   reports its free `slots`, so a node returning from an outage works through
@@ -111,19 +109,19 @@ node reports, not the TCP source address, so NAT does not confuse routing.
 Delivery is **at-least-once** with idempotent directive ids: a directive stays
 queued until the node acks it, and the node tracks dispatched ids so a
 redelivery is not run twice. **Expiry:** a directive the node has not yet
-received expires at its `expires_at` (set per directive; `soc-alert-poll` uses
-72/48/24/12 h by severity), moves to the `expired` table, is ledgered, and is
-exported to `state/expired.json` for `soc-alert-poll` to report. A directive
+received expires at its `expires_at` (set per directive; the case dispatcher
+sets it by case severity), moves to the `expired` table and is ledgered;
+`queue-status.js` lists recent expiries. A directive
 already delivered never expires at the orchestrator; the node's report
 deadline covers it. **Merging:** with `--dedup-key`, a new directive for the
 same node and key is appended to a pending undelivered one instead of queued
 separately.
 
-**Report transmission is the poll client's responsibility, not the agent's.**
-The agent only writes its report to `<spool>/<task>.txt` (and an optional
+**Report transmission is the poll client's responsibility, not the investigation loop's.**
+The loop only writes its report to `<spool>/<task>.txt` (and an optional
 one-word `<task>.status` of `complete`/`escalation`/`failed`); the poll client
 reconciles each dispatched directive against that file and submits it, acking
-only on success. This removes the failure class where an agent finishes but
+only on success. This removes the failure class where an investigation finishes but
 cannot transmit (lost tool access, turn limit, crash): the report file is
 enough, and an un-submitted directive is retried on the next poll. A directive
 that produces no report within `POLL_REPORT_DEADLINE_MS` (default 30 min) is
@@ -134,7 +132,7 @@ escalated so a silent failure still surfaces rather than looping forever.
 node transport/registration/poll-server.js
 node transport/registration/enqueue-directive.js --hostname oc-ubuntu-server --directive "Investigate ..."
 # node
-node transport/registration/poll-client.js --url https://<orchestrator>:8773/poll --tls-dir /etc/openclaw/mcp-tls
+node transport/registration/poll-client.js --url https://<orchestrator>:8773/poll --tls-dir /etc/agentic-fleet/mcp-tls
 ```
 
 ## Not yet implemented

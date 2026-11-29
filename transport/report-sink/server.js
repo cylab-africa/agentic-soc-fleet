@@ -8,7 +8,7 @@ import { StreamableHTTPServerTransport }
 import { z } from 'zod';
 
 const TOKEN = process.env.REPORT_INGEST_TOKEN;
-const SPOOL = process.env.REPORT_SPOOL || '/var/lib/openclaw/reports';
+const SPOOL = process.env.REPORT_SPOOL || '/var/lib/agentic-fleet/reports';
 fs.mkdirSync(SPOOL, { recursive: true });
 
 // --- Optional dashboard shipping ------------------------------------------
@@ -18,11 +18,6 @@ fs.mkdirSync(SPOOL, { recursive: true });
 // Disabled (and silent) unless BOTH the URL and a readable key file are set.
 const DASH_URL   = process.env.DASHBOARD_ES_URL;                 // e.g. https://elastic:9200
 const DASH_INDEX = process.env.DASHBOARD_INDEX || 'agentic-soc-reports';
-// The orchestrator records each dispatch's alert rules + severity in inflight.
-// The sink joins that back onto the report by node_task_id so the dashboards
-// can show which rule and severity a finding came from. Same host, same user.
-const INFLIGHT = process.env.REPORT_INFLIGHT
-  || (process.env.HOME ? `${process.env.HOME}/.openclaw/workspace/state/inflight.json` : null);
 let   DASH_KEY   = null;
 try {
   if (process.env.DASHBOARD_INGEST_APIKEY_FILE)
@@ -157,27 +152,123 @@ function mapAttack(rec) {
 }
 
 function reportOrigin(taskId) {
-  if (taskId.startsWith('siem-poll-')) return 'poll';
+  if (taskId.startsWith('siem-case-')) return 'case';
+  if (taskId.startsWith('op-'))        return 'operator';
   if (/remediat/i.test(taskId))        return 'remediation';
   return 'manual';
 }
 
-// Look up the dispatch's alert rules + severity by node_task_id. Best-effort:
-// a manual dispatch or a missing/unreadable inflight file yields no fields.
+// The case, alert rules and severity of a case dispatcher task, from its
+// case-tasks.json, so the dashboards show which case, rule and severity a
+// finding came from. Other directives (for example from the SIEM AI
+// Assistant's Fleet tab) ship without them.
 function dispatchMeta(taskId) {
-  if (!INFLIGHT) return {};
-  try {
-    const m = JSON.parse(fs.readFileSync(INFLIGHT, 'utf8'));
-    for (const v of Object.values(m)) {
-      if (v && v.node_task_id === taskId) {
-        const out = {};
-        if (Array.isArray(v.rules) && v.rules.length) out.rule_names = v.rules;
-        if (v.severity) out.severity = v.severity;
-        return out;
-      }
+  const c = caseTask(taskId);
+  if (!c) return {};
+  const out = { case_id: c.case_id };
+  if (Array.isArray(c.rules) && c.rules.length) out.rule_names = c.rules;
+  if (c.severity) out.severity = c.severity;
+  return out;
+}
+
+// --- Case comments (v0.2 case dispatch) -----------------------------------
+// The case dispatcher writes state/case-tasks.json (task -> Kibana case). When
+// a node's report arrives for such a task, its finding is posted to the case
+// as a comment, under the fleet's own Kibana user (the owner of the API key).
+// That user must be listed in the SIEM AI investigator's ANALYST_IGNORE_USERS,
+// so the comment is never read as an analyst decision. The orchestrator only
+// comments; analysts close cases. Disabled unless both settings are present.
+// Failed posts are kept in CASE_COMMENT_PENDING_DIR and retried on the next
+// report; a marker per task stops a re-submitted report from posting twice.
+const CASE_TASKS = process.env.CASE_TASKS || '/var/lib/agentic-fleet/state/case-tasks.json';
+const CC_URL   = (process.env.CASE_COMMENT_KIBANA_URL || '').replace(/\/+$/, '');
+const CC_SPACE = process.env.KIBANA_SPACE || '';
+let   CC_KEY   = null;
+try {
+  if (process.env.CASE_COMMENT_APIKEY_FILE)
+    CC_KEY = fs.readFileSync(process.env.CASE_COMMENT_APIKEY_FILE, 'utf8').trim();
+} catch (e) { console.error('case-comment key unreadable, case comments disabled:', e.message); }
+const CC_ON = Boolean(CC_URL && CC_KEY);
+const CC_DIR = process.env.CASE_COMMENT_PENDING_DIR
+  || path.join(path.dirname(SPOOL), 'case-comment-pending');
+const ccAgentOpts = {};
+try { if (process.env.CASE_COMMENT_CA_CERT) ccAgentOpts.ca = fs.readFileSync(process.env.CASE_COMMENT_CA_CERT); }
+catch (e) { console.error('case-comment CA unreadable:', e.message); }
+if (process.env.CASE_COMMENT_INSECURE_TLS === '1') ccAgentOpts.rejectUnauthorized = false;
+const CC_AGENT = new https.Agent(ccAgentOpts);
+console.log(CC_ON ? `case comments enabled -> ${CC_URL}${CC_SPACE ? ` (space ${CC_SPACE})` : ''}`
+                  : 'case comments disabled (set CASE_COMMENT_KIBANA_URL + CASE_COMMENT_APIKEY_FILE to enable)');
+
+function caseTask(taskId) {
+  if (!CASE_TASKS) return null;
+  try { return JSON.parse(fs.readFileSync(CASE_TASKS, 'utf8'))[taskId] || null; }
+  catch { return null; }   // no case dispatcher on this host, or file not written yet
+}
+
+function caseComment(rec, c) {
+  const head = `**Fleet node finding** from \`${rec.node_id}\` (task \`${rec.task_id}\`, status ${rec.status}).\n` +
+               'Automated investigation on the host; the analyst decides the case.\n\n---\n\n';
+  const max = 29500 - head.length;   // Kibana limit: 30,000 characters per comment
+  const body = rec.findings.length > max ? rec.findings.slice(0, max) + '\n\n_(truncated; full report in the fleet spool)_' : rec.findings;
+  return JSON.stringify({ type: 'user', owner: 'securitySolution', comment: head + body,
+                          case_id: c.case_id });
+}
+
+function postCaseComment(taskId, payload, onResult) {
+  const { case_id, ...body } = JSON.parse(payload);
+  const data = JSON.stringify(body);
+  const u = new URL(`${CC_URL}${CC_SPACE ? `/s/${encodeURIComponent(CC_SPACE)}` : ''}/api/cases/${encodeURIComponent(case_id)}/comments`);
+  const req = https.request(u, {
+    method: 'POST', agent: CC_AGENT, timeout: 30000,
+    headers: { 'Content-Type': 'application/json', 'kbn-xsrf': 'true',
+               'Authorization': `ApiKey ${CC_KEY}`, 'Content-Length': Buffer.byteLength(data) },
+  }, (r) => {
+    let b = ''; r.on('data', c => b += c);
+    r.on('end', () => {
+      if (r.statusCode >= 200 && r.statusCode < 300) return onResult(true);
+      const retryable = r.statusCode >= 500 || r.statusCode === 429 || r.statusCode === 408;
+      console.error(`case comment failed for ${taskId} (case ${case_id}): HTTP ${r.statusCode} ${b.slice(0, 300)}`);
+      onResult(false, retryable);
+    });
+  });
+  req.on('timeout', () => req.destroy(new Error('timed out')));
+  req.on('error', (e) => { console.error(`case comment error for ${taskId}:`, e.message); onResult(false, true); });
+  req.write(data); req.end();
+}
+
+const ccFile = (taskId, ext) => path.join(CC_DIR, `${encodeURIComponent(taskId)}.${ext}`);
+function ccSend(taskId, payload) {
+  postCaseComment(taskId, payload, (ok, retryable) => {
+    if (ok) {
+      try { fs.writeFileSync(ccFile(taskId, 'posted'), new Date().toISOString()); } catch { /* ignore */ }
+      try { fs.rmSync(ccFile(taskId, 'json'), { force: true }); } catch { /* ignore */ }
+      console.log(`case comment posted: ${taskId}`);
+    } else if (retryable) {
+      try { fs.writeFileSync(ccFile(taskId, 'json'), payload); } catch (e) { console.error(`could not keep case comment ${taskId}:`, e.message); }
+    } else {
+      try { fs.rmSync(ccFile(taskId, 'json'), { force: true }); } catch { /* ignore */ }
+      console.error(`case comment dropped (permanent): ${taskId}`);
     }
-  } catch (e) { /* inflight absent/unreadable — ship without rule/severity */ }
-  return {};
+  });
+}
+
+function postToCase(rec) {
+  if (!CC_ON) return;
+  try { fs.mkdirSync(CC_DIR, { recursive: true }); } catch { return; }
+  let files = [];
+  try { files = fs.readdirSync(CC_DIR).filter(f => f.endsWith('.json')).slice(0, FLUSH_MAX); } catch { /* none */ }
+  for (const f of files) {   // retry posts that failed earlier
+    const id = decodeURIComponent(f.slice(0, -5));
+    if (id === rec.task_id) continue;
+    try { ccSend(id, fs.readFileSync(path.join(CC_DIR, f), 'utf8')); } catch { /* ignore */ }
+  }
+  const c = caseTask(rec.task_id);
+  if (!c || !c.case_id) return;
+  if (fs.existsSync(ccFile(rec.task_id, 'posted'))) {
+    console.log(`case comment already posted for ${rec.task_id}; not posting the re-submitted report`);
+    return;
+  }
+  ccSend(rec.task_id, caseComment(rec, c));
 }
 
 // Failed ships are persisted here (the full, already-enriched document) and
@@ -278,6 +369,7 @@ function createMcpServer() {
                     received: new Date().toISOString() };
       fs.writeFileSync(`${SPOOL}/${task_id}.json`,
                        JSON.stringify(rec, null, 2));
+      postToCase(rec);   // case-dispatched task: finding goes to the Kibana case (best effort)
       // Ack the node immediately; enrich + ship off the response path so the
       // ATT&CK agent turn never blocks the node's submit. Spool is the source
       // of truth and is already written.
@@ -323,10 +415,11 @@ app.all('/mcp', async (req, res) => {
 });
 // Exported for tests; the dashboard retry/backfill logic is unit-testable
 // without the TLS/MCP server (which the guard below skips under REPORT_SINK_NO_LISTEN).
-export { shipToDashboard, flushPending, enqueuePending, putDoc, mapAttack, sanitizeAttack };
+export { shipToDashboard, flushPending, enqueuePending, putDoc, mapAttack, sanitizeAttack,
+         postToCase, caseComment, caseTask };
 
 if (process.env.REPORT_SINK_NO_LISTEN !== '1') {
-  const TLS = process.env.REPORT_TLS_DIR || '/etc/openclaw/mcp-tls';
+  const TLS = process.env.REPORT_TLS_DIR || '/etc/agentic-fleet/mcp-tls';
   https.createServer({
     key:  fs.readFileSync(path.join(TLS, 'orchestrator.key')),
     cert: fs.readFileSync(path.join(TLS, 'orchestrator.crt')),

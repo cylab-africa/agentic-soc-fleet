@@ -1,0 +1,177 @@
+import { useState } from 'react';
+import { ApiError, post, type CaseDetail, type CaseSummary } from '../api';
+import { Badge, ErrorBox, KibanaButton, Loading, Section, Time, Untrusted, tagValue, useApi, who } from '../ui';
+
+const STATUSES = ['open', 'in-progress', 'closed'];
+
+export default function CasesPage({ caseId }: { caseId?: string }) {
+  return caseId ? <CaseView id={caseId} /> : <CaseList />;
+}
+
+function CaseList() {
+  const [status, setStatus] = useState('open');
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const path = `/api/cases?status=${status}&page=${page}${query ? `&search=${encodeURIComponent(query)}` : ''}`;
+  const { data, error, loading, reload } = useApi<{ total: number; page: number; per_page: number; cases: CaseSummary[] }>(path);
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.per_page)) : 1;
+  const refresh = <button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>;
+
+  return (
+    <Section title="AI investigation cases" actions={refresh}>
+      <div className="toolbar">
+        <div role="tablist" aria-label="Case status">
+          {STATUSES.map((s) => (
+            <button key={s} type="button" role="tab" aria-selected={status === s}
+                    className={status === s ? 'tab active' : 'tab'} onClick={() => { setStatus(s); setPage(1); }}>{s}</button>
+          ))}
+        </div>
+        <form onSubmit={(e) => { e.preventDefault(); setQuery(search); setPage(1); }}>
+          <input type="search" placeholder="Search titles and descriptions" value={search}
+                 onChange={(e) => setSearch(e.target.value)} aria-label="Search cases" />
+        </form>
+      </div>
+      <ErrorBox error={error} />
+      {loading && !data && <Loading what="cases" />}
+      {data && (data.cases.length === 0 ? <p className="muted">No {status} AI cases.</p> : (
+        <table>
+          <thead><tr><th>Case</th><th>Host</th><th>Verdict</th><th>Severity</th><th>Alerts</th><th>Comments</th><th>Updated</th></tr></thead>
+          <tbody>
+            {data.cases.map((c) => (
+              <tr key={c.id}>
+                <td><a href={`#/cases/${encodeURIComponent(c.id)}`}>{c.title}</a></td>
+                <td>{tagValue(c.tags, 'host:') || '—'}</td>
+                <td><Badge value={tagValue(c.tags, 'verdict:')} kind="verdict" /></td>
+                <td><Badge value={c.severity} kind="severity" /></td>
+                <td>{c.totalAlerts}</td><td>{c.totalComment}</td>
+                <td><Time value={c.updated_at || c.created_at} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+      {data && pages > 1 && (
+        <div className="pager">
+          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+          <span>Page {page} of {pages}</span>
+          <button type="button" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function CaseView({ id }: { id: string }) {
+  const { data, error, loading, reload } = useApi<CaseDetail>(`/api/cases/${encodeURIComponent(id)}`);
+  if (error) return <><a href="#/cases">← Cases</a><ErrorBox error={error} /></>;
+  if (!data) return <Loading what="case" />;
+  const c = data.case;
+  return (
+    <>
+      <a href="#/cases">← Cases</a>
+      <Section title={c.title} actions={<div className="actions"><button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button><a className="button-link secondary-link" href={`#/chat/case/${encodeURIComponent(c.id)}`}>Ask about this case</a><KibanaButton href={data.kibana_url} /></div>}>
+        <dl className="facts">
+          <dt>Status</dt><dd><Badge value={c.status} kind="status" /></dd>
+          <dt>Verdict</dt><dd><Badge value={tagValue(c.tags, 'verdict:')} kind="verdict" /></dd>
+          <dt>Severity</dt><dd><Badge value={c.severity} kind="severity" /></dd>
+          <dt>Host</dt><dd>{tagValue(c.tags, 'host:') || '—'}</dd>
+          <dt>Opened</dt><dd><Time value={c.created_at} /> by {who(c.created_by)}</dd>
+          {c.closed_at && <><dt>Closed</dt><dd><Time value={c.closed_at} /> by {who(c.closed_by)}</dd></>}
+          <dt>Alerts attached</dt><dd>{data.alerts ? data.alerts.length : c.totalAlerts}</dd>
+          <dt>Alert status sync</dt><dd>{c.settings?.syncAlerts ? 'on' : 'off'}</dd>
+        </dl>
+      </Section>
+      <CaseActions detail={data} onDone={reload} />
+      <Section title="Fleet investigations">
+        {data.fleet_tasks.length === 0 ? <p className="muted">Not dispatched to a node.</p> : (
+          <ul>{data.fleet_tasks.map((t) => (
+            <li key={t.task_id}><a href={`#/reports/${encodeURIComponent(t.task_id)}`} className="mono">{t.task_id}</a>
+              {' '}on {t.node}{t.severity ? <>, <Badge value={t.severity} kind="severity" /></> : null} — {t.rules.join(', ')}</li>))}</ul>
+        )}
+      </Section>
+      <Section title="AI report"><Untrusted text={c.description} label="AI investigator report (quotes SIEM data), shown as plain text" /></Section>
+      <Section title={`Comments (${data.comments.length})`}>
+        {data.comments.length === 0 ? <p className="muted">No comments.</p> : data.comments.map((m) => (
+          <article key={m.id} className="comment">
+            <header><strong>{who(m.created_by)}</strong> <span className="muted">(<span className="mono">{m.created_by?.username || '?'}</span>)</span> · <Time value={m.created_at} /></header>
+            <Untrusted text={m.comment} label="Comment, shown as plain text" />
+          </article>
+        ))}
+      </Section>
+    </>
+  );
+}
+
+// Comment on or close the case with the analyst's own Elastic key, after a
+// preview of exactly what is posted and what else changes.
+function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => void }) {
+  const c = detail.case;
+  const host = tagValue(c.tags, 'host:');
+  const node = detail.directive_node;     // set only when the host is enrolled with this orchestrator
+  const [mode, setMode] = useState<'comment' | 'close' | null>(null);
+  const [text, setText] = useState('');
+  const [preview, setPreview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<ApiError | null>(null);
+  const [done, setDone] = useState('');
+  const alerts = detail.alerts ? detail.alerts.length : c.totalAlerts;
+  const closed = c.status === 'closed';
+
+  const start = (m: 'comment' | 'close') => { setMode(m); setPreview(false); setErr(null); setDone(''); };
+  const send = async () => {
+    setBusy(true); setErr(null);
+    try {
+      await post(`/api/cases/${encodeURIComponent(c.id)}/${mode}`, { comment: text });
+      setDone(mode === 'close' ? 'Case closed with your comment.' : 'Comment posted.');
+      setMode(null); setText(''); setPreview(false); onDone();
+    } catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); } finally { setBusy(false); }
+  };
+
+  return (
+    <Section title="Actions">
+      <p className="muted small">These act with your own Elastic account, as if you used Kibana. When you close an AI case,
+        your comments become an analyst decision the AI investigator reads for the following days.</p>
+      {done && <div className="notice" role="status">{done}</div>}
+      <ErrorBox error={err} />
+      {!mode && (
+        <div className="actions">
+          <button type="button" onClick={() => start('comment')}>Comment</button>
+          {!closed && <button type="button" onClick={() => start('close')}>Close case</button>}
+          {node && <a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(node)}/${encodeURIComponent(c.id)}`}>Send to node {node}</a>}
+        </div>
+      )}
+      {mode && !preview && (
+        <div className="note-form">
+          <label className="block">{mode === 'close' ? 'Why are you closing this case? (required; the AI reads it)' : 'Comment'}
+            <textarea rows={4} maxLength={10000} value={text} onChange={(e) => setText(e.target.value)}
+                      placeholder={mode === 'close' ? 'For example: Authorized penetration test by the red team, 25 to 26 November.' : ''} />
+          </label>
+          <span className="actions">
+            <button type="button" className="secondary" onClick={() => setMode(null)}>Cancel</button>
+            <button type="button" disabled={!text.trim()} onClick={() => setPreview(true)}>Preview</button>
+          </span>
+        </div>
+      )}
+      {mode && preview && (
+        <div className="review">
+          <strong>{mode === 'close' ? 'Close this case with this comment?' : 'Post this comment?'}</strong>
+          <pre className="preview">{text.trim()}</pre>
+          {mode === 'close' && (
+            <ul className="small">
+              <li>The case status becomes closed.</li>
+              {c.settings?.syncAlerts
+                ? <li className="warn">Alert status sync is on: the {alerts} attached alert{alerts === 1 ? '' : 's'} will be closed too.</li>
+                : <li>Alert status sync is off: the attached alerts keep their status.</li>}
+              <li>The AI investigator reads your comment as an analyst decision on {host || 'this host'}.</li>
+            </ul>
+          )}
+          <span className="actions">
+            <button type="button" className="secondary" onClick={() => setPreview(false)}>Back</button>
+            <button type="button" disabled={busy} onClick={send}>{busy ? 'Sending…' : mode === 'close' ? 'Close case' : 'Post comment'}</button>
+          </span>
+        </div>
+      )}
+    </Section>
+  );
+}

@@ -2,50 +2,101 @@
 
 ## Purpose
 
-This guide walks through deploying three OpenClaw agents that work together as a defensive and offensive security fleet:
+This guide deploys the Agentic Security Fleet, v0.2:
 
-Orchestrator — a central agent that delegates forensic investigations to security nodes and aggregates their findings.
+- **Orchestrator**: an Ubuntu server that investigates SIEM alerts, opens
+  Kibana Security cases, dispatches the alerts of each case to the security
+  node on the affected host, and posts that node's findings back to the case.
+- **Security nodes**: Windows, Linux and macOS hosts under monitoring. Each
+  investigates on request with read-only tools and returns a report. Each also
+  has a remediation executor that runs only actions approved on the
+  orchestrator.
+- **Pentest agent**: a Kali Linux host running an OpenClaw agent for
+  authorized penetration tests. Its activity measures what the defensive side
+  detects.
 
-Security Node (Client) — an agent installed on monitored hosts that performs triage, forensics, and (when authorized) remediation in response to SIEM alerts.
+Analysts work in Kibana and in the SIEM AI Assistant web UI. Analysts close
+cases; the fleet only adds comments.
 
-Pentest Agent — an agent on a Kali Linux host that conducts web-application penetration tests against authorized targets.
+## Architecture
 
-The orchestrator and security node communicate over the Model Context Protocol (MCP) with mutual TLS and bearer-token auth — the orchestrator calls each node's investigate tool to dispatch work, and each node calls the orchestrator's submit_report tool to return findings. The pentest agent generates SIEM activity that can be investigated through the orchestrator, closing the red/blue feedback loop.
+```
+                 Elastic Security (alerts, cases)
+                   ^            |             ^
+   correlate,      |            | open AI     | comments
+   investigate     |            v cases       |
+ +--------------------------------------------------------------+
+ | Orchestrator (Ubuntu 24.04)                                  |
+ |  SIEM AI investigator   case dispatcher --> directive queue  |
+ |  SIEM AI Assistant      registration :8772   poll :8773      |
+ |  (web UI, :8443)        report sink :8770    fleet CA        |
+ +--------------------------------------------------------------+
+         ^ enroll (once)      ^ poll (mutual TLS)    ^ report (mutual TLS)
+         |                    |                      |
+ +--------------------------------------------------------------+
+ | Security node (Windows, Linux, macOS): outbound only         |
+ |  poll client -> bounded read-only investigation loop -> model |
+ |  remediation executor (local socket, dry-run by default)     |
+ +--------------------------------------------------------------+
 
-## Architecture Overview
+ Pentest agent (Kali, OpenClaw): standalone; generates the activity the SIEM should detect
+```
 
-The fleet consists of three systems:
+### How an alert becomes a finding
 
-![Agentic SOC Fleet architecture](figures/architecture.png)
+1. **Correlate.** Every hour the SIEM AI investigator groups new alerts by
+   host and asks a model for a verdict. It closes benign and false-positive
+   alerts.
+2. **Investigate and open a case.** For malicious and inconclusive hosts it
+   investigates with read-only Elastic queries and opens a Kibana case tagged
+   `ai-investigation` and `host:<name>`.
+3. **Dispatch.** Every few minutes the case dispatcher reads the open AI
+   cases. If a case's host is an enrolled node, it queues one directive with
+   the case's new alerts. A case whose host is not enrolled is logged as
+   unroutable, and nothing is sent.
+4. **Poll.** The node fetches the directive on its next poll (default every
+   5 minutes). Nodes open no inbound port.
+5. **Investigate on the host.** The node runs a bounded investigation:
+   single-turn model calls, a closed set of typed read-only tools, and limits
+   on steps, tool calls and time. The report cites the queries it ran and
+   says what it could not determine.
+6. **Report.** The node submits the report. The report sink stores it, adds it
+   to the case as a comment, and can ship it to a Kibana dashboard index
+   ([10-report-dashboards.md](10-report-dashboards.md)).
+7. **Decide.** An analyst reads the case and closes it, or asks for more:
+   another directive from the SIEM AI Assistant, or a remediation (below).
 
-*Figure 1. Component responsibilities and information flow. Numbers indicate sequence, not protocol steps.*
+### Remediation
 
-| Role | Description |
+Remediation never comes from a model on its own. An operator writes the action
+(for example, block an address), mints an approval for it on the orchestrator
+with that node's key, which takes the operator's sudo password, and hands the
+request to the node's executor. The executor checks the action against the
+node's policy, checks that the approval is bound to exactly that action, uses
+it once, and runs it only if the executor is live. New installs are dry-run.
+
+## Components and ports
+
+| Component | Host | Port | Notes |
+|---|---|---|---|
+| Report sink | Orchestrator | TCP 8770 | Mutual TLS plus bearer token; fleet subnet only |
+| Registration server | Orchestrator | TCP 8772 | Enrollment: node CSR plus enrollment secret; fleet subnet only |
+| Poll server | Orchestrator | TCP 8773 | Mutual TLS; fleet subnet only |
+| SIEM AI Assistant | Orchestrator | TCP 8443 (default) | HTTPS; analyst subnet only |
+| Model endpoint | Orchestrator, GPU server or a cloud API | TCP 11443 for the fleet's Ollama TLS proxy | Nodes refuse plain `http://` to another host |
+| Remediation executor | Each node | Local only | Unix socket on Linux and macOS, `127.0.0.1:8774` on Windows |
+
+## Terms
+
+| Term | Meaning |
 |---|---|
-| Orchestrator | Central command node. Receives reports from security nodes, delegates investigations, and surfaces findings to the human operator. |
-| Security Node | Linux host under defensive monitoring. Executes forensic collection and remediation via skills. Exposes an investigate MCP tool to the orchestrator and returns reports by calling the orchestrator's submit_report tool. |
-| Pentest Agent | Kali Linux host used to conduct authorized penetration tests. Generates SIEM activity for defensive correlation. |
+| Node host name | The node's name exactly as the SIEM reports it in `host.name`. Cases are routed by it. |
+| Enrollment secret | Shared secret a node presents once, with its certificate request, to get a fleet certificate |
+| Report-ingest token | Bearer token nodes present when submitting reports |
+| Remediation key | Per-node key the orchestrator uses to mint approvals and the node's executor uses to check them |
+| Fleet CA | Certificate authority the orchestrator creates; it signs the orchestrator's and every node's certificate |
+| Directive | One investigation request for one node, with a task ID; at most one per case at a time |
 
-## Placeholder Conventions
-
-This guide uses placeholder values throughout. Replace each placeholder with the actual value for your environment before running any command.
-
-| Placeholder | Meaning |
-|---|---|
-| <ORCHESTRATOR_IP> | IP address of the orchestrator host (e.g., 10.0.0.10) |
-| <CLIENT_IP> | IP address of the security node (e.g., 10.0.0.20) |
-| <CLIENT_HOSTNAME> | Hostname of the security node. Used in its certificate SAN and as its MCP server name, and must equal the host.name value in that host's SIEM alerts ([03-orchestrator-setup.md](03-orchestrator-setup.md)). |
-| <CLIENT_INVOKE_TOKEN> | Bearer token the orchestrator presents when calling the node's investigate MCP tool |
-| <LITELLM_API_KEY> | Your API key for the LiteLLM gateway |
-| <LITELLM_GATEWAY_URL> | Base URL of your LiteLLM gateway |
-| <REPORT_INGEST_TOKEN> | Bearer token each node presents when calling the orchestrator's submit_report MCP tool |
-| <SERVICE_USER> | Local account that runs the OpenClaw services (e.g., administrator). Must be the account that installed OpenClaw. |
-| <ORCHESTRATOR_HOSTNAME> | Hostname of the orchestrator host, used in its certificate SAN |
-| <OPENCLAW_BINARY_PATH> | Absolute path to the openclaw binary from 'which openclaw' (e.g., /home/administrator/.npm-global/bin/openclaw) |
-| <FLEET_SUBNET_CIDR> | Private subnet shared by the fleet, for firewall scoping (e.g., 10.0.0.0/24) |
-| <ORGANIZATION> | Organization name embedded in the fleet CA certificate subject |
-| <ELASTIC_URL> | Base URL of the Elastic cluster serving the alerts indices (e.g., https://elastic.example.edu:9200) |
-| <ELASTIC_API_KEY> | Read-only Elastic API key scoped to the alerts indices |
-| <ALERT_POLL_SCHEDULE> | Cron expression controlling how often the orchestrator polls for alerts (default 0 * * * *, hourly) |
-| <ALERT_LOOKBACK> | Bounded window used on the first poll only, before a cursor exists (e.g., 24h) |
-| <HOST_NAME> | Value of the host.name field in SIEM alerts. Each node's MCP server is registered under this exact name ([03-orchestrator-setup.md](03-orchestrator-setup.md)), so it doubles as <CLIENT_HOSTNAME>. |
+Placeholders in this guide are written `<UPPERCASE_NAME>`, for example
+`<ORCHESTRATOR_IP>` or `<NODE_HOSTNAME>`. Replace each one before running a
+command.

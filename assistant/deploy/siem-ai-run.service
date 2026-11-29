@@ -1,0 +1,21 @@
+# /etc/systemd/system/siem-ai-run.service
+# Runs the SIEM AI investigator when an analyst asks for it in the SIEM AI
+# Assistant (Run analysis). Started by siem-ai-run.path. Runs as the
+# investigator's own account (the owner of INVESTIGATOR_DIR, <RUN_USER>) with
+# the interpreter its cron job uses. <ASSISTANT_GROUP> is the primary group of
+# the account soc-assistant runs as: the run directory belongs to it.
+[Unit]
+Description=SIEM AI investigator run requested in the SIEM AI Assistant
+
+[Service]
+Type=oneshot
+User=<RUN_USER>
+SupplementaryGroups=<ASSISTANT_GROUP>
+UMask=0007
+WorkingDirectory=/opt/siem_ai_investigator
+Environment=PIPELINE_RUNS_DIR=/var/lib/agentic-fleet/assistant-runs
+Environment=INVESTIGATOR_DIR=/opt/siem_ai_investigator
+Environment=RUN_PYTHON=/usr/bin/python3
+ExecStart=/usr/bin/python3 /opt/soc-assistant/backend/pipeline_runner.py
+TimeoutStartSec=infinity
+NoNewPrivileges=yes

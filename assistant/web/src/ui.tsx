@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { ApiError, get } from './api';
+
+// Load a JSON endpoint; reload when `path` changes or reload() is called.
+export function useApi<T>(path: string | null) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    setLoading(true); setError(null);
+    get<T>(path)
+      .then((d) => { if (live) setData(d); })
+      .catch((e) => { if (live) { setData(null); setError(e instanceof ApiError ? e : new ApiError(0, String(e))); } })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [path, tick]);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  return { data, error, loading, reload };
+}
+
+export function Loading({ what }: { what?: string }) {
+  return <p className="muted">Loading{what ? ` ${what}` : ''}…</p>;
+}
+
+export function ErrorBox({ error }: { error: ApiError | null }) {
+  if (!error) return null;
+  return <div className="error" role="alert">{error.message}</div>;
+}
+
+// Text from the SIEM, the AI reports, node findings or memory can contain
+// attacker-controlled content. It is always shown as plain text, never as HTML.
+export function Untrusted({ text, label }: { text: string | null | undefined; label?: string }) {
+  if (!text) return <p className="muted">None recorded.</p>;
+  return (
+    <figure className="untrusted">
+      <figcaption>{label || 'SIEM-derived text, shown as plain text'}</figcaption>
+      <pre>{text}</pre>
+    </figure>
+  );
+}
+
+export function Time({ value }: { value: string | null | undefined }) {
+  if (!value) return <span className="muted">—</span>;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return <span>{value}</span>;
+  return <time dateTime={value} title={value}>{d.toISOString().replace('T', ' ').slice(0, 16)} UTC</time>;
+}
+
+export function Ago({ value }: { value: string | null | undefined }) {
+  if (!value) return <span className="muted">never</span>;
+  const s = (Date.now() - new Date(value).getTime()) / 1000;
+  if (!Number.isFinite(s)) return <span title={value}>unknown</span>;
+  const txt = s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago`
+    : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  return <time dateTime={value} title={value}>{txt}</time>;
+}
+
+const SEVERITY = ['critical', 'high', 'medium', 'low'];
+export function Badge({ value, kind }: { value: string | null | undefined; kind?: 'severity' | 'status' | 'verdict' }) {
+  if (!value) return <span className="muted">—</span>;
+  const v = value.toLowerCase();
+  const cls = kind === 'severity' && SEVERITY.includes(v) ? `sev-${v}`
+    : kind === 'verdict' ? `verdict-${v.replace(/[^a-z_]/g, '')}` : kind === 'status' ? `status-${v.replace(/[^a-z-]/g, '')}` : '';
+  return <span className={`badge ${cls}`}>{value.replace(/_/g, ' ')}</span>;
+}
+
+export function Section({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="card">
+      <header className="card-head"><h2>{title}</h2>{actions}</header>
+      {children}
+    </section>
+  );
+}
+
+// A clearly visible link out to Kibana, styled as a button.
+export function KibanaButton({ href, label = 'Open in Kibana' }: { href: string | null | undefined; label?: string }) {
+  if (!href) return null;
+  return (
+    <a className="button-link" href={href} target="_blank" rel="noreferrer noopener">
+      {label} <span aria-hidden="true">↗</span><span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
+export const tagValue = (tags: string[] | undefined, prefix: string) =>
+  (tags || []).find((t) => t.startsWith(prefix))?.slice(prefix.length) ?? null;
+
+export const who = (u: { username?: string | null; full_name?: string | null } | null | undefined) =>
+  u ? (u.full_name || u.username || 'unknown') : 'unknown';

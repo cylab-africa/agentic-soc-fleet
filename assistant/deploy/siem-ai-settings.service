@@ -1,0 +1,21 @@
+# /etc/systemd/system/siem-ai-settings.service
+# Reads or changes the SIEM AI investigator's .env for the SIEM AI Assistant's
+# Settings tab. Started by siem-ai-settings.path. Runs as the investigator's
+# own account (<RUN_USER>, the owner of /opt/siem_ai_investigator), the only
+# account that can read the file. <ASSISTANT_GROUP>: see siem-ai-run.service.
+[Unit]
+Description=Read or change the SIEM AI investigator's settings for the SIEM AI Assistant
+
+[Service]
+Type=oneshot
+User=<RUN_USER>
+SupplementaryGroups=<ASSISTANT_GROUP>
+UMask=0007
+Environment=SETTINGS_DIR=/var/lib/agentic-fleet/assistant-settings
+Environment=ENV_FILE=/opt/siem_ai_investigator/.env
+Environment=SETTINGS_SCHEMA=/opt/soc-assistant/backend/settings_schema.json
+ExecStart=/usr/bin/python3 /opt/soc-assistant/backend/settings_agent.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/siem_ai_investigator /var/lib/agentic-fleet/assistant-settings
+PrivateTmp=yes

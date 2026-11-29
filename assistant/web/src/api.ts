@@ -1,0 +1,111 @@
+// Thin client for the backend's JSON API. Same origin; the session cookie is
+// HttpOnly, so the page never sees a credential.
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      // Required by the backend on POST: proves the request came from this page
+      'X-Requested-With': 'soc-assistant',
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  let data: unknown = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) {
+    const msg = (data as { error?: string } | null)?.error || `Request failed (HTTP ${res.status}).`;
+    if (res.status === 401 && path !== '/api/login') window.dispatchEvent(new Event('soc:signed-out'));
+    throw new ApiError(res.status, msg);
+  }
+  return data as T;
+}
+
+export const get = <T,>(path: string) => request<T>('GET', path);
+export const post = <T,>(path: string, body?: unknown) => request<T>('POST', path, body ?? {});
+
+export interface Me { username: string; full_name: string; expires: string; idle_minutes: number; kibana_url: string }
+
+export interface FleetNode {
+  node_uid: string; hostname: string; ips: string[]; macs: string[];
+  registered_at: string | null; last_seen: string | null;
+  queued: number; waiting: number; in_progress: number; oldest_queued: string | null;
+}
+export interface LedgerRow { seq: number; ts: string; event: string; node_uid: string | null; task_id: string | null; data: string | null }
+export interface Fleet {
+  nodes: FleetNode[];
+  expired: { id: string; hostname: string | null; enqueued_at: string; expires_at: string; expired_at: string }[];
+  case_tasks: { task_id: string; case_id: string; node: string; rules: string; severity: string; alerts: number;
+                last_dispatched_at: string; expiry_reported: number }[];
+  ledger: { ok: boolean; entries: number; broken_seq: number | null; recent: LedgerRow[] };
+}
+
+export interface User { username?: string | null; full_name?: string | null }
+export interface CaseSummary {
+  id: string; title: string; status: string; severity: string; tags: string[];
+  created_at: string; updated_at: string | null; closed_at: string | null;
+  created_by: User | null; closed_by: User | null; totalAlerts: number; totalComment: number;
+}
+export interface CaseDetail {
+  case: CaseSummary & { description: string; settings?: { syncAlerts?: boolean } };
+  comments: { id: string; comment: string; created_at: string; created_by: User | null }[];
+  alerts: { id: string; index: string; attached_at: string }[] | null;
+  fleet_tasks: { task_id: string; node: string; severity: string; rules: string[] }[];
+  directive_node: string | null;
+  kibana_url: string;
+}
+
+export interface ReportSummary { task_id: string; node_id: string; status: string; received: string; preview: string; case_id: string | null }
+export interface Report { task_id: string; node_id: string; status: string; received: string; findings: string;
+  case: { case_id: string; case_url: string; node: string; rules: string[]; severity: string } | null }
+
+export type SiemDoc = Record<string, unknown> & { _id: string };
+
+export interface AnalystDecision { case_id: string; host: string; title: string; url: string; opened_at: string;
+  closed_at: string; closed_by: string | null; ai_verdict: string | null; comments: { author: string; at: string; text: string }[] }
+export interface MemoryIndex { current: string; days: string[]; analyst_decisions: AnalystDecision[] }
+
+export type RunJob = 'triage' | 'investigate' | 'both';
+export interface RunStep { script: string; exit_code: number | null; started_at: string | null; finished_at: string | null }
+export interface RunStatus {
+  id: string; job: RunJob; requested_by: string; requested_at: string;
+  state: 'queued' | 'running' | 'finished' | 'failed' | 'skipped';
+  started_at: string | null; finished_at: string | null; steps: RunStep[]; note: string | null;
+}
+export interface RunIndex { enabled: boolean; reason: string | null; can_run: boolean; required: string; busy: boolean; runs: RunStatus[] }
+export interface RunLog { run: RunStatus; log: string; offset: number; truncated: boolean }
+
+export interface ChatQuery { id: string; name: string; args: Record<string, unknown>; rows: number; error?: string | null; text: string }
+export interface ChatTurn { question: string; answer: string; evidence: string[]; queries: ChatQuery[]; follow_up: string[]; at: string }
+export interface ChatState { enabled: boolean; reason: string | null; history: ChatTurn[]; running: { id: string; question: string } | null }
+export type ChatEvent =
+  | { type: 'step'; n: number; of: number }
+  | { type: 'tool'; id: string; name: string; args: Record<string, unknown>; rows: number; error: string | null }
+  | { type: 'answer'; text: string; evidence: string[]; queries: ChatQuery[]; follow_up: string[] }
+  | { type: 'error'; message: string };
+export interface ChatPoll { events: ChatEvent[]; next: number; done: boolean; question: string }
+export type ChatFocus = { kind: 'case' | 'investigations' | 'correlations'; id: string };
+
+export interface SettingItem {
+  key: string; category: string; type: 'int' | 'bool' | 'choice' | 'url' | 'path' | 'string' | 'list' | 'secret';
+  default: string | null; default_note: string | null; description: string; choices: string[] | null;
+  min: number | null; required: boolean | null; managed: boolean; source: 'env' | 'default';
+  set_as: string | null; value: string | null; is_set?: boolean;
+}
+export interface SettingsView {
+  enabled: boolean; reason: string | null; categories: { id: string; title: string }[]; settings: SettingItem[];
+  other: { key: string; value: string | null; is_set: boolean | null }[];
+  snapshot_at: string | null; modified: string | null; env_file: string | null; error: string | null;
+  stale: boolean; can_edit: boolean; admin_requirement: string;
+}
+
+export interface StandingNote { id: string; text: string; host: string | null; created_by: string; created_at: string; expires_at: string; active: boolean }
+export interface NotesView { enabled: boolean; reason: string | null; stale: boolean; notes: StandingNote[]; can_add: boolean; is_admin: boolean; me: string }
+export interface DirectivePreview { ok: true; node: string; node_uid: string; last_seen: string | null; task_id_example: string; ttl_hours: number; case_id: string | null; directive: string }
+export interface DirectiveResult { ok: true; task_id: string; node: string; expires_at: string; depth: number; case_id: string | null }

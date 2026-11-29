@@ -1,0 +1,13 @@
+# /etc/systemd/system/siem-ai-settings.path
+# Starts siem-ai-settings.service whenever the SIEM AI Assistant asks for the
+# settings or a change. Directory: install -d -m 2770 -o <SERVICE_USER>
+# -g <ASSISTANT_GROUP>, and the same for its requests/ subdirectory.
+[Unit]
+Description=Handle SIEM AI investigator settings requests from the SIEM AI Assistant
+
+[Path]
+DirectoryNotEmpty=/var/lib/agentic-fleet/assistant-settings/requests
+Unit=siem-ai-settings.service
+
+[Install]
+WantedBy=paths.target

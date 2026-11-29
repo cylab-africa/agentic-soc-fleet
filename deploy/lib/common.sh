@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # common.sh — shared helpers for the Agentic SOC Fleet installers.
-# Sourced by install-orchestrator.sh and install-security-node.sh.
+# Sourced by install-orchestrator.sh and install-pentest-agent.sh.
 # Not meant to be executed directly.
 
 set -euo pipefail
@@ -24,10 +24,10 @@ require_ubuntu24() {
 }
 require_sudo() {
   if [ "$(id -u)" -eq 0 ]; then
-    die "Do NOT run this installer with sudo / as root. Run it as the OpenClaw
+    die "Do NOT run this installer with sudo / as root. Run it as the
     service account; it calls sudo itself for the privileged steps (apt, systemd,
     /etc, firewall). Running the whole script as root makes \$HOME-derived paths
-    resolve to /root and cannot restart the per-user OpenClaw gateway. Re-run:
+    resolve to /root (and, on a node, cannot restart the per-user OpenClaw gateway). Re-run:
       ./deploy/$(basename "${BASH_SOURCE[1]:-install-*.sh}")"
   fi
   sudo -v || die "This installer needs sudo for privileged steps (apt, systemd, /etc, firewall)."
@@ -67,13 +67,17 @@ prompt_secret() {
   printf -v "$__var" '%s' "$__ans"
 }
 confirm() { local a; read -r -p "$1 [y/N]: " a; [[ "$a" =~ ^[Yy]$ ]]; }
+# confirm_yes "Question" -> true unless the answer is n or no (Enter means yes)
+confirm_yes() { local a; read -r -p "$1 [Y/n]: " a; [[ ! "$a" =~ ^[Nn] ]]; }
 gen_token() { openssl rand -hex 32; }
-# prompt_or_generate VAR "Question"  -> offer to auto-generate a 32-byte hex token
+# prompt_or_generate VAR "Question" [y]  -> offer to auto-generate a 32-byte hex token
+# (y: Enter generates one; otherwise Enter means paste an existing value)
 prompt_or_generate() {
-  local __var="$1" __q="$2"
+  local __var="$1" __q="$2" __def="${3:-n}"
   local __cur; __cur="$(eval "printf '%s' \"\${$__var:-}\"")"
   [ -n "$__cur" ] && { info "$__q = (preset, hidden)"; return; }
-  if confirm "$__q — generate a new random token?"; then
+  local __ask=confirm; [ "$__def" = y ] && __ask=confirm_yes
+  if "$__ask" "$__q — generate a new random token?"; then
     printf -v "$__var" '%s' "$(gen_token)"; info "generated."
   else
     prompt_secret "$__var" "$__q (paste existing value)"
@@ -100,10 +104,10 @@ require_openclaw() {
 }
 
 # ---------- fleet CA / certificates ----------
-# issue_cert NAME IP HOSTNAME  (run on the host that holds the CA in /etc/openclaw/ca)
+# issue_cert NAME IP HOSTNAME  (run on the host that holds the CA in /etc/agentic-fleet/ca)
 # Produces NAME.crt / NAME.key signed by the fleet CA with serverAuth+clientAuth + SAN.
 issue_cert() {
-  local name="$1" ip="$2" host="$3" cadir="/etc/openclaw/ca"
+  local name="$1" ip="$2" host="$3" cadir="/etc/agentic-fleet/ca"
   [ -f "$cadir/ca.crt" ] && [ -f "$cadir/ca.key" ] || die "fleet CA not found in $cadir (create it first)"
   ( cd "$cadir"
     cat > "$name.ext" <<EOF
@@ -122,8 +126,8 @@ EOF
       -out "$name.crt" -days 825 -sha256 -extfile "$name.ext"
     openssl verify -CAfile ca.crt "$name.crt" )
 }
-install_tls_material() {  # install_tls_material NAME  (copies NAME.{crt,key} + ca.crt to /etc/openclaw/mcp-tls)
-  local name="$1" cadir="/etc/openclaw/ca" dst="/etc/openclaw/mcp-tls"
+install_tls_material() {  # install_tls_material NAME  (copies NAME.{crt,key} + ca.crt to /etc/agentic-fleet/mcp-tls)
+  local name="$1" cadir="/etc/agentic-fleet/ca" dst="/etc/agentic-fleet/mcp-tls"
   sudo mkdir -p "$dst"
   sudo cp "$cadir/$name.crt" "$cadir/$name.key" "$cadir/ca.crt" "$dst/"
   sudo chown -R "$USER" "$dst"
@@ -133,7 +137,7 @@ install_tls_material() {  # install_tls_material NAME  (copies NAME.{crt,key} + 
 # Point a per-user gateway / a system service at the fleet CA (fixes SELF_SIGNED_CERT_IN_CHAIN).
 trust_ca_user_gateway() {
   mkdir -p ~/.config/systemd/user/openclaw-gateway.service.d
-  printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/openclaw/mcp-tls/ca.crt\n' \
+  printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/agentic-fleet/mcp-tls/ca.crt\n' \
     > ~/.config/systemd/user/openclaw-gateway.service.d/override.conf
   systemctl --user daemon-reload || true
   systemctl --user restart openclaw-gateway.service 2>/dev/null || warn "could not restart user gateway; restart it after onboarding."
@@ -141,7 +145,7 @@ trust_ca_user_gateway() {
 trust_ca_system_service() {  # trust_ca_system_service UNIT
   local unit="$1"
   sudo mkdir -p "/etc/systemd/system/$unit.d"
-  printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/openclaw/mcp-tls/ca.crt\n' \
+  printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/agentic-fleet/mcp-tls/ca.crt\n' \
     | sudo tee "/etc/systemd/system/$unit.d/override.conf" >/dev/null
   sudo systemctl daemon-reload
 }

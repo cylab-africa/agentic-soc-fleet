@@ -1,7 +1,7 @@
 # Report Dashboards (Kibana)
 
 The orchestrator writes each completed investigation report to its report spool
-(`/var/lib/openclaw/reports/<task_id>.json`) — useful for aggregation, but only
+(`/var/lib/agentic-fleet/reports/<task_id>.json`) — useful for aggregation, but only
 visible on the orchestrator filesystem. This chapter ships those reports into a
 dedicated Elasticsearch index and visualizes them with Kibana dashboards in the
 **existing** Elastic SIEM deployment, rather than standing up a separate UI.
@@ -19,6 +19,11 @@ security node --submit_report--> report-sink --PUT _doc--> Elasticsearch --> Kib
                                   (spool file, source of truth)   (agentic-soc-reports)
 ```
 
+The orchestrator installer writes the report-sink unit with these settings
+commented out, and rewrites the unit on every re-run. Put your settings in a
+systemd drop-in (`sudo systemctl edit agentic-fleet-report-sink`) so an upgrade
+keeps them.
+
 Shipping is **off by default** and fail-safe: the spool file is always written
 first, and an indexing error is logged, never fatal. The feature turns on only
 when both the target URL and a readable scoped key file are configured.
@@ -34,17 +39,16 @@ spool). PUTs are idempotent on `task_id`, so replay never duplicates.
 
 ## 1. Create the scoped write API key
 
-Reuse the least-privilege idea from the acknowledge design: a **separate** key
-from the read-only alert-poll key, scoped to **write only** the dashboard
+Use a **separate** key from the fleet's case key, scoped to **write only** the dashboard
 indices, with no read of the SIEM alert indices and no cluster privileges. The
 role is in [`deploy/config/dashboard-ingest.role.json`](../deploy/config/dashboard-ingest.role.json).
 
-Create the key with an administrative credential (needs `manage_api_key`):
+Create the key with an administrative credential (needs `manage_api_key`).
+curl asks for the password, so it is not stored or put in the shell history:
 
 ```bash
-set -a; . /etc/openclaw/siem/siem.env; set +a   # ELASTIC_URL + an admin key for THIS step only
-curl -k -sS -X POST "${ELASTIC_URL}/_security/api_key" \
-  -H "Authorization: ApiKey ${ELASTIC_ADMIN_API_KEY}" \
+ELASTIC_URL=<ELASTIC_URL>
+curl -k -sS -u <ELASTIC_SUPERUSER> -X POST "${ELASTIC_URL}/_security/api_key" \
   -H 'Content-Type: application/json' \
   -d '{
     "name": "agentic-soc-dashboard-ingest",
@@ -59,8 +63,8 @@ report-sink uses. Store it to a permission-restricted file and discard the admin
 credential; it is not needed again:
 
 ```bash
-sudo install -m 600 -o "$USER" -g "$USER" /dev/null /etc/openclaw/mcp-tls/dashboard-ingest.apikey
-printf '%s' '<ENCODED_VALUE_FROM_RESPONSE>' | sudo tee /etc/openclaw/mcp-tls/dashboard-ingest.apikey >/dev/null
+sudo install -m 600 -o "$USER" -g "$USER" /dev/null /etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey
+printf '%s' '<ENCODED_VALUE_FROM_RESPONSE>' | sudo tee /etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey >/dev/null
 ```
 
 ## 2. Install the index template
@@ -70,27 +74,29 @@ correctly (and `findings_preview` gets a keyword sub-field for table columns).
 Template: [`deploy/config/agentic-soc-reports.index-template.json`](../deploy/config/agentic-soc-reports.index-template.json).
 
 ```bash
-curl -k -sS -X PUT "${ELASTIC_URL}/_index_template/agentic-soc-reports" \
-  -H "Authorization: ApiKey ${ELASTIC_ADMIN_API_KEY}" \
+curl -k -sS -u <ELASTIC_SUPERUSER> -X PUT "${ELASTIC_URL}/_index_template/agentic-soc-reports" \
   -H 'Content-Type: application/json' \
   -d @deploy/config/agentic-soc-reports.index-template.json
 ```
 
 ## 3. Point the report-sink at Elasticsearch
 
-Add three environment lines to the report-sink service
-(`/etc/systemd/system/openclaw-report-sink.service`), then reload and restart:
+Add three settings in a drop-in, then restart:
+
+```bash
+sudo systemctl edit agentic-fleet-report-sink
+```
 
 ```ini
+[Service]
 Environment=DASHBOARD_ES_URL=<ELASTIC_URL>
-Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/openclaw/mcp-tls/dashboard-ingest.apikey
+Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey
 Environment=DASHBOARD_INDEX=agentic-soc-reports
 ```
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl restart openclaw-report-sink
-journalctl -u openclaw-report-sink -n 5   # expect: "dashboard shipping enabled -> .../agentic-soc-reports"
+sudo systemctl restart agentic-fleet-report-sink
+journalctl -u agentic-fleet-report-sink -n 5   # expect: "dashboard shipping enabled -> .../agentic-soc-reports"
 ```
 
 The API key never appears in the unit file or the process list — the sink reads
@@ -100,8 +106,7 @@ unset keeps shipping disabled (the log line says so).
 Each report is indexed with the document id set to its `task_id`, so a
 re-submitted report updates in place rather than duplicating. Fields per
 document: `@timestamp` (received time), `task_id`, `node_id`, `status`
-(`complete`/`escalation`/`failed`), `origin` (`poll`/`manual`/`remediation`,
-derived from the task id), `rule_names` (the SIEM alert rules that triggered
+(`complete`/`escalation`/`failed`), `origin` (`case`, `operator` or `manual`, from the task ID prefix), `rule_names` (the SIEM alert rules that triggered
 the investigation), `severity` (the highest severity in the group), `findings`
 (full report text), and `findings_preview` (first 300 characters, for table
 columns). When MITRE ATT&CK mapping is enabled (Section 6) an `attack` object is
@@ -109,23 +114,20 @@ also indexed: `attack.techniques`, `attack.technique_names`, `attack.tactics`,
 `attack.mitigations`, and `attack.version`.
 
 `rule_names` and `severity` are not known to the report-sink from the report
-itself — the node returns only its finding. The orchestrator records them in
-`inflight.json` at dispatch (soc-alert-poll Section 5), and the sink joins them
-back onto the report by `node_task_id`. The join is best-effort: an operator's
-manual dispatch, or an unreadable `inflight.json`, simply ships the report
-without those two fields. If the orchestrator workspace is not under the
-report-sink service user's `HOME`, set `REPORT_INFLIGHT` in the service to the
-absolute path of `inflight.json`.
+itself; the node returns only its finding. For a directive the case dispatcher
+queued, the sink joins them, and `case_id`, from the dispatcher's
+`/var/lib/agentic-fleet/state/case-tasks.json` by task ID. A directive sent
+from the SIEM AI Assistant's Fleet tab ships without them.
 
 ## 4. Verify documents are landing
 
 ```bash
-curl -k -sS -H "Authorization: ApiKey ${ELASTIC_ADMIN_API_KEY}" \
+curl -k -sS -u <ELASTIC_SUPERUSER> \
   "${ELASTIC_URL}/agentic-soc-reports/_search?size=1&sort=@timestamp:desc&pretty"
 ```
 
-Dispatch a manual investigation (or wait for the next poll) and confirm a new
-document appears.
+Send a directive from the SIEM AI Assistant (or wait for a case dispatch) and
+confirm a new document appears.
 
 ## 5. Build the Kibana dashboard
 
@@ -154,8 +156,9 @@ imports just the data view if you want only that.)
    - **By severity** — a pie/donut of count by `severity`.
    - **Top alert rules** — a bar chart or table of count by `rule_names`
      (top N), so the rules driving the most investigations are visible.
-   - **By origin** — a pie/donut of count by `origin` (poll vs manual vs
-     remediation).
+   - **By origin** — a pie/donut of count by `origin` (`case` for the case
+     dispatcher, `operator` for the SIEM AI Assistant's directives, `manual`
+     otherwise).
    - **Escalations & failures** — a metric filtered to
      `status: (escalation or failed)`, so anything needing attention is a
      glanceable number.
@@ -184,29 +187,30 @@ chat-completion whose *system* message carries the mapping instructions, with
 **no tools, no filesystem, and no fleet credentials**. The report text (which
 can echo attacker-controlled host content) is therefore classified as data, not
 executed as instructions: a prompt injection in a finding can at worst corrupt
-its own labels, which the ID sanitiser discards. The sink validates the returned
-IDs and attaches them as the `attack.*` fields above. (The instructions mirror
-[`attack-map/SKILL.md`](../workspace/orchestrator/skills/attack-map/SKILL.md),
-kept as the reference prompt.)
+its own labels, which the ID sanitizer discards. The sink validates the returned
+IDs and attaches them as the `attack.*` fields above. The instructions are in
+the report-sink's code (`transport/report-sink/server.js`).
 
 It is **off by default** and depends on dashboard shipping (the mapping has
-nowhere to go otherwise). Enable it by adding to the report-sink service,
-pointing it at the LiteLLM/OpenAI-compatible gateway with a scoped key:
+nowhere to go otherwise). Enable it in the same drop-in
+(`sudo systemctl edit agentic-fleet-report-sink`), pointing it at an
+OpenAI-compatible endpoint (for example a LiteLLM gateway) with a scoped key:
 
 ```ini
+[Service]
 Environment=ATTACK_MAP_ENABLED=1
 Environment=ATTACK_MAP_API_URL=<GATEWAY_URL>/v1/chat/completions
-Environment=ATTACK_MAP_API_KEY_FILE=/etc/openclaw/mcp-tls/attack-map.apikey
+Environment=ATTACK_MAP_API_KEY_FILE=/etc/agentic-fleet/mcp-tls/attack-map.apikey
 Environment=ATTACK_MAP_MODEL=gpt-6-luna       # default gpt-6-luna
 Environment=ATTACK_MAP_TIMEOUT_MS=60000       # per-report budget (default 60s)
 ```
 
 ```bash
-sudo systemctl daemon-reload && sudo systemctl restart openclaw-report-sink
-journalctl -u openclaw-report-sink -n 5   # expect: "ATT&CK mapping enabled (direct model call, ...)"
+sudo systemctl restart agentic-fleet-report-sink
+journalctl -u agentic-fleet-report-sink -n 5   # expect: "ATT&CK mapping enabled (direct model call, ...)"
 ```
 
-Behaviour and guarantees:
+Behavior and guarantees:
 
 - **Off the ack path.** The node is acknowledged as soon as the spool file is
   written; the model call and shipping happen afterward, so mapping never blocks
@@ -229,8 +233,8 @@ Behaviour and guarantees:
 exist and are aggregatable:
 
 ```bash
-curl -k -sS -X PUT "${ELASTIC_URL}/agentic-soc-reports/_mapping" \
-  -H "Authorization: ApiKey ${ELASTIC_ADMIN_API_KEY}" -H 'Content-Type: application/json' \
+curl -k -sS -u <ELASTIC_SUPERUSER> -X PUT "${ELASTIC_URL}/agentic-soc-reports/_mapping" \
+  -H 'Content-Type: application/json' \
   -d '{"properties":{"attack":{"properties":{
         "techniques":{"type":"keyword"},
         "technique_names":{"type":"keyword"},
@@ -249,7 +253,7 @@ Elasticsearch by watching the sink log: `attack-map: <task_id> -> N technique(s)
 
 - The dashboard-ingest key is **write-only and index-scoped**: it can create and
   write `agentic-soc-reports*` and nothing else. It cannot read the SIEM alert
-  indices, and it is a different key from the read-only alert-poll key. Compromise
+  indices, and it is a different key from the fleet's case key. Compromise
   of the report-sink yields the ability to write investigation documents to one
   index, not to read alerts or touch any other data.
 - Reports contain host names, process names, file paths, and hashes from

@@ -767,13 +767,105 @@ def render_analyst_notes(notes):
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- Integration catalog
+#
+# Security integrations that raise alerts of their own. Each entry gives a
+# key (for INTEGRATION_SOURCES), a label for the model and the report, the
+# kind of product and its data streams. "endpoint" products name the
+# affected host in host.name. "network" products (IDS, firewalls, WAF, NDR)
+# see addresses only, and their host.name is the sensor or log collector,
+# so their alerts are matched to hosts by IP address.
+# Each data stream is "all" (every document is an alert or detection) or
+# "alerts" (a mixed log stream: only event.kind alert, or event.category
+# intrusion_detection or malware, counts). Patterns that match no index
+# are skipped, so the catalog is safe on any cluster.
+INTEGRATION_CATALOG = [
+    # Network intrusion detection and network detection and response
+    ("suricata", "Suricata", "network", [("logs-suricata.eve-*", "alerts")]),
+    ("snort", "Snort", "network", [("logs-snort.log-*", "alerts")]),
+    ("zeek", "Zeek notices", "network", [("logs-zeek.notice-*", "all")]),
+    ("darktrace", "Darktrace", "network", [("logs-darktrace.model_breach_alert-*", "all"),
+                                           ("logs-darktrace.ai_analyst_alert-*", "all")]),
+    ("vectra", "Vectra Detect", "network", [("logs-vectra_detect.log-*", "alerts")]),
+    ("extrahop", "ExtraHop RevealX", "network", [("logs-extrahop.detection-*", "all")]),
+    ("fireeye", "FireEye Network Security", "network", [("logs-fireeye.nx-*", "alerts")]),
+    ("nozomi", "Nozomi Networks", "network", [("logs-nozomi_networks.alert-*", "all")]),
+    ("claroty", "Claroty xDome", "network", [("logs-claroty_xdome.alert-*", "all")]),
+    ("opencanary", "OpenCanary", "network", [("logs-opencanary.events-*", "all")]),
+    ("crowdsec", "CrowdSec", "network", [("logs-crowdsec.alert-*", "all")]),
+    # Firewalls, UTM and web application firewalls
+    ("fortigate", "Fortinet FortiGate", "network", [("logs-fortinet_fortigate.log-*", "alerts")]),
+    ("fortiproxy", "Fortinet FortiProxy", "network", [("logs-fortinet_fortiproxy.log-*", "alerts")]),
+    ("panw", "Palo Alto Networks PAN-OS", "network", [("logs-panw.panos-*", "alerts")]),
+    ("checkpoint", "Check Point", "network", [("logs-checkpoint.firewall-*", "alerts")]),
+    ("cisco_ftd", "Cisco Firepower Threat Defense", "network", [("logs-cisco_ftd.log-*", "alerts")]),
+    ("cisco_asa", "Cisco ASA", "network", [("logs-cisco_asa.log-*", "alerts")]),
+    ("juniper_srx", "Juniper SRX", "network", [("logs-juniper_srx.log-*", "alerts")]),
+    ("sophos_fw", "Sophos XG and UTM", "network", [("logs-sophos.xg-*", "alerts"),
+                                                   ("logs-sophos.utm-*", "alerts")]),
+    ("barracuda_waf", "Barracuda WAF", "network", [("logs-barracuda.waf-*", "alerts")]),
+    ("barracuda_fw", "Barracuda CloudGen Firewall", "network",
+     [("logs-barracuda_cloudgen_firewall.log-*", "alerts")]),
+    ("sonicwall", "SonicWall Firewall", "network", [("logs-sonicwall_firewall.log-*", "alerts")]),
+    ("watchguard", "WatchGuard Firebox", "network", [("logs-watchguard_firebox.log-*", "alerts")]),
+    ("stormshield", "Stormshield Network Security", "network", [("logs-stormshield.log-*", "alerts")]),
+    ("imperva", "Imperva SecureSphere", "network", [("logs-imperva.securesphere-*", "alerts")]),
+    ("modsecurity", "ModSecurity", "network", [("logs-modsecurity.auditlog-*", "alerts")]),
+    ("f5", "F5 BIG-IP", "network", [("logs-f5_bigip.log-*", "alerts")]),
+    # Endpoint protection, EDR and XDR
+    ("crowdstrike", "CrowdStrike Falcon", "endpoint", [("logs-crowdstrike.alert-*", "all"),
+                                                       ("logs-crowdstrike.falcon-*", "alerts")]),
+    ("sentinelone", "SentinelOne", "endpoint", [("logs-sentinel_one.alert-*", "all"),
+                                                ("logs-sentinel_one.threat-*", "all"),
+                                                ("logs-sentinel_one.unified_alert-*", "all")]),
+    ("defender_endpoint", "Microsoft Defender for Endpoint", "endpoint",
+     [("logs-microsoft_defender_endpoint.log-*", "all")]),
+    ("defender_xdr", "Microsoft Defender XDR", "endpoint", [("logs-m365_defender.alert-*", "all")]),
+    ("symantec", "Symantec Endpoint Protection", "endpoint",
+     [("logs-symantec_endpoint.log-*", "alerts"),
+      ("logs-symantec_endpoint_security.incident-*", "all")]),
+    ("carbon_black", "VMware Carbon Black", "endpoint",
+     [("logs-carbon_black_cloud.alert_v7-*", "all"), ("logs-carbon_black_cloud.watchlist_hit-*", "all"),
+      ("logs-carbonblack_edr.log-*", "alerts")]),
+    ("cisco_secure_endpoint", "Cisco Secure Endpoint", "endpoint",
+     [("logs-cisco_secure_endpoint.event-*", "alerts")]),
+    ("sophos_central", "Sophos Central", "endpoint", [("logs-sophos_central.alert-*", "all")]),
+    ("fortiedr", "Fortinet FortiEDR", "endpoint", [("logs-fortinet_fortiedr.log-*", "alerts")]),
+    ("cortex_xdr", "Palo Alto Cortex XDR", "endpoint", [("logs-panw_cortex_xdr.alerts-*", "all")]),
+    ("harmony_endpoint", "Check Point Harmony Endpoint", "endpoint",
+     [("logs-checkpoint_harmony_endpoint.antimalware-*", "all"),
+      ("logs-checkpoint_harmony_endpoint.antibot-*", "all"),
+      ("logs-checkpoint_harmony_endpoint.threatemulation-*", "all")]),
+    ("trellix", "Trellix EDR and ePO", "endpoint",
+     [("logs-trellix_edr_cloud.event-*", "alerts"), ("logs-trellix_epo_cloud.event-*", "alerts"),
+      ("logs-trellix_epo_on_prem.threat_event-*", "all")]),
+    ("trend_micro", "Trend Micro", "endpoint",
+     [("logs-trend_micro_vision_one.alert-*", "all"), ("logs-trendmicro.deep_security-*", "alerts")]),
+    ("eset", "ESET PROTECT", "endpoint", [("logs-eset_protect.detection-*", "all")]),
+    ("bitdefender", "Bitdefender GravityZone", "endpoint",
+     [("logs-bitdefender.push_notifications-*", "alerts")]),
+    ("cybereason", "Cybereason", "endpoint", [("logs-cybereason.malop_process-*", "all"),
+                                              ("logs-cybereason.malware-*", "all"),
+                                              ("logs-cybereason.suspicions_process-*", "all")]),
+    ("withsecure", "WithSecure Elements", "endpoint",
+     [("logs-withsecure_elements.security_events-*", "alerts"),
+      ("logs-withsecure_elements.incidents-*", "all")]),
+    ("jamf_protect", "Jamf Protect", "endpoint", [("logs-jamf_protect.alerts-*", "all")]),
+    ("falco", "Falco", "endpoint", [("logs-falco.alerts-*", "all"), ("logs-falco.alerts_agent-*", "all")]),
+    ("tanium", "Tanium Threat Response", "endpoint", [("logs-tanium.threat_response-*", "all")]),
+    ("thor", "Nextron THOR", "endpoint", [("logs-nextron_thor.thor_forwarding-*", "alerts")]),
+]
+
+
 # ---------------------------------------------------------------- Known-noise alert names
 #
 # Integration alert names an operator configured as known noise. Triage
 # drops them before correlation; the investigation stage leaves them out of
 # alert tool results and does not investigate a report made only of them.
-# Entries are separated by commas or semicolons, match the whole name
+# Entries are separated by commas or semicolons, match the whole alert name
 # without regard to case, and support * (any text) and ? (one character).
+# Correlation reports write integration alert names as "Product: name"; the
+# product label is not part of the alert name, so it is never matched.
 
 INTEGRATION_IGNORE_RULES = [r.strip() for r in
                             re.split(r"[,;]", os.getenv("INTEGRATION_IGNORE_RULES", ""))
@@ -783,15 +875,32 @@ _IGNORE_RES = [re.compile("".join(".*" if c == "*" else "." if c == "?" else re.
                for r in INTEGRATION_IGNORE_RULES]
 
 
+# The product labels correlation reports put before integration alert names:
+# the catalog's, and those of CUSTOM_ALERT_SOURCES (label|pattern|kind|mode)
+INTEGRATION_LABELS = ({label.lower() for _key, label, _kind, _streams in INTEGRATION_CATALOG}
+                      | {spec.split("|", 1)[0].strip().lower()
+                         for spec in os.getenv("CUSTOM_ALERT_SOURCES", "").split(";")
+                         if "|" in spec and spec.split("|", 1)[0].strip()})
+
+
+def alert_name_only(name):
+    """The alert name without the "Product: " label a correlation report puts
+    before an integration alert name. Other names are returned unchanged, so
+    a detection rule whose name contains a colon is matched as a whole."""
+    name = str(name)
+    product, sep, rest = name.partition(": ")
+    return rest if sep and rest and product.strip().lower() in INTEGRATION_LABELS else name
+
+
 def ignored_name(name):
-    """True when an alert name matches INTEGRATION_IGNORE_RULES. A name in
-    the form "Product: name", as in correlation reports, matches on either
-    the whole text or the part after the product."""
+    """True when an alert name matches INTEGRATION_IGNORE_RULES. Only the alert
+    name is matched, never the product label of a "Product: name" entry, so
+    SURICATA* drops "Suricata: SURICATA STREAM ..." but keeps
+    "Suricata: ET SCAN ..."."""
     if not name or not _IGNORE_RES:
         return False
-    name = str(name)
-    candidates = [name] + ([name.split(": ", 1)[1]] if ": " in name else [])
-    return any(rx.fullmatch(c) for rx in _IGNORE_RES for c in candidates)
+    candidate = alert_name_only(name)
+    return any(rx.fullmatch(candidate) for rx in _IGNORE_RES)
 
 
 # ---------------------------------------------------------------- Standing notes

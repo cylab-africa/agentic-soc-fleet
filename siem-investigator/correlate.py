@@ -65,7 +65,7 @@ from siem_common import (
     trim_text, ask_json, coalesce, configure_logging, elapsed, env_bool, env_int,
     env_list, es, esql, existing_fields, fmt_ts, load_json, log, memory_append, one_line,
     analyst_notes_for, render_analyst_notes, memory_context, parse_json,
-    INTEGRATION_IGNORE_RULES, ignored_name,
+    INTEGRATION_CATALOG, INTEGRATION_IGNORE_RULES, ignored_name,
     STANDING_NOTE_RULES, render_standing_notes, shown_standing_notes, standing_notes_for,
     HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, TI_IN_TRIAGE, TI_LOG_MAPPING, TI_RULES,
     TI_TRIAGE_MAX_PER_HOST, fleet_agents, host_context, host_context_doc,
@@ -337,8 +337,10 @@ def pull_new_alerts(since, seen_ids, skip_datasets=(), only_ids=None):
     already analyzed at exactly that timestamp. Signals copied from the
     integration datasets in skip_datasets (by the External Alerts rule,
     for example) are left out: the integration's own alerts are used.
-    With only_ids, the alerts with those IDs instead, whatever their time
-    (alerts of hosts whose analysis failed in an earlier run)."""
+    With only_ids, the alerts with those IDs instead (alerts of hosts whose
+    analysis failed in an earlier run), at or after `since` when given: the
+    time bound lets Elasticsearch skip older data instead of checking every
+    alert's ID."""
     fields = existing_fields(
         ALERT_INDICES,
         ["host.name", "event.kind", "event.dataset"] + ALERT_FIELDS
@@ -353,6 +355,9 @@ def pull_new_alerts(since, seen_ids, skip_datasets=(), only_ids=None):
     if only_ids:
         params = [{f"r{i}": alert_id} for i, alert_id in enumerate(only_ids)]
         where = f"_id IN ({', '.join(f'?r{i}' for i in range(len(only_ids)))}) "
+        if since:
+            params.append({"since": fmt_ts(since)})
+            where = f"@timestamp >= TO_DATETIME(?since) AND {where}"
     else:
         params = [{"since": fmt_ts(since)}]
         where = "@timestamp >= TO_DATETIME(?since) "
@@ -494,93 +499,6 @@ def pull_linked_events(host, alerts, floor, end, extra_remote=(), extra_times=()
 
 
 # ---------------------------------------------------------------- Integrations
-
-# Security integrations that raise alerts of their own. Each entry gives a
-# key (for INTEGRATION_SOURCES), a label for the model and the report, the
-# kind of product and its data streams. "endpoint" products name the
-# affected host in host.name. "network" products (IDS, firewalls, WAF, NDR)
-# see addresses only, and their host.name is the sensor or log collector,
-# so their alerts are matched to hosts by IP address.
-# Each data stream is "all" (every document is an alert or detection) or
-# "alerts" (a mixed log stream: only event.kind alert, or event.category
-# intrusion_detection or malware, counts). Patterns that match no index
-# are skipped, so the catalog is safe on any cluster.
-INTEGRATION_CATALOG = [
-    # Network intrusion detection and network detection and response
-    ("suricata", "Suricata", "network", [("logs-suricata.eve-*", "alerts")]),
-    ("snort", "Snort", "network", [("logs-snort.log-*", "alerts")]),
-    ("zeek", "Zeek notices", "network", [("logs-zeek.notice-*", "all")]),
-    ("darktrace", "Darktrace", "network", [("logs-darktrace.model_breach_alert-*", "all"),
-                                           ("logs-darktrace.ai_analyst_alert-*", "all")]),
-    ("vectra", "Vectra Detect", "network", [("logs-vectra_detect.log-*", "alerts")]),
-    ("extrahop", "ExtraHop RevealX", "network", [("logs-extrahop.detection-*", "all")]),
-    ("fireeye", "FireEye Network Security", "network", [("logs-fireeye.nx-*", "alerts")]),
-    ("nozomi", "Nozomi Networks", "network", [("logs-nozomi_networks.alert-*", "all")]),
-    ("claroty", "Claroty xDome", "network", [("logs-claroty_xdome.alert-*", "all")]),
-    ("opencanary", "OpenCanary", "network", [("logs-opencanary.events-*", "all")]),
-    ("crowdsec", "CrowdSec", "network", [("logs-crowdsec.alert-*", "all")]),
-    # Firewalls, UTM and web application firewalls
-    ("fortigate", "Fortinet FortiGate", "network", [("logs-fortinet_fortigate.log-*", "alerts")]),
-    ("fortiproxy", "Fortinet FortiProxy", "network", [("logs-fortinet_fortiproxy.log-*", "alerts")]),
-    ("panw", "Palo Alto Networks PAN-OS", "network", [("logs-panw.panos-*", "alerts")]),
-    ("checkpoint", "Check Point", "network", [("logs-checkpoint.firewall-*", "alerts")]),
-    ("cisco_ftd", "Cisco Firepower Threat Defense", "network", [("logs-cisco_ftd.log-*", "alerts")]),
-    ("cisco_asa", "Cisco ASA", "network", [("logs-cisco_asa.log-*", "alerts")]),
-    ("juniper_srx", "Juniper SRX", "network", [("logs-juniper_srx.log-*", "alerts")]),
-    ("sophos_fw", "Sophos XG and UTM", "network", [("logs-sophos.xg-*", "alerts"),
-                                                   ("logs-sophos.utm-*", "alerts")]),
-    ("barracuda_waf", "Barracuda WAF", "network", [("logs-barracuda.waf-*", "alerts")]),
-    ("barracuda_fw", "Barracuda CloudGen Firewall", "network",
-     [("logs-barracuda_cloudgen_firewall.log-*", "alerts")]),
-    ("sonicwall", "SonicWall Firewall", "network", [("logs-sonicwall_firewall.log-*", "alerts")]),
-    ("watchguard", "WatchGuard Firebox", "network", [("logs-watchguard_firebox.log-*", "alerts")]),
-    ("stormshield", "Stormshield Network Security", "network", [("logs-stormshield.log-*", "alerts")]),
-    ("imperva", "Imperva SecureSphere", "network", [("logs-imperva.securesphere-*", "alerts")]),
-    ("modsecurity", "ModSecurity", "network", [("logs-modsecurity.auditlog-*", "alerts")]),
-    ("f5", "F5 BIG-IP", "network", [("logs-f5_bigip.log-*", "alerts")]),
-    # Endpoint protection, EDR and XDR
-    ("crowdstrike", "CrowdStrike Falcon", "endpoint", [("logs-crowdstrike.alert-*", "all"),
-                                                       ("logs-crowdstrike.falcon-*", "alerts")]),
-    ("sentinelone", "SentinelOne", "endpoint", [("logs-sentinel_one.alert-*", "all"),
-                                                ("logs-sentinel_one.threat-*", "all"),
-                                                ("logs-sentinel_one.unified_alert-*", "all")]),
-    ("defender_endpoint", "Microsoft Defender for Endpoint", "endpoint",
-     [("logs-microsoft_defender_endpoint.log-*", "all")]),
-    ("defender_xdr", "Microsoft Defender XDR", "endpoint", [("logs-m365_defender.alert-*", "all")]),
-    ("symantec", "Symantec Endpoint Protection", "endpoint",
-     [("logs-symantec_endpoint.log-*", "alerts"),
-      ("logs-symantec_endpoint_security.incident-*", "all")]),
-    ("carbon_black", "VMware Carbon Black", "endpoint",
-     [("logs-carbon_black_cloud.alert_v7-*", "all"), ("logs-carbon_black_cloud.watchlist_hit-*", "all"),
-      ("logs-carbonblack_edr.log-*", "alerts")]),
-    ("cisco_secure_endpoint", "Cisco Secure Endpoint", "endpoint",
-     [("logs-cisco_secure_endpoint.event-*", "alerts")]),
-    ("sophos_central", "Sophos Central", "endpoint", [("logs-sophos_central.alert-*", "all")]),
-    ("fortiedr", "Fortinet FortiEDR", "endpoint", [("logs-fortinet_fortiedr.log-*", "alerts")]),
-    ("cortex_xdr", "Palo Alto Cortex XDR", "endpoint", [("logs-panw_cortex_xdr.alerts-*", "all")]),
-    ("harmony_endpoint", "Check Point Harmony Endpoint", "endpoint",
-     [("logs-checkpoint_harmony_endpoint.antimalware-*", "all"),
-      ("logs-checkpoint_harmony_endpoint.antibot-*", "all"),
-      ("logs-checkpoint_harmony_endpoint.threatemulation-*", "all")]),
-    ("trellix", "Trellix EDR and ePO", "endpoint",
-     [("logs-trellix_edr_cloud.event-*", "alerts"), ("logs-trellix_epo_cloud.event-*", "alerts"),
-      ("logs-trellix_epo_on_prem.threat_event-*", "all")]),
-    ("trend_micro", "Trend Micro", "endpoint",
-     [("logs-trend_micro_vision_one.alert-*", "all"), ("logs-trendmicro.deep_security-*", "alerts")]),
-    ("eset", "ESET PROTECT", "endpoint", [("logs-eset_protect.detection-*", "all")]),
-    ("bitdefender", "Bitdefender GravityZone", "endpoint",
-     [("logs-bitdefender.push_notifications-*", "alerts")]),
-    ("cybereason", "Cybereason", "endpoint", [("logs-cybereason.malop_process-*", "all"),
-                                              ("logs-cybereason.malware-*", "all"),
-                                              ("logs-cybereason.suspicions_process-*", "all")]),
-    ("withsecure", "WithSecure Elements", "endpoint",
-     [("logs-withsecure_elements.security_events-*", "alerts"),
-      ("logs-withsecure_elements.incidents-*", "all")]),
-    ("jamf_protect", "Jamf Protect", "endpoint", [("logs-jamf_protect.alerts-*", "all")]),
-    ("falco", "Falco", "endpoint", [("logs-falco.alerts-*", "all"), ("logs-falco.alerts_agent-*", "all")]),
-    ("tanium", "Tanium Threat Response", "endpoint", [("logs-tanium.threat_response-*", "all")]),
-    ("thor", "Nextron THOR", "endpoint", [("logs-nextron_thor.thor_forwarding-*", "alerts")]),
-]
 
 # Fields for the aggregated integration alert rows, used when present
 INTEGRATION_NAME_FIELDS = ["rule.name", "event.reason", "rule.description",
@@ -1127,10 +1045,22 @@ def run():
     # Hosts whose analysis failed (model_error) in an earlier run are tried
     # again with the alerts of that run, as long as those alerts are still open
     retry = state.get("retry_hosts", {})
+    kept_retry = {}    # retry entries carried over when their alerts cannot be read
     if retry:
         ids = list(dict.fromkeys(i for e in retry.values() for i in e.get("alert_ids", [])))
         known = {a["_id"] for a in alerts}
-        for alert in (pull_new_alerts(None, [], datasets, only_ids=ids[:1000]) if ids else []):
+        try:
+            # Within the analysis window: older alerts are not analyzed anyway
+            again = (pull_new_alerts(window_start, [], datasets, only_ids=ids[:1000])
+                     if ids else [])
+        except RuntimeError as exc:
+            # A slow retry lookup must not stop the run: new alerts are still
+            # analyzed and the hosts are tried again in the next run
+            log.warning("Could not read the alerts of %d host%s to retry (%s). They are "
+                        "tried again in the next run.", len(retry),
+                        "" if len(retry) == 1 else "s", one_line(str(exc), 200))
+            kept_retry, retry, again = dict(retry), {}, []
+        for alert in again:
             host = alert.get("host.name")
             host = host[0] if isinstance(host, list) and host else host
             if host and alert["_id"] not in known:
@@ -1140,13 +1070,14 @@ def run():
                 int_by_host.setdefault(host, []).extend(entry["irows"])
         for host in by_host:
             by_host[host].sort(key=lambda a: str(a["@timestamp"]))
-        log.info("Retrying %d host%s whose analysis failed in an earlier run: %s",
-                 len(retry), "" if len(retry) == 1 else "s", ", ".join(sorted(retry)))
+        if retry:
+            log.info("Retrying %d host%s whose analysis failed in an earlier run: %s",
+                     len(retry), "" if len(retry) == 1 else "s", ", ".join(sorted(retry)))
 
     hosts = sorted(set(by_host) | set(int_by_host))
     if not hosts:
         log.info("No new alerts since %s", fmt_ts(since))
-        state["retry_hosts"] = {}    # any hosts left to retry have no open alerts now
+        state["retry_hosts"] = kept_retry   # retried hosts found here have no open alerts now
         save_checkpoint(state, alerts, since, seen_ids, int_end if sources else None,
                         pulled_at)
         return
@@ -1208,12 +1139,13 @@ def run():
         notes = standing_notes_for(host, own)
         finding, error = analyze(host, data, memory, notes)
         if not finding:
-            attempts = retry.get(host, {}).get("attempts", 0) + 1
+            earlier = retry.get(host) or kept_retry.get(host) or {}
+            attempts = earlier.get("attempts", 0) + 1
             if attempts <= RETRY_RUNS:
                 # No report yet: the next run tries this host again
                 new_retry[host] = {"alert_ids": [a["_id"] for a in host_alerts][:500],
                                    "irows": irows, "attempts": attempts,
-                                   "first_failed": retry.get(host, {}).get(
+                                   "first_failed": earlier.get(
                                        "first_failed", utcnow().isoformat())}
                 statuses.append("retry")
                 log.warning("%s: analysis failed (%s). It is tried again in the next run "
@@ -1243,7 +1175,7 @@ def run():
 
     # Advance only after every report is written. If a write fails, the
     # run exits before this point and the same alerts are retried.
-    state["retry_hosts"] = new_retry
+    state["retry_hosts"] = {**kept_retry, **new_retry}
     checkpoint = save_checkpoint(state, alerts, since, seen_ids,
                                  int_end if sources else None, pulled_at)
     log.info("Done in %s: %d reports (%d ok, %d model_error), %d host%s to retry, "

@@ -451,6 +451,32 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   Run analysis setup (no crontab for the investigator's account) and
   `setup-ollama-tls.sh`. The "Add fleet dispatch" prompt now reads "Answering
   no only upgrades what is installed".
+- **Investigator: triage stopped every run on a slow retry lookup.** The
+  lookup of alerts of hosts whose analysis failed in an earlier run matched
+  alert IDs with no time bound, so Elasticsearch read through all alert data
+  however few IDs there were (seven on the test cluster). It exceeded
+  `ES_TIMEOUT` ("did not answer within 120s (POST /_query)"), the run exited,
+  and the checkpoint stayed where it was, so each run failed the same way and
+  alerts aged out of the window unanalyzed. The lookup is now limited to the
+  analysis window (older alerts are not analyzed anyway), and if it still
+  fails, the run logs a warning, analyzes the new alerts, and keeps those
+  hosts for the next run.
+- **Investigator: `INTEGRATION_IGNORE_RULES` matched the product label in
+  the investigation stage.** Correlation reports write integration alert names
+  as `Product: name`, and the investigation stage matched the patterns
+  against the whole text as well as the name. `SURICATA*` therefore matched
+  `Suricata: ET SCAN ...`: triage kept Suricata's ET alerts, but the
+  investigation then treated them as known noise, leaving them out of tool
+  results and skipping reports made only of Suricata alerts. Patterns now
+  match only the alert name, in both stages. A `Product: ` prefix is removed
+  only when it is a catalog label or a `CUSTOM_ALERT_SOURCES` label, so
+  detection rule names that contain a colon are still matched as a whole. The
+  integration catalog moved from `correlate.py` to `siem_common.py` so both
+  stages share the labels.
+- **SIEM AI Assistant: Memory tab pages the analyst decisions.** "Analyst
+  decisions in effect" shows the first 10, with Previous and Next and a per-page
+  choice (10, 20, 50, 100) as in the AI cases and Investigations tabs, so a
+  long list no longer pushes the memory files down the page.
 - **SIEM AI Assistant: a wrong password showed "Sign-in is unavailable".**
   Elasticsearch answers a failed password grant with HTTP 403 ("Failed to
   authenticate api key grant"), which the assistant read as a missing

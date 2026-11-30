@@ -7,16 +7,23 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (in progress) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2`, 2026-11-30) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
-## [Unreleased] — v0.2 (node-fetch)
+## [v0.2] — 2026-11-30 (node-fetch)
 
-Work begins against the frozen `v0.1.1` baseline. Planned per the design record:
-two-port TLS (server-TLS registration, mutual-TLS polling), node-issued client
-certificates (3-year default), outbound polling that removes inbound listeners
-from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
+Built against the frozen `v0.1.1` baseline: enrollment with a shared secret
+proved on both sides (mutual TLS afterwards), node-generated keys and fleet-CA
+client certificates (3-year default), outbound polling that removes inbound
+listeners from monitored endpoints, cases routed by the host's machine ID
+(`host.id`) and then by name, a bounded read-only investigation loop in place of
+OpenClaw on nodes (Windows nodes in Windows PowerShell 5.1 only), the SIEM case
+dispatcher and the SIEM AI Assistant. Run on real hosts on 2026-11-30: the
+orchestrator (Ubuntu 24.04), an Ubuntu node and a Windows 10 node (Windows
+PowerShell 5.1). The macOS node's tools were tested on a real Mac; its installer
+has not yet run as a real install. Not built from the original plan:
+DHCP-index correlation and MAC or IP routing.
 
 ### Added
 - **Cases routed by node identity** (2026-11-30). The case dispatcher now finds
@@ -141,8 +148,9 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   - Tested on macOS against a local registration server: Node.js and
     PowerShell 7 clients, wrong secret, relay with its own certificate, forged
     and replayed proofs, a name the certificate does not list, the key
-    importer, and a dry run of the macOS installer. Not yet run on Windows
-    PowerShell 5.1 or on the orchestrator itself.
+    importer, and a dry run of the macOS installer. Since run on the
+    orchestrator, an Ubuntu node and a Windows 10 node (Windows PowerShell 5.1)
+    on 2026-11-30.
 - **Security node loop data flow diagram** in chapter 4 ("How a node
   works"): `docs/figures/Security_Node_Investigation_Loop_Data_Flow.png`, its
   `.svg`, and the script that draws it (`make_node_loop_dfd.py`). A table
@@ -176,7 +184,8 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
     based node pieces. `windows-node.zip` now holds only the PowerShell node.
   - Tested on PowerShell 7 against a mock orchestrator (real protocols, mutual
     TLS) and a scripted model; executor approvals verified against
-    `mint-approval.js`. Not yet tested on Windows PowerShell 5.1.
+    `mint-approval.js`. Since installed and run on a Windows 10 node (Windows
+    PowerShell 5.1) on 2026-11-30.
   - The old Windows installers (`install-security-node-windows.ps1`,
     `install-node-exec-windows.ps1`) are removed.
 - **Linux and macOS investigation loop** (`transport/node-loop/`): the Node.js

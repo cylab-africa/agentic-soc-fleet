@@ -36,7 +36,7 @@ if [ "$REF" = worktree ]; then
     | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
     | tar --null -T - -cf - | tar -x -C "$WORK"
 else
-  SHA=$(git rev-parse --short "$REF")
+  SHA=$(git rev-parse --short "$REF^{commit}")   # an annotated tag: its commit, not the tag object
   git archive "$REF" "${PATHS[@]}" | tar -x -C "$WORK"
 fi
 DEST="$OUT/v0.2-$SHA"

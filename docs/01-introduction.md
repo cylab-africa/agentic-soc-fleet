@@ -44,6 +44,14 @@ cases; the fleet only adds comments.
 
 ### How an alert becomes a finding
 
+The SIEM AI investigator on the orchestrator (steps 1 and 2 below):
+
+![SIEM AI analyst pipeline, level 1 data flow: hourly, correlation (1.0) reads alerts from the Elastic SIEM indices, asks the model for a verdict per host, closes benign and false-positive alerts and writes one report per host; investigation (2.0) takes qualifying reports, runs read-only query tools step by step with the model and writes an investigation report; publishing (3.0) opens or updates a Kibana case for the analyst; both stages read and append a shared daily memory (4.0).](figures/SIEM_AI_Analyst_Data_Flow.png)
+
+The security node, once a directive reaches it (steps 4 to 6):
+
+![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
+
 1. **Correlate.** Every hour the SIEM AI investigator groups new alerts by
    host and asks a model for a verdict. It closes benign and false-positive
    alerts.

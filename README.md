@@ -112,8 +112,7 @@ If you use this work, please cite it as described in [`CITATION.cff`](CITATION.c
 ## Acknowledgments
 
 Developed within the Upanzi Network initiative at Carnegie Mellon University
-Africa, with support from CyLab-Africa. Funded in part by the Gates Foundation
-(Investment ID INV-032036).
+Africa. Funded in part by the Gates Foundation (Investment ID INV-032036).
 
 ## License
 

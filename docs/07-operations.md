@@ -19,10 +19,28 @@ Day to day, the fleet runs unattended:
 4. An analyst reviews the case, in Kibana or the SIEM AI Assistant, and closes
    it. The fleet never closes cases.
 
-Cases whose host is not an enrolled node are logged as unroutable
-(`journalctl -u agentic-fleet-case-dispatch`). A host whose SIEM name differs
-from the node's can be mapped with `HOST_NODE_OVERRIDES` in
-`/etc/agentic-fleet/siem/case-dispatch.env`.
+Cases are routed to a node by identity, not by name. Each node reports its
+machine ID at enrollment, which Elastic Agent reports as `host.id` on every
+event (Linux `/etc/machine-id`, Windows `MachineGuid`, macOS hardware UUID). The
+dispatcher reads `host.id` from the case's alerts and sends the case to the one
+node with that machine ID, so a host renamed by its administrator, or given a
+new DHCP lease, still gets its cases. Names are the fallback, for alerts
+without `host.id` and nodes enrolled before nodes sent one: the case's host tag
+and `host.name`, matched without case against every name the node has had
+(nodes report their current name on each poll). A name match is refused when
+the alerts' `host.id` belongs to another machine, since the name may have been
+reused. Nothing is guessed: a case that matches no node, or more than one, is
+logged as unroutable.
+
+Unroutable cases are in `journalctl -u agentic-fleet-case-dispatch`, with the
+reason. `HOST_NODE_OVERRIDES` in `/etc/agentic-fleet/siem/case-dispatch.env`
+sends a host's cases to a given node (`host=node-0123abcd4567`), overriding
+both. The Fleet tab shows each node's machine ID, its enrolled name when it has
+been renamed, and warnings for a machine ID shared by two nodes (a cloned
+image: regenerate the ID on the clones and re-enroll them) or one that changed
+since enrollment (kept; re-enroll the node if it really changed). Renames and
+machine-ID changes are recorded in the ledger (`rename`, `host-id`,
+`host-id-mismatch`).
 
 ## Asking a node for more
 
@@ -37,6 +55,13 @@ From the SIEM AI Assistant:
 Directives are read-only: a node cannot change the host while investigating,
 whatever the directive says.
 
+A node report with no case (a directive sent from the Fleet tab) can be
+escalated with **Open case…** on the report: the assistant previews the case,
+then opens it in Kibana under your name with the report as its description.
+A triage report that the hourly run skipped (for example a `malicious` report
+below `INVESTIGATE_MIN_CONFIDENCE`) can be investigated at once with
+**Investigate this report**.
+
 The assistant also offers **Run analysis** (start the investigator now),
 **Chat** (questions answered with read-only SIEM queries that run with your own
 Elastic privileges), **Memory** (the investigator's notes and standing notes),
@@ -48,7 +73,7 @@ and **Settings** (superusers can change the investigator's settings). See
 Remediation is gated and, on a new install, dry-run.
 
 1. **Write the intent** on the orchestrator. The actions and their policy are
-   in `transport/node-exec/policy.json`:
+   in `transport/node/policy.json`:
 
    | Action | Arguments | Policy |
    |---|---|---|
@@ -109,9 +134,54 @@ When a pentest runs against hosts the SIEM monitors:
    positive.
 4. The gaps inform SIEM rule changes.
 
-Alerts from authorized pentest hosts are expected activity. Record those hosts
-for the investigator (for example as standing notes in the SIEM AI Assistant)
-so their alerts are judged in that light, rather than hard-coding addresses.
+Alerts from authorized pentest hosts are expected activity during the test.
+Record the hosts and the test window as standing notes in the SIEM AI Assistant
+so their alerts are judged in that light, rather than hard-coding addresses. A
+permanent scanner or other SOC infrastructure belongs in `SOC_COMPONENTS`
+instead (see [What the AI knows about this SOC](#what-the-ai-knows-about-this-soc)).
+
+## What the AI knows about this SOC
+
+Triage, investigation, Chat and every node investigation are told which of the
+SOC's own components to expect, so the SOC's own services and connections are
+not reported as unexplained persistence. Nothing needs maintaining: the context
+is worked out at the start of each run from what is already on the orchestrator.
+
+| Fact | Source |
+|---|---|
+| Orchestrator name, addresses, fleet networks | `/etc/agentic-fleet/orchestrator.env` (installer answers) and the host's own addresses |
+| SIEM AI Assistant port and analyst subnet | `/etc/agentic-fleet/assistant/assistant.env` |
+| Elasticsearch, Kibana and model endpoint | The investigator's `.env` |
+| Enrolled nodes: name, addresses, enrollment and latest re-enrollment, last poll | The fleet's `fleet.db` (read-only) |
+| What the fleet creates on the orchestrator and on each node OS | `/etc/agentic-fleet/fleet-footprint.json` (from `transport/node/fleet-footprint.json`, installed with the fleet) |
+| Anything else (a GPU model server, a VPN gateway) | `SOC_COMPONENTS` in Settings, Host context: entries separated by `;`, each a name or address and then what it is |
+
+A node's address identifies it only when the address is inside a fleet network
+and no other node, and not the orchestrator, reports it. Remote nodes report
+home or hotel addresses (192.168.1.10, say) that other hosts may share, so they
+are recognized by name; their other addresses are listed as not evidence.
+
+When the host being judged is the orchestrator, an enrolled node or a listed
+component, the model is told so, with what the SOC's software creates on that
+host (narrowed to the node's OS when Elastic Fleet reports it), and the case
+report says so in a **Deployment context** section. The rules given to the
+model keep it checking path, time, account and command line: fleet-named
+services on a host that never enrolled, or created long after enrollment, stay
+suspicious.
+
+Each node also describes its own fleet software to its model, from the
+`fleet-footprint.json` installed with its code, the orchestrator address in its
+settings and its certificate's issue time (its enrollment).
+
+To see exactly what the models are given:
+
+```bash
+python3 /opt/siem_ai_investigator/investigate.py --deployment-context            # Chat's view
+python3 /opt/siem_ai_investigator/investigate.py --deployment-context <host-or-ip>
+```
+
+`DEPLOYMENT_CONTEXT=false` turns it off. Use standing notes for what only people
+know, such as a penetration test window.
 
 ## Report dashboards
 
@@ -123,7 +193,7 @@ dashboards, with optional MITRE ATT&CK mapping. Off by default; see
 
 | Secret | How |
 |---|---|
-| Report-ingest token | Delete `/etc/agentic-fleet/mcp-tls/report-ingest.token` and re-run the orchestrator installer (it generates a new one), then re-run each node installer (answer No to keeping settings) with the new token |
+| Report-ingest token | Delete `/etc/agentic-fleet/mcp-tls/report-ingest.token` and re-run the orchestrator installer (it generates a new one), then re-run each node installer with `--reenroll` (`-Reenroll`): enrollment brings the new token |
 | Enrollment secret | Delete `/etc/agentic-fleet/enrollment.secret` and re-run the orchestrator installer (it creates a new one), or write a new value into it and `sudo systemctl restart agentic-fleet-registration`; enrolled nodes are unaffected |
 | Node key and certificate | Re-run the node installer with `--reenroll` (`-Reenroll`) |
-| Remediation key | Write a new `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`, then re-run the node installer (answer No to keeping settings) and paste it |
+| Remediation key | Re-run the node installer with `--reenroll` (`-Reenroll`): the node generates a new key and registers it, replacing `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key` |

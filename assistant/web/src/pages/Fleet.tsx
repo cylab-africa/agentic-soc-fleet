@@ -1,4 +1,4 @@
-import type { Fleet } from '../api';
+import type { Fleet, FleetNetwork, FleetNode } from '../api';
 import { Ago, Badge, ErrorBox, Loading, Section, Time, useApi } from '../ui';
 
 const STALE_MIN = 15;   // a node polls every 5 minutes by default
@@ -23,20 +23,24 @@ export default function FleetPage() {
             <tbody>
               {data.nodes.map((n) => (
                 <tr key={n.node_uid}>
-                  <td><strong>{n.hostname}</strong><div className="muted small">{n.node_uid}</div></td>
+                  <td><strong>{n.hostname}</strong><div className="muted small">{n.node_uid}</div>
+                    {n.enrolled_as && n.enrolled_as !== n.hostname && <div className="small">enrolled as {n.enrolled_as}</div>}
+                    <HostId n={n} /></td>
                   <td>{n.ips.join(', ') || '—'}</td>
                   <td className={stale(n.last_seen) ? 'warn' : ''}><Ago value={n.last_seen} />
                     {stale(n.last_seen) && <div className="small">not polling</div>}</td>
                   <td>{n.waiting}</td>
                   <td>{n.in_progress}</td>
                   <td><Time value={n.oldest_queued} /></td>
-                  <td><a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(n.hostname)}`}>Send directive</a></td>
+                  <td><a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(n.node_uid)}`}>Send directive</a></td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </Section>
+
+      {data.network && <NetworkSection net={data.network} />}
 
       <Section title="Audit ledger">
         <p>
@@ -91,6 +95,56 @@ export default function FleetPage() {
           </>
         )}
       </Section>
+    </>
+  );
+}
+
+// Read-only: changing who may reach the fleet ports needs sudo on the orchestrator.
+function NetworkSection({ net }: { net: FleetNetwork }) {
+  const off = net.ufw_installed && net.ufw_enabled === false;
+  return (
+    <Section title="Fleet network access">
+      <p className="muted small">
+        Networks allowed to reach the fleet ports (tcp {net.ports.join(', ')}): the subnets of local nodes
+        and, for remote nodes, the address a proxy or VPN connects from.
+        Change on the orchestrator: <span className="mono">{net.change_with.replace(' (on the orchestrator)', '')}</span>
+      </p>
+      {!net.ufw_installed && <p className="bad">ufw is not installed: nothing limits who can reach the fleet ports.</p>}
+      {off && <p className="bad">The firewall (ufw) is off: these rules are saved but not enforced, so any host that
+        can route to the orchestrator reaches the fleet ports.</p>}
+      {net.ufw_enabled && <p className="ok">Firewall (ufw) on.</p>}
+      {net.networks.length === 0 ? <p className="muted">No fleet networks saved.</p> : (
+        <table>
+          <thead><tr><th>Network</th><th>Firewall rules</th></tr></thead>
+          <tbody>
+            {net.networks.map((n) => (
+              <tr key={n.cidr}>
+                <td className="mono">{n.cidr}</td>
+                <td>{n.rules === null ? <span className="muted">not checked yet</span>
+                  : n.rules ? 'present' : <span className="bad">missing</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {net.other_rules.length > 0 && <p className="warn small">Also allowed by rules not in the list: {net.other_rules.join('; ')}</p>}
+      {net.open_to_anyone.length > 0 && <p className="bad small">Rules that open a fleet port to anyone: {net.open_to_anyone.join('; ')}</p>}
+      <p className="muted small">
+        {net.checked_at ? <>Rules last checked <Time value={net.checked_at} /> (sudo agentic-fleet-firewall show checks again).</>
+          : <>Rules not checked yet: run sudo agentic-fleet-firewall show on the orchestrator.</>}
+      </p>
+    </Section>
+  );
+}
+
+// The machine ID (Elastic's host.id) routes cases to this node; names are the fallback.
+function HostId({ n }: { n: FleetNode }) {
+  if (!n.host_id) return <div className="small warn" title="Cases reach this node by name only, until it polls with a newer client">no machine ID yet</div>;
+  return (
+    <>
+      <div className="small mono muted" title="Machine ID (the SIEM's host.id): cases are routed by it">id {n.host_id}</div>
+      {n.host_id_shared && <div className="small bad">machine ID shared with another node (cloned image): cases for it are not routed</div>}
+      {n.host_id_reported && <div className="small bad">now reports machine ID {n.host_id_reported}: kept the enrolled one; re-enroll if it really changed</div>}
     </>
   );
 }

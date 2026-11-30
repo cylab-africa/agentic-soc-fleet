@@ -116,8 +116,14 @@ class Config:
         self.state_db = e("STATE_DB", "/var/lib/agentic-fleet/state/fleet.db")
         self.case_tasks = e("CASE_TASKS", "/var/lib/agentic-fleet/state/case-tasks.json")
         self.report_spool = e("REPORT_SPOOL", "/var/lib/agentic-fleet/reports")
+        # Read-only: the fleet networks and the firewall state (agentic-fleet-firewall)
+        self.orchestrator_env = e("ORCHESTRATOR_ENV_FILE", "/etc/agentic-fleet/orchestrator.env")
+        self.firewall_status = e("FIREWALL_STATUS_FILE", "/etc/agentic-fleet/firewall-status.json")
+        self.ufw_conf = e("UFW_CONF", "/etc/ufw/ufw.conf")
         # On-demand runs of the investigator (see pipeline_runner.py)
         self.runs_dir = e("PIPELINE_RUNS_DIR", "/var/lib/agentic-fleet/assistant-runs")
+        # Cases analysts opened from node reports (task ID -> case), written by this service
+        self.report_cases = e("REPORT_CASES_FILE", os.path.join(self.runs_dir, "report-cases.json"))
         # Index privileges an analyst must hold to start a run (it closes alerts)
         # Settings tab (settings_agent.py)
         self.settings_dir = e("SETTINGS_DIR", "/var/lib/agentic-fleet/assistant-settings")
@@ -341,7 +347,8 @@ def login(username, password, ip):
 
 # ------------------------------------------------------------------ on-demand investigator runs
 
-RUN_JOBS = ("triage", "investigate", "both")
+RUN_JOBS = ("triage", "investigate", "both", "report")
+REPORT_DOC_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")    # a correlation report's Elasticsearch _id
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 RUN_STALE = timedelta(hours=12)     # a "running" status this old is treated as abandoned
 RUN_LOG_FIRST, RUN_LOG_CHUNK = 512 * 1024, 256 * 1024
@@ -383,7 +390,8 @@ def run_record(raw, queued=False):
             "requested_at": raw.get("requested_at"),
             "state": "queued" if queued else raw.get("state", "failed"),
             "started_at": raw.get("started_at"), "finished_at": raw.get("finished_at"),
-            "steps": raw.get("steps") or [], "note": raw.get("note")}
+            "steps": raw.get("steps") or [], "note": raw.get("note"),
+            "report_id": raw.get("report_id"), "report_host": raw.get("report_host")}
 
 
 def run_active(r):
@@ -417,29 +425,44 @@ def list_runs(limit=20):
     return out[:limit]
 
 
-def start_run(s, job, ip):
-    """Write a run request. Returns (record, None) or (None, (status, message))."""
+def start_run(s, job, ip, report_id=None):
+    """Write a run request. Returns (record, None) or (None, (status, message)).
+    job "report": investigate the one correlation report report_id, as
+    investigate.py --report does (whatever its verdict, confidence or the
+    investigator's checkpoint)."""
     ok, why = runs_enabled()
     if not ok:
         return None, (503, why)
     if job not in RUN_JOBS:
-        return None, (400, "Choose triage, investigate or both.")
+        return None, (400, "Choose triage, investigate, both, or a report to investigate.")
     if not user_can_run(s):
         log.warning("run refused for %s from %s: lacks %s", s.username, ip,
                     ", ".join(f"{p} on {n}" for n, p in CFG.run_required))
         return None, (403, "Your Elastic role does not permit starting runs.")
+    extra = {}
+    if job == "report":
+        if not isinstance(report_id, str) or not REPORT_DOC_RE.match(report_id):
+            return None, (400, "Invalid report.")
+        # Read it with the analyst's own key: it must exist and be visible to them
+        doc = get_report_doc(s.key, CFG.correlation_index, report_id)
+        if not doc:
+            return None, (404, "No such triage report.")
+        host = doc.get("host") or {}
+        extra = {"report_id": report_id,
+                 "report_host": str((host.get("name") if isinstance(host, dict) else host) or "")[:253]}
     with RUNS_LOCK:
         if any(run_active(r) for r in list_runs(50)):
             return None, (409, "A run is already queued or in progress.")
         now = utcnow()
         rid = f"{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
-        rec = {"id": rid, "job": job, "requested_by": s.username, "requested_at": iso(now), "client_ip": ip}
+        rec = {"id": rid, "job": job, "requested_by": s.username, "requested_at": iso(now), "client_ip": ip, **extra}
         req = os.path.join(CFG.runs_dir, "requests")
         tmp = os.path.join(req, f".{rid}.tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(rec, fh)
         os.replace(tmp, os.path.join(req, f"{rid}.json"))     # the path unit sees a complete file
-    log.info("run %s (%s) requested by %s from %s", rid, job, s.username, ip)
+    log.info("run %s (%s%s) requested by %s from %s", rid, job,
+             f" {extra['report_id']}" if extra else "", s.username, ip)
     return run_record(rec, queued=True), None
 
 
@@ -650,7 +673,7 @@ def run_directive(s, body, dry_run, ip):
     if not user_can_run(s):
         return None, (403, "Your Elastic role does not permit sending directives. They require "
                            + ", ".join(f"{p} on {n}" for n, p in CFG.run_required) + ".")
-    req = {"hostname": str(body.get("hostname", ""))[:253], "analyst": s.username,
+    req = {"node": str(body.get("node_uid") or body.get("hostname") or "")[:253], "analyst": s.username,
            "objective": str(body.get("objective", ""))[:4000], "ttl_hours": body.get("ttl_hours", 24),
            "dry_run": bool(dry_run), "case": None}
     cid = str(body.get("case_id") or "")
@@ -894,7 +917,16 @@ def fleet_overview():
             q = con.execute("""SELECT COUNT(*) n, SUM(delivered_at IS NULL) waiting,
                                SUM(delivered_at IS NOT NULL) delivered, MIN(enqueued_at) oldest
                                FROM queue WHERE node_uid=?""", (b["node_uid"],)).fetchone()
-            nodes.append({"node_uid": b["node_uid"], "hostname": b["hostname"],
+            cols = b.keys()   # host identity columns appear once the fleet services have run
+            ident = {k: (b[k] if k in cols else None)
+                     for k in ("host_id", "host_id_reported", "current_hostname", "names")}
+            try:
+                names = json.loads(ident["names"] or "[]")
+            except ValueError:
+                names = []
+            nodes.append({"node_uid": b["node_uid"], "hostname": ident["current_hostname"] or b["hostname"],
+                          "enrolled_as": b["hostname"], "names": names if isinstance(names, list) else [],
+                          "host_id": ident["host_id"], "host_id_reported": ident["host_id_reported"],
                           "ips": json.loads(b["ips"] or "[]"), "macs": json.loads(b["macs"] or "[]"),
                           "registered_at": b["registered_at"], "last_seen": b["last_seen"],
                           "queued": q["n"], "waiting": q["waiting"] or 0,
@@ -917,8 +949,63 @@ def fleet_overview():
         if "case_tasks" in tables:
             case_tasks = [dict(r) for r in con.execute(
                 "SELECT * FROM case_tasks ORDER BY last_dispatched_at DESC LIMIT 50")]
-    return {"nodes": nodes, "expired": expired, "case_tasks": case_tasks,
+    # A machine ID that several nodes report cannot route a case (cloned VM images)
+    seen = {}
+    for n in nodes:
+        k = re.sub(r"[{}\s-]", "", str(n["host_id"] or "").lower())
+        if k:
+            seen.setdefault(k, []).append(n["node_uid"])
+    for n in nodes:
+        k = re.sub(r"[{}\s-]", "", str(n["host_id"] or "").lower())
+        n["host_id_shared"] = bool(k) and len(seen.get(k, [])) > 1
+    return {"nodes": nodes, "expired": expired, "case_tasks": case_tasks, "network": fleet_network(),
             "ledger": {"ok": ok, "entries": count, "broken_seq": broken, "recent": recent}}
+
+
+def _kv_file(path):
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                k, sep, v = line.strip().partition("=")
+                if sep and not k.startswith("#"):
+                    out[k.strip()] = v.strip().strip("\"'")
+    except OSError:
+        pass
+    return out
+
+
+def fleet_network():
+    """Which networks may reach the fleet ports, read-only. The list is the
+    installer's setting; the rules come from agentic-fleet-firewall's last run
+    (it needs root, so this service cannot ask ufw); ufw's on/off state is read
+    live from its configuration file. Changing any of it needs sudo on the
+    orchestrator: sudo agentic-fleet-firewall set|add|remove ..."""
+    orch = _kv_file(CFG.orchestrator_env)
+    nets = [n for n in re.split(r"[,\s]+", orch.get("FLEET_SUBNET_CIDR", "")) if n]
+    status = None
+    try:
+        with open(CFG.firewall_status, encoding="utf-8") as fh:
+            status = json.load(fh)
+    except (OSError, ValueError):
+        status = None
+    enabled = None
+    if os.path.exists(CFG.ufw_conf):
+        enabled = _kv_file(CFG.ufw_conf).get("ENABLED", "").lower() == "yes"
+    rules = {}
+    if isinstance(status, dict):
+        for item in status.get("subnets") or []:
+            if isinstance(item, dict) and item.get("cidr"):
+                rules[str(item["cidr"])] = bool(item.get("rules"))
+    canon = lambda c: c if "/" in c else c + ("/128" if ":" in c else "/32")
+    return {"networks": [{"cidr": n, "rules": rules.get(canon(n))} for n in nets],
+            "ports": ["8770", "8772-8773"],
+            "ufw_installed": enabled is not None,
+            "ufw_enabled": enabled,
+            "checked_at": status.get("checked_at") if isinstance(status, dict) else None,
+            "other_rules": [str(x) for x in (status or {}).get("other_rules") or []] if isinstance(status, dict) else [],
+            "open_to_anyone": [str(x) for x in (status or {}).get("open_to_anyone") or []] if isinstance(status, dict) else [],
+            "change_with": "sudo agentic-fleet-firewall set|add|remove CIDR ... (on the orchestrator)"}
 
 
 TASK_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -933,7 +1020,7 @@ def load_case_tasks():
 
 
 def list_reports(limit=200):
-    out, ct = [], load_case_tasks()
+    out, ct, opened = [], load_case_tasks(), load_report_cases()
     try:
         names = [n for n in os.listdir(CFG.report_spool) if n.endswith(".json")]
     except OSError:
@@ -949,7 +1036,7 @@ def list_reports(limit=200):
         out.append({"task_id": tid, "node_id": r.get("node_id"), "status": r.get("status"),
                     "received": r.get("received"),
                     "preview": re.sub(r"\s+", " ", str(r.get("findings", "")))[:240],
-                    "case_id": (ct.get(tid) or {}).get("case_id")})
+                    "case_id": (ct.get(tid) or opened.get(tid) or {}).get("case_id")})
     return out
 
 
@@ -963,7 +1050,93 @@ def get_report(task_id):
     except (OSError, ValueError):
         return None
     r["case"] = load_case_tasks().get(task_id)
+    r["opened_case"] = load_report_cases().get(task_id)
     return r
+
+# ------------------------------------------------------------------ open a case from a node report
+
+REPORT_CASES_LOCK = threading.Lock()
+SEVERITIES = ("low", "medium", "high", "critical")
+NODE_VERDICTS = ("benign", "false_positive", "suspicious", "malicious", "inconclusive")
+VERDICT_SEVERITY = {"malicious": "high", "suspicious": "medium"}       # others: low
+CASE_DESCRIPTION_MAX = 30000         # Kibana's limit for a case description
+
+
+def load_report_cases():
+    try:
+        with open(CFG.report_cases, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def report_verdict(findings):
+    """(verdict, confidence) from the report's "Verdict: x (confidence y)" line."""
+    m = re.search(r"^Verdict:\s*([a-z_]+)(?:\s*\(confidence\s+([a-z]+)\))?", findings or "", re.M)
+    verdict = m.group(1) if m and m.group(1) in NODE_VERDICTS else "inconclusive"
+    conf = m.group(2) if m and m.group(2) in ("low", "medium", "high") else ""
+    return verdict, conf
+
+
+def report_case_draft(s, r, severity=None):
+    """The case an analyst would open from node report r: shown as the
+    preview, then created exactly as shown."""
+    node = str(r.get("node_id") or "unknown")[:200]
+    verdict, conf = report_verdict(r.get("findings"))
+    label = verdict.replace("_", " ")
+    head = (f"Opened by {s.username} from node report {r.get('task_id')} in the SIEM AI Assistant.\n"
+            f"Node: {node} · received {r.get('received') or 'unknown'} · node verdict: {label}"
+            f"{f' (confidence {conf})' if conf else ''} · status: {r.get('status') or 'unknown'}\n\n")
+    body = str(r.get("findings") or "")
+    if len(head) + len(body) > CASE_DESCRIPTION_MAX:
+        cut = "\n\n[Report shortened to fit a Kibana case; the full report is in the SIEM AI Assistant.]"
+        body = body[:CASE_DESCRIPTION_MAX - len(head) - len(cut)] + cut
+    sev = severity if severity in SEVERITIES else VERDICT_SEVERITY.get(verdict, "low")
+    return {"title": f"Node investigation: {label} on {node}"[:160], "description": head + body,
+            "tags": ["ai-investigation", f"host:{node}"[:256], f"verdict:{verdict}", "source:node-report"],
+            "severity": sev, "default_severity": VERDICT_SEVERITY.get(verdict, "low"),
+            "node": node, "verdict": verdict, "confidence": conf}
+
+
+def report_case(s, task_id, body, dry_run, ip):
+    """Preview, or open, a Kibana case for a node report, with the analyst's
+    own key (Kibana records the analyst as its author)."""
+    if not user_can_run(s):
+        return None, (403, "Your Elastic role does not permit opening cases here. It requires "
+                           + ", ".join(f"{p} on {n}" for n, p in CFG.run_required) + ".")
+    r = get_report(task_id)
+    if not r:
+        return None, (404, "No such report.")
+    linked = r.get("case") or r.get("opened_case")
+    if linked:
+        return None, (409, "This report already has a case: " + str(linked.get("case_id")))
+    sev = body.get("severity")
+    if sev is not None and sev not in SEVERITIES:
+        return None, (400, "Severity must be low, medium, high or critical.")
+    draft = report_case_draft(s, r, sev)
+    if dry_run:
+        return draft, None
+    with REPORT_CASES_LOCK:
+        if load_report_cases().get(task_id):
+            return None, (409, "This report already has a case.")
+        c = kibana("POST", "/api/cases", s.key, body={
+            "title": draft["title"], "description": draft["description"], "tags": draft["tags"],
+            "severity": draft["severity"], "owner": "securitySolution", "settings": {"syncAlerts": False},
+            "connector": {"id": "none", "name": "none", "type": ".none", "fields": None}})
+        url = (f"{CFG.kibana_url}{'/s/' + CFG.kibana_space if CFG.kibana_space else ''}"
+               f"/app/security/cases/{c['id']}")
+        link = {"case_id": c["id"], "case_url": url, "opened_by": s.username, "opened_at": iso(utcnow()),
+                "severity": draft["severity"], "node": draft["node"], "verdict": draft["verdict"]}
+        data = load_report_cases()
+        data[task_id] = link
+        tmp = f"{CFG.report_cases}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1)
+        os.replace(tmp, CFG.report_cases)
+    log.info("case %s opened from node report %s (%s, %s) by %s from %s", c["id"], task_id, draft["node"],
+             draft["severity"], s.username, ip)
+    return link, None
 
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1063,16 +1236,31 @@ def find_cases(key, status, page, search):
 
 
 def enrolled_node(hostname):
-    """The node's hostname when it is enrolled with this orchestrator and directives
-    can be sent, else None. Matches exactly, as operator-directive.js does."""
+    """{"node_uid", "name"} of the one node that has, or had, this name (without
+    case), when directives can be sent; else None. Directives are then sent by
+    node ID, so a later rename does not matter. Cases routed by the dispatcher
+    use host.id; the case view has only the case's host tag."""
     if not hostname or not directives_enabled()[0]:
         return None
+    want = str(hostname).strip().lower().rstrip(".")
     try:
         with contextlib.closing(fleet_db()) as con:
-            r = con.execute("SELECT hostname FROM bindings WHERE hostname=?", (hostname,)).fetchone()
+            rows = con.execute("SELECT * FROM bindings").fetchall()
     except (OSError, sqlite3.Error):
         return None
-    return r["hostname"] if r else None
+    hits = []
+    for r in rows:
+        cols = r.keys()
+        names = [r["hostname"]] + ([r["current_hostname"]] if "current_hostname" in cols else [])
+        if "names" in cols:
+            try:
+                names += json.loads(r["names"] or "[]")
+            except ValueError:
+                pass
+        if any(isinstance(n, str) and n.strip().lower().rstrip(".") == want for n in names):
+            current = r["current_hostname"] if "current_hostname" in cols and r["current_hostname"] else r["hostname"]
+            hits.append({"node_uid": r["node_uid"], "name": current})
+    return hits[0] if len(hits) == 1 else None
 
 
 def get_case(key, case_id):
@@ -1184,7 +1372,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_chat_post(path)
         if path == "/api/settings":
             return self.api_settings_post()
-        if path.startswith(("/api/notes", "/api/directives")) or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path):
+        if path.startswith(("/api/notes", "/api/directives")) or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path) \
+                or re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
             return self.api_writes_post(path)
         return self.error(404, "Not found.")
 
@@ -1229,7 +1418,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(401, "Sign in first.")
         b = self.body_json() or {}
         try:
-            rec, err = start_run(s, str(b.get("job", "")), self.client_address[0])
+            rec, err = start_run(s, str(b.get("job", "")), self.client_address[0], b.get("report_id"))
         except Upstream as exc:
             log.warning("run permission check failed for %s: HTTP %s", s.username, exc.status)
             return self.error(502, "Could not check your Elastic permissions. Try again shortly.")
@@ -1253,6 +1442,11 @@ class Handler(BaseHTTPRequestHandler):
                 res, err = notes_change(s, "note_remove", {"note_id": path.split("/")[3]}, ip)
             elif path in ("/api/directives/preview", "/api/directives"):
                 res, err = run_directive(s, b, path.endswith("/preview"), ip)
+            elif re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
+                tid = urllib.parse.unquote(path.split("/")[3])
+                if not TASK_RE.match(tid):
+                    return self.error(404, "Not found.")
+                res, err = report_case(s, tid, b, path.endswith("/preview"), ip)
             else:
                 m = re.fullmatch(r"/api/cases/([^/]+)/(comment|close)", path)
                 if not m or not CASE_ID_RE.match(m.group(1)):
@@ -1339,6 +1533,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/reports/([^/]+)", path)
             if m:
                 r = get_report(urllib.parse.unquote(m.group(1)))
+                if r:
+                    r["can_open_case"] = user_can_run(s)
                 return self.send_json(200, r) if r else self.error(404, "No such report.")
             if path == "/api/memory":
                 return self.send_json(200, memory_index())

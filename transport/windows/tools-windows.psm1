@@ -1,4 +1,4 @@
-# FleetTools.psm1 - the Windows node's read-only collection tools.
+# tools-windows.psm1 - the Windows node's read-only collection tools.
 #
 # The investigation loop offers the model only these tools. Each one has typed,
 # validated arguments, reads the host with built-in Windows sources (CIM, event

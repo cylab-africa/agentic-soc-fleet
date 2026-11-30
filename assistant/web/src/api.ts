@@ -34,12 +34,23 @@ export interface Me { username: string; full_name: string; expires: string; idle
 
 export interface FleetNode {
   node_uid: string; hostname: string; ips: string[]; macs: string[];
+  enrolled_as?: string; names?: string[];
+  host_id?: string | null; host_id_reported?: string | null; host_id_shared?: boolean;
   registered_at: string | null; last_seen: string | null;
   queued: number; waiting: number; in_progress: number; oldest_queued: string | null;
 }
 export interface LedgerRow { seq: number; ts: string; event: string; node_uid: string | null; task_id: string | null; data: string | null }
+export interface FleetNetwork {
+  networks: { cidr: string; rules: boolean | null }[];
+  ports: string[];
+  ufw_installed: boolean; ufw_enabled: boolean | null;
+  checked_at: string | null;
+  other_rules: string[]; open_to_anyone: string[];
+  change_with: string;
+}
 export interface Fleet {
   nodes: FleetNode[];
+  network?: FleetNetwork;
   expired: { id: string; hostname: string | null; enqueued_at: string; expires_at: string; expired_at: string }[];
   case_tasks: { task_id: string; case_id: string; node: string; rules: string; severity: string; alerts: number;
                 last_dispatched_at: string; expiry_reported: number }[];
@@ -57,13 +68,18 @@ export interface CaseDetail {
   comments: { id: string; comment: string; created_at: string; created_by: User | null }[];
   alerts: { id: string; index: string; attached_at: string }[] | null;
   fleet_tasks: { task_id: string; node: string; severity: string; rules: string[] }[];
-  directive_node: string | null;
+  directive_node: { node_uid: string; name: string } | null;
   kibana_url: string;
 }
 
 export interface ReportSummary { task_id: string; node_id: string; status: string; received: string; preview: string; case_id: string | null }
+export interface OpenedCase { case_id: string; case_url: string; opened_by: string; opened_at: string; severity: string;
+  node: string; verdict: string }
 export interface Report { task_id: string; node_id: string; status: string; received: string; findings: string;
-  case: { case_id: string; case_url: string; node: string; rules: string[]; severity: string } | null }
+  case: { case_id: string; case_url: string; node: string; rules: string[]; severity: string } | null;
+  opened_case: OpenedCase | null; can_open_case: boolean }
+export interface ReportCaseDraft { title: string; description: string; tags: string[]; severity: string;
+  default_severity: string; node: string; verdict: string; confidence: string }
 
 export type SiemDoc = Record<string, unknown> & { _id: string };
 
@@ -71,12 +87,13 @@ export interface AnalystDecision { case_id: string; host: string; title: string;
   closed_at: string; closed_by: string | null; ai_verdict: string | null; comments: { author: string; at: string; text: string }[] }
 export interface MemoryIndex { current: string; days: string[]; analyst_decisions: AnalystDecision[] }
 
-export type RunJob = 'triage' | 'investigate' | 'both';
+export type RunJob = 'triage' | 'investigate' | 'both' | 'report';
 export interface RunStep { script: string; exit_code: number | null; started_at: string | null; finished_at: string | null }
 export interface RunStatus {
   id: string; job: RunJob; requested_by: string; requested_at: string;
   state: 'queued' | 'running' | 'finished' | 'failed' | 'skipped';
   started_at: string | null; finished_at: string | null; steps: RunStep[]; note: string | null;
+  report_id?: string | null; report_host?: string | null;
 }
 export interface RunIndex { enabled: boolean; reason: string | null; can_run: boolean; required: string; busy: boolean; runs: RunStatus[] }
 export interface RunLog { run: RunStatus; log: string; offset: number; truncated: boolean }

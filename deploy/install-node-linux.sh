@@ -4,7 +4,7 @@
 # Node.js 22.5 or later).
 #
 # No OpenClaw: each directive runs through the bounded, read-only
-# investigation loop (transport/node-loop/). The script:
+# investigation loop (transport/node/). The script:
 #   - on Debian/Ubuntu, installs Node.js (current LTS) from the NodeSource apt
 #     repository, so apt upgrades (and, if you choose, unattended-upgrades)
 #     keep it patched; the repository key is checked against a known
@@ -13,8 +13,11 @@
 #   - copies the node code to /opt/agentic-fleet (root-owned);
 #   - keeps settings, certificates and secrets in /etc/agentic-fleet (root only)
 #     and directives and reports in /var/lib/agentic-fleet/spool;
-#   - enrolls the node (key and CSR made here; the server is verified by the
-#     fleet CA or its fingerprint before the secret is sent);
+#   - enrolls the node with only the orchestrator's address and the enrollment
+#     secret (key and CSR made here; the secret proves each side to the other
+#     and is never sent). Enrollment brings the fleet CA, the node certificate,
+#     the report-ingest token and the model defaults, and registers the
+#     remediation key generated here;
 #   - installs the agentic-fleet-poll-client systemd service: root, with the
 #     file system read-only except the spool, only the capabilities that
 #     read-only collection needs (read any file, read other processes' /proc
@@ -84,7 +87,7 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
-[ -f "$SRC/node-loop/investigate-node.js" ] || die "the bundle is incomplete ($SRC/node-loop missing): unpack ubuntu-node.tgz and run from it"
+[ -f "$SRC/investigate-node.js" ] || die "the bundle is incomplete ($SRC/investigate-node.js missing): unpack ubuntu-node.tgz and run from it"
 log "Agentic Security Fleet v0.2 - Linux node installer"
 
 # ------------------------------------------------------------------ Node.js
@@ -240,9 +243,10 @@ node_review "systemd service $UNIT (hardened)"
 
 if [ "$DRY" != 1 ] && systemctl is-active --quiet "$UNIT" 2>/dev/null; then as_root systemctl stop "$UNIT"; fi
 node_install_code "$SRC"
+node_enroll
+node_ask_model
 node_write_settings
 node_write_exec_key
-node_enroll
 node_check_model
 
 # ------------------------------------------------------------------ service
@@ -261,7 +265,7 @@ Type=simple
 User=root
 EnvironmentFile=$ENV_FILE
 Environment=FLEET_NODE_ENV=$ENV_FILE
-ExecStart=$NODE_BIN $CODE_DIR/registration/poll-client.js --url \${POLL_URL} --tls-dir $TLS_DIR --spool $SPOOL_DIR --interval \${POLL_INTERVAL}
+ExecStart=$NODE_BIN $CODE_DIR/poll-client.js --url \${POLL_URL} --tls-dir $TLS_DIR --spool $SPOOL_DIR --interval \${POLL_INTERVAL}
 Restart=always
 RestartSec=30
 UMask=0077
@@ -314,13 +318,13 @@ if [ "$DRY" != 1 ]; then
 fi
 
 # ------------------------------------------------------------------ remediation executor
-# Same governed executor as macOS and Windows (transport/node-exec): the policy
+# Same governed executor as macOS and Windows (transport/node): the policy
 # gate, an HMAC approval bound to the exact intent and minted on the
 # orchestrator with this node's key, single use, then a fixed argv. Dry-run
 # unless live. Requests come through a socket only root and the sudo group
 # (administrators) can use.
 log "Remediation executor ($([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run))"
-[ -f "$CODE_DIR/node-exec/exec-service.js" ] || die "the bundle has no node-exec: unpack the current ubuntu-node.tgz"
+[ -f "$CODE_DIR/exec-service.js" ] || die "the bundle has no exec-service.js: unpack the current ubuntu-node.tgz"
 EXEC_GROUP=root
 for g in sudo wheel; do getent group "$g" >/dev/null 2>&1 && { EXEC_GROUP="$g"; break; }; done
 # The earlier separate executor installer kept its code in /opt/agentic-fleet-exec.
@@ -352,9 +356,9 @@ After=$EXEC_UNIT.socket
 
 [Service]
 Type=simple
-ExecStart=$NODE_BIN $CODE_DIR/node-exec/exec-service.js
+ExecStart=$NODE_BIN $CODE_DIR/exec-service.js
 Environment=EXEC_LIVE=$EXEC_MODE
-Environment=EXEC_POLICY=$CODE_DIR/node-exec/policy.json
+Environment=EXEC_POLICY=$CODE_DIR/policy.json
 Environment=EXEC_DB=/var/lib/agentic-fleet-exec/remediation.db
 LoadCredential=approval-key:$CONF_DIR/exec/approval.key
 StateDirectory=agentic-fleet-exec
@@ -388,7 +392,7 @@ log "Linux node install complete."
 info "Logs     : journalctl -u $UNIT  (each investigation also leaves a .log in $SPOOL_DIR)"
 info "Reports  : $SPOOL_DIR"
 info "Settings : $ENV_FILE (re-run this installer to change them)"
-info "Model    : sudo node $CODE_DIR/node-loop/check-model.js"
+info "Model    : sudo node $CODE_DIR/check-model.js"
 info "On the orchestrator, the node appears under $NODE_ID in the Fleet tab of the SIEM AI Assistant."
 info "Executor : $([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run), journalctl -u $EXEC_UNIT; send an approved request (as a member of $EXEC_GROUP):"
-info "           node $CODE_DIR/node-exec/exec-client.js --request <file>"
+info "           node $CODE_DIR/exec-client.js --request <file>"

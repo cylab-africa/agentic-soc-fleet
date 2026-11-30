@@ -15,7 +15,10 @@ const JOBS: { id: RunJob; title: string; command: string; effect: string }[] = [
     effect: 'Both stages in order, exactly as the hourly job runs them.' },
 ];
 const ACTIVE = (r: RunStatus) => r.state === 'queued' || r.state === 'running';
-const jobTitle = (j: string) => JOBS.find((x) => x.id === j)?.title ?? j;
+// "report" runs start from a triage report (Investigate this report), not from this page
+const jobTitle = (j: string, r?: RunStatus) =>
+  j === 'report' ? `Investigate one report${r?.report_host ? ` (${r.report_host})` : ''}`
+                 : JOBS.find((x) => x.id === j)?.title ?? j;
 
 export default function RunPage({ runId }: { runId?: string }) {
   return runId ? <RunView id={runId} /> : <RunHome />;
@@ -88,7 +91,9 @@ function RunHome() {
               {data.runs.map((r) => (
                 <tr key={r.id}>
                   <td><a href={`#/run/${encodeURIComponent(r.id)}`}><Time value={r.requested_at} /></a></td>
-                  <td>{jobTitle(r.job)}</td><td>{r.requested_by}</td>
+                  <td>{r.job === 'report' && r.report_id
+                    ? <a href={`#/siem/triage/${encodeURIComponent(r.report_id)}`}>{jobTitle(r.job, r)}</a>
+                    : jobTitle(r.job, r)}</td><td>{r.requested_by}</td>
                   <td><Badge value={r.state} kind="status" /></td><td><Time value={r.finished_at} /></td>
                 </tr>
               ))}
@@ -141,8 +146,10 @@ function RunView({ id }: { id: string }) {
   return (
     <>
       {back}
-      <Section title={`${jobTitle(run.job)} run`}>
+      <Section title={`${jobTitle(run.job, run)} run`}>
         <dl className="facts">
+          {run.job === 'report' && run.report_id && <><dt>Triage report</dt><dd>
+            <a href={`#/siem/triage/${encodeURIComponent(run.report_id)}`} className="mono">{run.report_id}</a></dd></>}
           <dt>State</dt><dd><Badge value={run.state} kind="status" />{run.note && <span className="muted"> — {run.note}</span>}</dd>
           <dt>Requested</dt><dd><Time value={run.requested_at} /> by {run.requested_by}</dd>
           <dt>Started</dt><dd><Time value={run.started_at} /></dd>

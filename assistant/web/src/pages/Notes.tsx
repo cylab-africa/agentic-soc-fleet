@@ -60,7 +60,7 @@ export default function StandingNotes() {
             <>
               <label>New note
                 <textarea rows={2} maxLength={1000} value={text} onChange={(e) => setText(e.target.value)}
-                          placeholder="For example: 192.0.2.100 is the authorized penetration-test box until 15 December." />
+                          placeholder="For example: 192.0.2.10 is the authorized penetration-test box until 15 December." />
               </label>
               <div className="toolbar">
                 <label>Host <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="All hosts" aria-label="Host (empty: all hosts)" /></label>

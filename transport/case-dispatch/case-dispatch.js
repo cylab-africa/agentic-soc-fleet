@@ -10,8 +10,15 @@
 // directive is still undelivered, new alerts for that case are merged into it
 // (dedup key = the case ID).
 //
-// Routing fails closed: a case whose host is not an enrolled node (by exact
-// hostname, or HOST_NODE_OVERRIDES) is logged as unroutable and not dispatched.
+// Routing is by node identity, not by name, and fails closed. The case's
+// attached alerts carry host.id (the machine ID Elastic Agent reports), which
+// each node reports at enrollment, so a renamed host, or one with a new DHCP
+// lease, still resolves to the same node ID. Names (the host:<name> tag and
+// host.name, matched against every name the node has had) are the fallback
+// for alerts without host.id and for nodes enrolled before nodes sent one; a
+// name match is refused when the alerts' host.id belongs to another machine.
+// A case that resolves to no node, or to more than one, is logged as
+// unroutable and not dispatched (state.js, resolveNode).
 // The SIEM-derived text (case title, report excerpt, alert fields) goes inside a
 // nonce-delimited ALERT_DATA block, never into the trusted objective.
 //
@@ -29,8 +36,9 @@
 //   CASE_REPORTER         default svc-siem-investigator
 //   CASE_TAG              default ai-investigation
 //   CASE_MAX_IDLE_DAYS    skip cases not updated for this many days (default 7)
-//   HOST_NODE_OVERRIDES   host=node,host2=node2 for hosts whose name differs from
-//                         the node's enrolled hostname
+//   HOST_NODE_OVERRIDES   host=node,host2=node2: send cases for host (the case's
+//                         host tag) to node (a node ID such as node-0123abcd4567,
+//                         or an enrolled name), overriding host.id and names
 //   QUEUE_TTL_CRITICAL_H / _HIGH_H / _MEDIUM_H / _LOW_H   (default 72/48/24/12)
 //   STATE_DB              default /var/lib/agentic-fleet/state/fleet.db
 
@@ -39,7 +47,7 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import { randomBytes, createHash } from 'node:crypto';
-import { openState, findBindingByHostname, enqueueDirective, queueDepth, ledgerAppend,
+import { openState, resolveNode as resolveBinding, enqueueDirective, queueDepth, ledgerAppend,
          ensureCaseTables, exportCaseTasks as writeCaseTasks }
   from '../common/state.js';
 
@@ -131,10 +139,13 @@ async function findCases(status) {
   return out;
 }
 
-function resolveNode(host) {
-  const name = OVERRIDES[host] || host;
-  const uid = findBindingByHostname(db, name);
-  return uid ? { uid, name } : null;
+// Case -> node: the override, else the alerts' host.id, else the names.
+function resolveNode(host, docs) {
+  return resolveBinding(db, {
+    override: OVERRIDES[host] || null,
+    hostIds: docs.map(d => d.host_id).filter(Boolean),
+    names: [host, ...docs.map(d => d.host)].filter(Boolean),
+  });
 }
 
 async function fetchAlertDocs(attached) {
@@ -146,7 +157,7 @@ async function fetchAlertDocs(attached) {
       const chunk = ids.slice(i, i + 500);
       const r = await elastic('POST', `/${encodeURIComponent(index)}/_search`, { body: {
         size: chunk.length, query: { ids: { values: chunk } },
-        _source: ['@timestamp', 'host.name', 'source.ip', 'destination.ip',
+        _source: ['@timestamp', 'host.name', 'host.id', 'source.ip', 'destination.ip',
                   'kibana.alert.rule.name', 'kibana.alert.severity', 'kibana.alert.reason'] } });
       for (const h of r?.hits?.hits || []) docs.push({ id: h._id, ...flat(h._source || {}) });
     }
@@ -156,7 +167,7 @@ async function fetchAlertDocs(attached) {
 
 function flat(src) {
   const g = (k) => k.split('.').reduce((o, p) => (o == null ? o : o[p]), src) ?? src[k];
-  return { ts: g('@timestamp'), host: g('host.name'), src: g('source.ip'), dst: g('destination.ip'),
+  return { ts: g('@timestamp'), host: g('host.name'), host_id: g('host.id'), src: g('source.ip'), dst: g('destination.ip'),
            rule: g('kibana.alert.rule.name') || '(no rule name)',
            sev: String(g('kibana.alert.severity') || 'low').toLowerCase(),
            why: g('kibana.alert.reason') || '' };
@@ -247,12 +258,6 @@ async function main() {
     if (Date.parse(c.updated_at || c.created_at) < cutoff) { idle++; continue; }
     const host = (c.tags || []).find(t => t.startsWith('host:'))?.slice(5);
     if (!host) { console.warn(`case ${c.id}: no host:<name> tag; skipped`); continue; }
-    const node = resolveNode(host);
-    if (!node) {
-      unroutable++;
-      console.warn(`case ${c.id}: host ${host} is not an enrolled node (or HOST_NODE_OVERRIDES entry); not dispatched`);
-      continue;
-    }
     const attached = ((await kibana('GET', `/api/cases/${encodeURIComponent(c.id)}/alerts`)) || [])
       .filter(a => a && a.id && String(a.index || '').includes('.alerts-security'));
     const done = new Set(db.prepare('SELECT alert_id FROM case_dispatch WHERE case_id = ?')
@@ -260,6 +265,12 @@ async function main() {
     const fresh = attached.filter(a => !done.has(a.id));
     if (!fresh.length) continue;
     const docs = await fetchAlertDocs(fresh);
+    const node = resolveNode(host, docs);
+    if (node.error) {
+      unroutable++;
+      console.warn(`case ${c.id}: host ${host}: ${node.error}; not dispatched`);
+      continue;
+    }
     const sev = docs.map(d => d.sev).concat(String(c.severity || 'low'))
       .sort((a, b) => (SEV_RANK[b] || 1) - (SEV_RANK[a] || 1))[0];
     const ttl = TTL[sev] > 0 ? TTL[sev] : 24;
@@ -269,7 +280,7 @@ async function main() {
     const taskId = `siem-case-${node.name}-${ts}`.slice(0, 128);
 
     if (DRY) {
-      console.log(`[dry-run] case ${c.id} (${host}) -> ${node.name}: ${fresh.length} new alert(s), ` +
+      console.log(`[dry-run] case ${c.id} (${host}) -> ${node.name} (${node.uid}, by ${node.by}): ${fresh.length} new alert(s), ` +
                   `severity ${sev}, ttl ${ttl}h, rules: ${rules.join(' | ')}`);
       continue;
     }
@@ -280,7 +291,7 @@ async function main() {
       const r = enqueueDirective(db, node.uid, taskId, text, { ttlHours: ttl, dedupKey });
       ledgerAppend(db, { event: r.merged ? 'merge' : 'enqueue', node_uid: node.uid, task_id: r.id,
                          data: { expires_at: r.expires_at, dedup_key: dedupKey, case_id: c.id,
-                                 alerts: fresh.length, source: 'case-dispatch' } });
+                                 alerts: fresh.length, source: 'case-dispatch', routed_by: node.by } });
       const ins = db.prepare('INSERT OR IGNORE INTO case_dispatch(case_id, alert_id, task_id, dispatched_at) VALUES(?,?,?,?)');
       for (const a of fresh) ins.run(c.id, a.id, r.id, now);
       const prev = db.prepare('SELECT rules, severity, alerts FROM case_tasks WHERE task_id = ?').get(r.id);
@@ -294,7 +305,7 @@ async function main() {
                n: fresh.length, now });
       db.exec('COMMIT');
       r.merged ? merged++ : queued++;
-      console.log(`${r.merged ? 'merged into' : 'queued'} ${r.id}: case ${c.id} -> ${node.name}, ` +
+      console.log(`${r.merged ? 'merged into' : 'queued'} ${r.id}: case ${c.id} -> ${node.name} (${node.uid}, by ${node.by}), ` +
                   `${fresh.length} alert(s), severity ${sev}, expires ${r.expires_at}, ${queueDepth(db, node.uid)} queued for the node`);
     } catch (e) {
       db.exec('ROLLBACK');

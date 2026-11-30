@@ -4,9 +4,9 @@
   Bounded, read-only investigation of one directive on this Windows node.
 
 .DESCRIPTION
-  Started by Start-FleetPoll.ps1, one process per directive. Replaces the
+  Started by poll-client.ps1, one process per directive. Replaces the
   OpenClaw agent: the model chooses from a closed set of typed, read-only
-  collection tools (FleetTools.psm1); this script runs them with a timeout,
+  collection tools (tools-windows.psm1); this script runs them with a timeout,
   records each result under a query ID (Q1, Q2...), keeps the model's case
   file between steps, and ends with a finding whose evidence must cite query
   IDs that ran and returned data. The model never gets a shell.
@@ -50,8 +50,8 @@ trap {
 }
 
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'FleetModel.psm1') -Force
-$toolsModule = Join-Path $PSScriptRoot 'FleetTools.psm1'
+Import-Module (Join-Path $PSScriptRoot 'model.psm1') -Force
+$toolsModule = Join-Path $PSScriptRoot 'tools-windows.psm1'
 if ($env:FLEET_TOOLS_MODULE) { $toolsModule = $env:FLEET_TOOLS_MODULE }   # tests only
 Import-Module $toolsModule -Force
 $cfg = Read-FleetConfig
@@ -60,7 +60,7 @@ $hostName = [string]$cfg.hostname
 # ------------------------------------------------------------------ settings
 
 $specPath = Join-Path $PSScriptRoot 'loop-spec.json'
-if (-not (Test-Path -LiteralPath $specPath)) { $specPath = Join-Path $PSScriptRoot '..\node-loop\loop-spec.json' }
+if (-not (Test-Path -LiteralPath $specPath)) { $specPath = Join-Path $PSScriptRoot '..\node\loop-spec.json' }
 try {
   $spec = ConvertTo-FleetHashtable (ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($specPath, (Get-FleetUtf8))))
   $model = Get-FleetModelSettings $cfg
@@ -96,7 +96,35 @@ function Format-Template([string]$template, [hashtable]$values) {
     return $m.Value
   })
 }
-$system = Format-Template (@($spec.system_prompt) -join "`n") @{ host = $hostName; platform = $platform; calls_per_step = $perStep }
+# What this host's own fleet software is, from the footprint list installed
+# with this code and this node's settings and certificate, so the model does
+# not report the fleet's own scheduled tasks as unexplained persistence.
+function Get-SelfContext {
+  $orchestrator = 'at an unknown address'; $enrolledAt = 'an unknown time'; $items = @()
+  try {
+    $u = [Uri][string]$cfg.poll_url
+    $orchestrator = "$($u.Host) (poll on tcp $($u.Port))"
+  } catch { }
+  try {
+    $certPath = Join-Path (Get-FleetPaths).Tls 'node.crt'
+    $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (, [System.IO.File]::ReadAllBytes($certPath))
+    $enrolledAt = $cert.NotBefore.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+  } catch { }
+  foreach ($fpPath in @((Join-Path $PSScriptRoot 'fleet-footprint.json'), (Join-Path $PSScriptRoot '..\node\fleet-footprint.json'))) {
+    if (-not (Test-Path -LiteralPath $fpPath)) { continue }
+    try {
+      $fp = ConvertTo-FleetHashtable (ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($fpPath, (Get-FleetUtf8))))
+      $items = @($fp.nodes.windows)
+    } catch { }
+    break
+  }
+  $footprint = "- its code in $PSScriptRoot, its settings in $((Get-FleetPaths).Root), and the 'Agentic Fleet Poll' scheduled task"
+  if ($items.Count) { $footprint = (@($items | ForEach-Object { "- $_" })) -join "`n" }
+  $tpl = if ($spec.self_context) { @($spec.self_context) -join "`n" } else { '{footprint}' }
+  return Format-Template $tpl @{ orchestrator = $orchestrator; enrolled_at = $enrolledAt; footprint = $footprint }
+}
+$system = Format-Template (@($spec.system_prompt) -join "`n") @{ host = $hostName; platform = $platform; calls_per_step = $perStep
+                                                                 self_context = (Get-SelfContext) }
 
 # ------------------------------------------------------------------ tool running
 

@@ -39,8 +39,12 @@ No password is stored by any installer or service.
   uses it to create the fleet's own users, roles and API keys, and keeps it in
   memory for that run only.
 - On each monitored host, an Elastic Agent or other shipper whose events carry
-  `host.name`. A node's host name must equal that value, or cases for it are
-  logged as unroutable.
+  `host.id` (Elastic Agent and the Beats do), so cases reach the right node
+  after a rename or a new DHCP lease. Without `host.id`, cases are matched by
+  `host.name` against the node's names.
+- Cloned VMs need their own machine ID (on Linux, regenerate
+  `/etc/machine-id`; on Windows, run Sysprep). Cases for a machine ID that two
+  nodes report are not routed.
 
 ## Models
 
@@ -64,19 +68,20 @@ Ollama server on the LAN, put it behind the fleet's TLS proxy
 | Linux and macOS nodes (install only) | `deb.nodesource.com` or `nodejs.org` | TCP 443 |
 
 Nodes need no inbound port. The orchestrator installer opens its ports to the
-fleet subnet and the assistant's port to the analyst subnet with `ufw`.
+fleet networks and the assistant's port to the analyst subnet with `ufw`, which
+must be active to enforce them. Remote nodes can connect through a TCP
+pass-through proxy or a VPN ([03-orchestrator-setup.md](03-orchestrator-setup.md), section 10).
 
 ## Before installing nodes
 
-Have these from the orchestrator (its installer prints where each one is):
+Each node installer needs only:
 
-- the fleet CA file (`/etc/agentic-fleet/ca/ca.crt`) or the orchestrator's
-  certificate fingerprint;
-- the enrollment secret;
-- the report-ingest token;
-- the node's remediation key, created on the orchestrator for that node (see
-  [04-security-node-setup.md](04-security-node-setup.md));
-- the node's model URL, model name and, if the backend needs one, its API key.
+- the orchestrator's name or IP address, one its certificate lists (its
+  installer prints them);
+- the enrollment secret (`sudo cat /etc/agentic-fleet/enrollment.secret` on
+  the orchestrator), passed over a trusted channel;
+- for a cloud model, its API key.
 
-Pass the secrets over a trusted channel; the node installers read them from
-hidden prompts.
+Enrollment brings the fleet CA, the node's certificate, the report-ingest token
+and the model defaults from the orchestrator, and registers the node's
+remediation key there. See [04-security-node-setup.md](04-security-node-setup.md).

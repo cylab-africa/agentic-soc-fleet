@@ -45,14 +45,27 @@ app.post('/poll', (req, res) => {
   const uid = findBindingByFingerprint(db, norm(peer.fingerprint256));
   if (!uid) return res.status(403).json({ error: 'certificate not bound to a known node (re-enroll)' });
 
-  const { ips, macs, ack } = req.body || {};
+  const { ips, macs, ack, hostname: reportedName, host_id } = req.body || {};
   const now = new Date().toISOString();
-  // Authoritative current IP set (DHCP-safe); merge any new MACs.
-  touchBinding(db, uid, {
+  // Authoritative current IP set (DHCP-safe); merge any new MACs; follow a
+  // rename; adopt the machine ID of a node enrolled before nodes sent one.
+  const changed = touchBinding(db, uid, {
     ips: Array.isArray(ips) ? [...new Set(ips.filter(x => typeof x === 'string'))] : undefined,
     macs: Array.isArray(macs) ? macs.filter(x => typeof x === 'string').map(m => m.toUpperCase().replace(/:/g, '-')) : undefined,
     last_seen: now,
+    hostname: typeof reportedName === 'string' ? reportedName : undefined,
+    host_id: typeof host_id === 'string' ? host_id : undefined,
   });
+  if (changed.renamed) {
+    ledgerAppend(db, { event: 'rename', node_uid: uid, data: changed.renamed });
+    console.log(`node ${uid} renamed: ${changed.renamed.from} -> ${changed.renamed.to}`);
+  }
+  if (changed.host_id_set) ledgerAppend(db, { event: 'host-id', node_uid: uid, data: { host_id: changed.host_id_set } });
+  if (changed.host_id_mismatch) {
+    ledgerAppend(db, { event: 'host-id-mismatch', node_uid: uid, data: changed.host_id_mismatch });
+    console.warn(`node ${uid} reports machine ID ${changed.host_id_mismatch.reported}, not its enrolled ` +
+                 `${changed.host_id_mismatch.pinned}: kept the enrolled one (re-enroll the node if its machine ID really changed)`);
+  }
 
   // At-least-once: a directive stays queued until the node acks it by id.
   const ackList = Array.isArray(ack) ? ack.map(String) : [];

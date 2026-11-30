@@ -6,14 +6,15 @@
 |---|---|---|
 | Fleet CA key | `/etc/agentic-fleet/ca/` on the orchestrator | Nobody else; it never leaves the orchestrator |
 | Enrollment secret | `/etc/agentic-fleet/enrollment.secret` | Node installers, once, at enrollment |
-| Report-ingest token | `/etc/agentic-fleet/mcp-tls/report-ingest.token`; each node's secrets | Every node, to submit reports |
-| Remediation keys | `/etc/agentic-fleet/exec-keys/<node>.key` (root only); the node's executor key | One per node; the minting tool and that node's executor |
+| Report-ingest token | `/etc/agentic-fleet/mcp-tls/report-ingest.token`; each node's secrets | Every node, to submit reports; sent to the node at enrollment |
+| Remediation keys | `/etc/agentic-fleet/exec-keys/<node>.key` (root only); the node's executor key | One per node; generated on the node at enrollment and registered with the orchestrator; the minting tool and that node's executor |
 | Node private key | Linux and macOS: root-only file; Windows: non-exportable machine key container | That node only |
 | Elastic superuser password | Nowhere: kept in memory for one installer run | |
 | Model API keys | Each node's secrets (root or SYSTEM only) | That node |
 
-No password is stored. Secrets reach nodes only through hidden installer
-prompts; pass them over a trusted channel. Never commit them, or real host
+No password is stored. A node installer asks for one secret, the enrollment
+secret (hidden prompt); pass it over a trusted channel. Everything else a node
+needs comes with enrollment. Never commit them, or real host
 names and addresses, to the repository.
 
 ## Network
@@ -21,13 +22,32 @@ names and addresses, to the repository.
 - Nodes open no inbound port. They connect out to the orchestrator: enrollment
   (8772), polling over mutual TLS (8773), reports over mutual TLS with the
   bearer token (8770).
-- The orchestrator installer limits those ports to the fleet subnet, and the
-  SIEM AI Assistant's port to the analyst subnet, with `ufw`.
-- A node verifies the orchestrator with the fleet CA or its fingerprint before
-  it sends the enrollment secret.
+- The orchestrator installer limits those ports to the fleet networks, and the
+  SIEM AI Assistant's port to the analyst subnet, with `ufw`. The rules are
+  only enforced while `ufw` is active; the installer, `agentic-fleet-firewall`
+  and the assistant's Fleet tab warn when it is not.
+- Remote nodes behind a proxy: the proxy must pass TLS through, so client
+  certificates still authenticate nodes end to end. Allowing the proxy's
+  address lets anyone who reaches the proxy reach the enrollment port, so limit
+  8772 at the proxy. Enrollment no longer records the connection's source
+  address in node certificates or bindings: behind NAT, a proxy or a VPN it is
+  the gateway's.
+- Enrollment never sends the enrollment secret. The orchestrator proves it
+  knows the secret with an HMAC over both sides' random values, the fleet CA
+  and the TLS certificate the node sees; only then does the node trust the CA
+  it received and send its certificate request, with its own proof. A machine
+  in between can neither pose as the orchestrator nor learn the secret. The
+  secret must be at least 32 characters (the installer makes 64 random hex
+  characters), so it cannot be guessed offline from a recorded exchange.
+- The registration service cannot write the root-only remediation keys: it
+  drops each node's key in `/var/lib/agentic-fleet/exec-keys-incoming`, and a
+  root-owned path unit checks it and moves it into `/etc/agentic-fleet/exec-keys`.
+  Anyone holding the enrollment secret can enroll a host name, so treat the
+  secret like a password and rotate it if it leaks; every enrollment is in the
+  ledger.
 - Node prompts carry command lines, user names and addresses, so nodes refuse
   plain `http://` to a remote model. Ollama stays on `127.0.0.1` behind the
-  fleet's TLS proxy, which admits only the fleet subnet.
+  fleet's TLS proxy, which admits only the fleet networks.
 
 ## Nodes run privileged, read-only
 

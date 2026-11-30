@@ -16,9 +16,15 @@ alerts attached to open cases that the AI investigator opened.
 2. **Cases.** Lists cases with tag `ai-investigation`, reporter
    `svc-siem-investigator` and status `open` or `in-progress` (one request per
    status). Cases not updated for `CASE_MAX_IDLE_DAYS` (7) are skipped.
-3. **Routing.** The case's `host:<name>` tag must equal an enrolled node's
-   hostname, or map to one in `HOST_NODE_OVERRIDES`. Otherwise the case is
-   logged as unroutable and nothing is sent. Hostnames are matched exactly.
+3. **Routing** (after reading the new alerts below). By `host.id`: the one node
+   whose machine ID, reported at enrollment, equals the alerts' `host.id`, so
+   renames and DHCP leases do not matter. Else by name: the case's `host:<name>`
+   tag and the alerts' `host.name`, without case, against every name the node
+   has had (nodes report their current name on each poll); refused when the
+   alerts' `host.id` belongs to another machine. `HOST_NODE_OVERRIDES`
+   (`host=node-ID` or `host=enrolled-name`) overrides both. Otherwise the case is
+   logged as unroutable, with the reason, and nothing is sent
+   (`resolveNode` in `transport/common/state.js`).
 4. **New alerts.** Reads the case's attached alerts and keeps those not yet
    dispatched for that case (table `case_dispatch` in `fleet.db`). Only alerts
    in the Security alerts index can be attached to a case; Elastic Defend and

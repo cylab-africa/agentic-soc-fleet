@@ -9,14 +9,11 @@ lines of the log named in the step.
 
 On the orchestrator, have ready (from its installer's "Next" output):
 
+- the orchestrator name or address its certificate lists
 - the enrollment secret: `sudo cat /etc/agentic-fleet/enrollment.secret`
-- the fleet CA file (`/etc/agentic-fleet/ca/ca.crt`) or the server fingerprint
-- the report-ingest token
-- this node's remediation key: create it first, then show it
-  (`sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key'`,
-  then `sudo cat` that file)
-- the model URL and name for this node (if Ollama is behind the TLS proxy, its
-  `https://<host>:11443` URL; answer `fleet` for the model CA)
+- optional: model defaults for nodes in `/etc/agentic-fleet/node-model.env`
+  (`deploy/setup-ollama-tls.sh local` writes them), so the installer offers
+  them
 
 Take a VM snapshot now, so you can rerun from a clean machine.
 
@@ -34,11 +31,12 @@ Take a VM snapshot now, so you can rerun from a clean machine.
 2. `cd C:\fleet-install` and run:
    `powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1`
 3. Answer the prompts: host name (as the SIEM reports `host.name`),
-   orchestrator, fleet CA file or fingerprint, enrollment secret, report-ingest
-   token, remediation key, model backend, URL, name and CA.
-4. Expected: enrollment succeeds, the model check reports a tool call, and the
-   "Agentic Fleet Poll" and "Agentic Fleet Exec" tasks are registered; the
-   review shows the executor as dry-run.
+   orchestrator, enrollment secret; after enrollment, the model backend, URL,
+   name and CA (the orchestrator's defaults are filled in).
+4. Expected: enrollment succeeds ("fleet CA, node certificate, report-ingest
+   token and remediation key installed"), the model check reports a tool call,
+   and the "Agentic Fleet Poll" and "Agentic Fleet Exec" tasks are registered;
+   the review shows the executor as dry-run.
 
 Checks:
 
@@ -50,15 +48,18 @@ Checks:
       Administrators and SYSTEM.
 - [ ] The node appears in the Fleet tab of the SIEM AI Assistant (or in
       `node ~/agentic-fleet/registration/queue-status.js` on the orchestrator).
+- [ ] On the orchestrator, `sudo ls /etc/agentic-fleet/exec-keys/` lists
+      `<NODE_HOSTNAME>.key` (`journalctl -u agentic-fleet-exec-keys -n 5`
+      shows "imported the remediation key").
 
-## 3. Wrong server is refused
+## 3. Wrong secret is refused
 
-1. Re-run the installer with `-Reenroll` and give a wrong fingerprint (change
-   one byte).
-2. Expected: enrollment stops before sending the secret. Re-run with the right
-   value afterward.
+1. Re-run the installer with `-Reenroll` and give a wrong enrollment secret
+   (change one character).
+2. Expected: "the server did not prove it knows the enrollment secret ...
+   Nothing was sent." Re-run with the right secret afterward.
 
-- [ ] Wrong fingerprint refused; correct one works.
+- [ ] Wrong secret refused before anything is sent; the right one works.
 
 ## 4. An investigation end to end
 
@@ -89,10 +90,10 @@ Checks:
 
 1. The executor was installed in step 2 (dry-run).
 2. Write an intent such as `{"op":"block_ip","args":{"ip":"192.0.2.10","direction":"inbound"}, ...}`
-   (format in `transport/node-exec/README.md`), mint the approval with
+   (format in `transport/node/README.md`), mint the approval with
    `/opt/agentic-fleet-mint/mint-approval.js --key-file <key> --intent <file>`,
    and copy the request to the VM.
-3. On the VM: `& "$env:ProgramFiles\agentic-fleet\Send-FleetExecRequest.ps1" -Request <file>`
+3. On the VM: `& "$env:ProgramFiles\agentic-fleet\exec-client.ps1" -Request <file>`
 4. Expected: allowed, dry run (no firewall rule), logged in `exec-log.jsonl`.
    Sending the same request again is refused as a replay.
 

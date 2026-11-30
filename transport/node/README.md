@@ -1,4 +1,29 @@
-# Remediation governance (v0.2, recs #1–#3)
+# Linux and macOS node (v0.2, Node.js)
+
+Every fleet component on a Linux or macOS node runs on Node.js (22.5 or later,
+root-owned). The installers copy these files, flat, to `/opt/agentic-fleet/`,
+as the Windows installer copies [`transport/windows/`](../windows/README.md) to
+`%ProgramFiles%\agentic-fleet\`. Each file has the same name as its Windows
+counterpart; only the extension differs.
+
+| File | Role | Windows (`transport/windows/`) |
+|---|---|---|
+| `host-id.js` | The machine ID (Elastic's `host.id`) and current name, sent at enrollment and on each poll, so cases are routed by identity after a rename or a new DHCP lease | `Get-FleetHostId`, `Get-FleetHostName` in `AgenticFleet.psm1` |
+| `register-node.js` | Enrollment with the orchestrator's address and the enrollment secret ([protocol](../registration/README.md)) | `register-node.ps1` |
+| `poll-client.js` | Poll loop (`agentic-fleet-poll-client.service`, LaunchDaemon `agentic-fleet.poll-client`) | `poll-client.ps1` |
+| `investigate-node.js` | Bounded read-only investigation loop, one process per directive | `investigate-node.ps1` |
+| `model.js` | Model backends with tool calling | `model.psm1` |
+| `check-model.js` | Checks that the model answers with a tool call (the installers run it) | built into the Windows installer |
+| `tools-linux.js`, `tools-macos.js`, `tools-common.js` | The read-only collection tools (13 Linux, 10 macOS) | `tools-windows.psm1` |
+| `report-client.js` | Submits a finished report to the orchestrator's report sink | `report-client.psm1` |
+| `exec-core.js`, `intent.js`, `gate.js`, `approvals.js` | Remediation executor core | `exec-core.psm1` |
+| `exec-service.js` | Executor service (`agentic-fleet-exec.socket`/`.service`, LaunchDaemon `agentic-fleet.exec`) | `exec-service.ps1` |
+| `exec-client.js` | Client for the executor | `exec-client.ps1` |
+| `loop-spec.json`, `policy.json` | Prompts and control tools; remediation policy (shared with Windows) | the same files |
+| `fleet-footprint.json` | What the fleet's installers create on the orchestrator and on each node OS: the deployment context the node loops and the AI investigator give their models (also installed as `/etc/agentic-fleet/fleet-footprint.json` on the orchestrator). Keep it in step with the installers | the same file |
+| `mint-approval.js` | Runs on the orchestrator, not on nodes: mints approvals (installed in `/opt/agentic-fleet-mint`) | |
+
+## Remediation executor
 
 Governed execution for privileged remediation on a node: the investigation
 loop never performs a state-changing action (its tools are read-only). Instead an action
@@ -59,7 +84,7 @@ password).
 |---|---|---|---|
 | Executor | `agentic-fleet-exec.service`, root, socket-activated by `agentic-fleet-exec.socket` | LaunchDaemon `agentic-fleet.exec`, root, at boot | Scheduled task `Agentic Fleet Exec`, SYSTEM, at startup |
 | Endpoint | `/run/agentic-fleet-exec.sock`, `root:sudo` 0660 (administrators) | `/var/run/agentic-fleet/exec.sock`, `root:admin` 0660, in a root-only directory | `127.0.0.1:8774` (loopback only) |
-| Code + policy | `/opt/agentic-fleet/node-exec` (root-owned) | `/opt/agentic-fleet/node-exec` (root-owned, with `pf-anchor.conf`) | `%ProgramFiles%\agentic-fleet` (admin-writable only) |
+| Code + policy | `/opt/agentic-fleet` (root-owned) | `/opt/agentic-fleet` (root-owned, with `pf-anchor.conf`) | `%ProgramFiles%\agentic-fleet` (admin-writable only) |
 | Key | `/etc/agentic-fleet/exec/approval.key` (root 0600) → `LoadCredential` | `/etc/agentic-fleet/exec/approval.key` (root 0600) | `%ProgramData%\agentic-fleet\exec\approval.key` (SYSTEM + Administrators) |
 | Approvals DB / `exec_log` | `/var/lib/agentic-fleet-exec/remediation.db` | `/var/db/agentic-fleet-exec/remediation.db` | `%ProgramData%\agentic-fleet\exec\remediation.db` |
 | Confinement | `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL`, `NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome=read-only`, `PrivateTmp` | root-only code, key and Node.js (checked at every start) | Program Files / ProgramData ACLs |
@@ -67,8 +92,11 @@ password).
 
 The endpoint is not the security boundary: every request needs an approval
 HMAC'd with this node's key, which only the service and the orchestrator hold.
-On the orchestrator the keys are root-only (`/etc/agentic-fleet/exec-keys/`) and the
-minting tool is a root-owned copy (`/opt/agentic-fleet-mint`). Minting therefore
+Each node generates its key at enrollment and registers it with the
+orchestrator; there the keys are root-only (`/etc/agentic-fleet/exec-keys/`,
+filled by the root-owned `agentic-fleet-exec-keys.path` importer, never by the
+network-facing registration service) and the minting tool is a root-owned copy
+(`/opt/agentic-fleet-mint`). Minting therefore
 takes the operator's sudo password, so no model, on the orchestrator or a
 node, can authorise a remediation.
 
@@ -92,11 +120,11 @@ sudo node /opt/agentic-fleet-mint/mint-approval.js \
   --key-file /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key --intent intent.json | tee request.json
 
 # Linux node, as a member of the sudo group
-node /opt/agentic-fleet/node-exec/exec-client.js --request request.json   # [--endpoint /run/agentic-fleet-exec.sock]
+node /opt/agentic-fleet/exec-client.js --request request.json   # [--endpoint /run/agentic-fleet-exec.sock]
 # macOS node, as an administrator (admin group)
-/opt/agentic-fleet/runtime/node-v*/bin/node /opt/agentic-fleet/node-exec/exec-client.js --request request.json
+/opt/agentic-fleet/runtime/node-v*/bin/node /opt/agentic-fleet/exec-client.js --request request.json
 # Windows node, in PowerShell
-& "$env:ProgramFiles\agentic-fleet\Send-FleetExecRequest.ps1" -Request .\request.json
+& "$env:ProgramFiles\agentic-fleet\exec-client.ps1" -Request .\request.json
 ```
 
 Exit codes: `0` ok/dry-run, `2` usage, `3` DENY, `4` ASK, `5` bad approval,

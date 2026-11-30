@@ -47,6 +47,7 @@ export function openState(dbPath = defaultDbPath()) {
       node_uid TEXT, task_id TEXT, data TEXT, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
   `);
   migrateQueue(db);
+  migrateBindings(db);
   db._stateDir = path.dirname(dbPath);
   importLegacyJson(db);
   return db;
@@ -61,6 +62,22 @@ function migrateQueue(db) {
   if (!cols.has('dedup_key'))  db.exec('ALTER TABLE queue ADD COLUMN dedup_key TEXT');
   if (!cols.has('merged'))     db.exec('ALTER TABLE queue ADD COLUMN merged INTEGER DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS queue_dedup ON queue(node_uid, dedup_key)');
+}
+
+// Host identity columns (rename- and DHCP-safe routing):
+//   host_id           the machine ID the node reported at enrollment, which
+//                     Elastic reports as host.id; pinned, so a node cannot take
+//                     another's identity on a poll (only re-enrollment changes it)
+//   host_id_reported  the last machine ID a poll reported, when it differs
+//   current_hostname  the name the node reported on its latest poll
+//   names             every name the node has had (JSON list), enrolled first
+function migrateBindings(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(bindings)').all().map(c => c.name));
+  if (!cols.has('host_id'))          db.exec('ALTER TABLE bindings ADD COLUMN host_id TEXT');
+  if (!cols.has('host_id_reported')) db.exec('ALTER TABLE bindings ADD COLUMN host_id_reported TEXT');
+  if (!cols.has('current_hostname')) db.exec('ALTER TABLE bindings ADD COLUMN current_hostname TEXT');
+  if (!cols.has('names'))            db.exec('ALTER TABLE bindings ADD COLUMN names TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS bindings_host_id ON bindings(host_id)');
 }
 
 // One-time migration from the pre-SQLite JSON files (bindings.json,
@@ -144,14 +161,88 @@ export function getBindings(db) {
       cert_fingerprint: r.cert_fingerprint,
       registered_at: r.registered_at,
       last_seen: r.last_seen,
+      host_id: r.host_id || null,
+      host_id_reported: r.host_id_reported || null,
+      current_hostname: r.current_hostname || r.hostname,
+      names: namesOf(r),
     };
   }
   return out;
 }
 
+// --- host identity --------------------------------------------------------
+// Machine IDs are compared without case, dashes or braces: Linux machine-id is
+// 32 hex digits, Windows MachineGuid and the macOS hardware UUID have dashes.
+export function normHostId(v) {
+  const s = String(v ?? '').toLowerCase().replace(/[{}\s-]/g, '');
+  return /^[0-9a-f]{16,64}$/.test(s) ? s : null;
+}
+const normName = (n) => String(n ?? '').trim().toLowerCase().replace(/\.$/, '');
+const shortName = (n) => normName(n).split('.')[0];
+
+function namesOf(r) {
+  let list = [];
+  try { list = JSON.parse(r.names || '[]'); } catch { list = []; }
+  return [...new Set([r.hostname, r.current_hostname, ...(Array.isArray(list) ? list : [])]
+    .filter(x => typeof x === 'string' && x))];
+}
+
+// Resolve a SIEM host to an enrolled node, by stable identity first:
+//   1. override: HOST_NODE_OVERRIDES maps the host to a node ID or enrolled name
+//   2. host IDs (the alerts' host.id): exactly one node has that machine ID
+//   3. names (the case's host tag, the alerts' host.name): every name the node
+//      has had, without case; the short name only when it is unambiguous. A
+//      name match is refused when the alerts carry a host.id and the node's
+//      machine ID is known and different (the name was reused by another host).
+// Returns { uid, name, by } or { error }.
+export function resolveNode(db, { override = null, hostIds = [], names = [] } = {}) {
+  const rows = db.prepare('SELECT * FROM bindings').all();
+  const label = (r) => r.current_hostname || r.hostname;
+  if (override) {
+    const r = rows.find(x => x.node_uid === override) || rows.find(x => normName(x.hostname) === normName(override));
+    return r ? { uid: r.node_uid, name: label(r), by: 'override' }
+             : { error: `HOST_NODE_OVERRIDES names ${override}, which is not an enrolled node` };
+  }
+  const ids = [...new Set(hostIds.map(normHostId).filter(Boolean))];
+  if (ids.length > 1) return { error: `the alerts carry ${ids.length} different host.id values` };
+  if (ids.length === 1) {
+    const hits = rows.filter(r => normHostId(r.host_id) === ids[0]);
+    if (hits.length === 1) return { uid: hits[0].node_uid, name: label(hits[0]), by: 'host.id' };
+    if (hits.length > 1)
+      return { error: `host.id ${ids[0]} is reported by ${hits.length} nodes (${hits.map(label).join(', ')}): ` +
+                      'a cloned machine ID; regenerate it on the clones and re-enroll them' };
+  }
+  const want = [...new Set(names.map(normName).filter(Boolean))];
+  if (!want.length) return { error: 'no host name or host.id to match' };
+  const byName = (match) => rows.filter(r => namesOf(r).some(n => want.some(w => match(n, w))));
+  let hits = byName((n, w) => normName(n) === w);
+  if (!hits.length) {
+    hits = byName((n, w) => shortName(n) === shortName(w));
+    if (hits.length > 1) return { error: `the short name matches ${hits.length} nodes (${hits.map(label).join(', ')})` };
+  }
+  if (hits.length > 1) return { error: `the name matches ${hits.length} nodes (${hits.map(label).join(', ')})` };
+  if (!hits.length) return { error: 'not an enrolled node' };
+  const r = hits[0];
+  if (ids.length === 1 && normHostId(r.host_id) && normHostId(r.host_id) !== ids[0])
+    return { error: `the name matches node ${label(r)} (${r.node_uid}), but the alerts' host.id ${ids[0]} is not ` +
+                    'that node\'s machine ID: the name may have been reused by another host' };
+  return { uid: r.node_uid, name: label(r), by: 'name' };
+}
+
+export function findBindingByHostId(db, hostId) {
+  const id = normHostId(hostId);
+  if (!id) return null;
+  const hits = db.prepare('SELECT node_uid, host_id FROM bindings WHERE host_id IS NOT NULL').all()
+    .filter(r => normHostId(r.host_id) === id);
+  return hits.length === 1 ? hits[0].node_uid : null;
+}
+
+// The node enrolled under, or now known as, this exact name (null if none or several)
 export function findBindingByHostname(db, hostname) {
   const r = db.prepare('SELECT node_uid FROM bindings WHERE hostname=?').get(hostname);
-  return r ? r.node_uid : null;
+  if (r) return r.node_uid;
+  const hits = db.prepare('SELECT node_uid FROM bindings WHERE current_hostname=?').all(hostname);
+  return hits.length === 1 ? hits[0].node_uid : null;
 }
 
 export function findBindingByFingerprint(db, fpNorm) {
@@ -160,27 +251,61 @@ export function findBindingByFingerprint(db, fpNorm) {
   return r ? r.node_uid : null;
 }
 
+// At enrollment (or re-enrollment, which proves the enrollment secret again):
+// sets the enrolled name and, when given, the pinned machine ID.
 export function upsertBinding(db, uid, b, opts = {}) {
+  const prev = db.prepare('SELECT * FROM bindings WHERE node_uid=?').get(uid);
+  const names = [...new Set([...(prev ? namesOf(prev) : []), b.hostname].filter(Boolean))];
+  const hostId = b.host_id !== undefined ? normHostId(b.host_id) : (prev ? prev.host_id : null);
   db.prepare(`
-    INSERT INTO bindings(node_uid,hostname,macs,ips,cert_fingerprint,registered_at,last_seen)
-    VALUES(@uid,@hostname,@macs,@ips,@fp,@registered_at,@last_seen)
+    INSERT INTO bindings(node_uid,hostname,macs,ips,cert_fingerprint,registered_at,last_seen,
+                         host_id,host_id_reported,current_hostname,names)
+    VALUES(@uid,@hostname,@macs,@ips,@fp,@registered_at,@last_seen,@host_id,NULL,@hostname,@names)
     ON CONFLICT(node_uid) DO UPDATE SET
-      hostname=@hostname, macs=@macs, ips=@ips, cert_fingerprint=@fp, last_seen=@last_seen
+      hostname=@hostname, macs=@macs, ips=@ips, cert_fingerprint=@fp, last_seen=@last_seen,
+      host_id=@host_id, host_id_reported=NULL, current_hostname=@hostname, names=@names
   `).run({
     uid, hostname: b.hostname,
     macs: JSON.stringify(b.macs || []), ips: JSON.stringify(b.ips || []),
     fp: b.cert_fingerprint, registered_at: b.registered_at, last_seen: b.last_seen,
+    host_id: hostId, names: JSON.stringify(names),
   });
 }
 
-export function touchBinding(db, uid, { ips, macs, last_seen }) {
-  const cur = db.prepare('SELECT macs FROM bindings WHERE node_uid=?').get(uid);
-  if (!cur) return;
+// On each poll. Returns the identity changes for the caller to ledger:
+//   { renamed: {from, to} }       the host now has another name (followed)
+//   { host_id_set: id }           first machine ID from a node enrolled before
+//                                 nodes sent one (adopted: the node holds the
+//                                 enrolled certificate)
+//   { host_id_mismatch: {pinned, reported} }  a different machine ID than the
+//                                 pinned one, first time it is seen (NOT adopted)
+export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id }) {
+  const cur = db.prepare('SELECT * FROM bindings WHERE node_uid=?').get(uid);
+  if (!cur) return {};
+  const out = {};
   const mergedMacs = macs
     ? [...new Set([...JSON.parse(cur.macs || '[]'), ...macs])]
     : JSON.parse(cur.macs || '[]');
-  db.prepare('UPDATE bindings SET ips=?, macs=?, last_seen=? WHERE node_uid=?')
-    .run(JSON.stringify(ips || []), JSON.stringify(mergedMacs), last_seen, uid);
+  let current = cur.current_hostname || cur.hostname;
+  let names = namesOf(cur);
+  if (typeof hostname === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(hostname)
+      && normName(hostname) !== normName(current)) {
+    out.renamed = { from: current, to: hostname };
+    current = hostname;
+    names = [...new Set([...names, hostname])].slice(-20);   // macOS may take a name per network
+  }
+  let pinned = cur.host_id, reported = cur.host_id_reported;
+  const id = host_id === undefined ? null : normHostId(host_id);
+  if (id && !normHostId(pinned)) { pinned = id; reported = null; out.host_id_set = id; }
+  else if (id && normHostId(pinned) !== id) {
+    if (normHostId(reported) !== id) out.host_id_mismatch = { pinned, reported: id };
+    reported = id;
+  } else if (id) reported = null;
+  db.prepare(`UPDATE bindings SET ips=?, macs=?, last_seen=?, current_hostname=?, names=?,
+              host_id=?, host_id_reported=? WHERE node_uid=?`)
+    .run(JSON.stringify(ips || []), JSON.stringify(mergedMacs), last_seen, current,
+         JSON.stringify(names), pinned, reported, uid);
+  return out;
 }
 
 // --- directive queue ------------------------------------------------------

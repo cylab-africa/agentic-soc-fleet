@@ -68,9 +68,9 @@ is added to the case as a comment by `svc-fleet-report-sink`.
 
    | OS | Command |
    |---|---|
-   | Linux (as a member of `sudo`) | `node /opt/agentic-fleet/node-exec/exec-client.js --request request.json` |
-   | macOS (as an administrator) | `/opt/agentic-fleet/runtime/node-v*/bin/node /opt/agentic-fleet/node-exec/exec-client.js --request request.json` |
-   | Windows (PowerShell) | `& "$env:ProgramFiles\agentic-fleet\Send-FleetExecRequest.ps1" -Request .\request.json` |
+   | Linux (as a member of `sudo`) | `node /opt/agentic-fleet/exec-client.js --request request.json` |
+   | macOS (as an administrator) | `/opt/agentic-fleet/runtime/node-v*/bin/node /opt/agentic-fleet/exec-client.js --request request.json` |
+   | Windows (PowerShell) | `& "$env:ProgramFiles\agentic-fleet\exec-client.ps1" -Request .\request.json` |
 
 3. Expected: `dry-run` with the exact commands it would run. Sending the same
    request again is refused as a replay; a request with any byte changed is

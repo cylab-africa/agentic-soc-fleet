@@ -44,6 +44,16 @@ fleet's own Kibana user. The installer adds that user to `ANALYST_IGNORE_USERS`
 in the pipeline's `.env`, so the fleet's comments are never read as analyst
 decisions. Only analysts close cases.
 
+## Deployment context
+
+Triage, investigation and the assistant's Chat are told which of the SOC's own
+components to expect (this orchestrator, the SIEM AI Assistant, the fleet and
+its enrolled nodes, the SIEM back end, the model endpoint and `SOC_COMPONENTS`),
+worked out at the start of each run from the installation and enrollment
+records. See
+[What the AI knows about this SOC](../docs/07-operations.md#what-the-ai-knows-about-this-soc).
+`investigate.py --deployment-context [HOST]` prints it.
+
 ## Updating the vendored copy
 
 Copy the five files over from the pipeline's source and record the change in

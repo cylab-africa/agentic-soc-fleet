@@ -1,7 +1,7 @@
 // Check that this node's model answers with a tool call, using the same
 // settings and code as the investigation loop. Used by the node installers;
 // operators can run it after changing the model settings:
-//   sudo node /opt/agentic-fleet/node-loop/check-model.js
+//   sudo node /opt/agentic-fleet/check-model.js
 // Exit codes: 0 tool call received, 1 settings or connection error,
 // 3 the model replied without a tool call.
 

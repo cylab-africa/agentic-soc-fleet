@@ -256,7 +256,8 @@ CHAT_MODEL_KEYS = ("LLM_BACKEND", "LLM_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_MA
                    "LLM_TIMEOUT", "LLM_VERIFY_TLS", "OLLAMA_NUM_CTX", "FLEET_HOST_CONTEXT",
                    "INVESTIGATION_LOOKBACK_DAYS", "TOOL_MAX_ROWS",
                    # not model settings, but Chat follows them as the investigator does
-                   "INTEGRATION_IGNORE_RULES", "ES_TIMEOUT")
+                   "INTEGRATION_IGNORE_RULES", "ES_TIMEOUT",
+                   "DEPLOYMENT_CONTEXT", "SOC_COMPONENTS")
 
 
 def chat_model_snapshot(env_file, settings_dir):

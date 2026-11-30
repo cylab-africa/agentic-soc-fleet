@@ -628,9 +628,6 @@ def cmd_fleet_internal():
     print("S " + ",".join(sorted(s for s in suffixes if s)))
     print("A " + ",".join(sorted(public)))
 
-def cmd_license():
-    print(es("GET", "/_license").get("license", {}).get("type", "basic"))
-
 def cmd_es_role(name, path):
     es("PUT", f"/_security/role/{name}", json=json.load(open(path)))
 
@@ -880,14 +877,10 @@ if [ "$FLEET_HOST_CONTEXT" = true ] && [ "$FLEET_FEATURE" = none ]; then
   FLEET_HOST_CONTEXT=false
   info "Kibana has no Fleet feature, so FLEET_HOST_CONTEXT is set to false"
 elif [ "$FLEET_HOST_CONTEXT" = true ]; then
-  # Kibana honors sub-feature privileges only above the Basic license. On
-  # Basic, Fleet "read" is the narrowest grant: read-only for all of Fleet.
-  if [ "$(admin license 2>/dev/null || echo basic)" = basic ]; then
-    FLEET_PRIVS='["read"]'; FLEET_APP='"feature_'"$FLEET_FEATURE"'.read"'
-  else
-    FLEET_PRIVS='["minimal_read", "agents_read", "agent_policies_read"]'
-    FLEET_APP='"feature_'"$FLEET_FEATURE"'.minimal_read", "feature_'"$FLEET_FEATURE"'.agents_read", "feature_'"$FLEET_FEATURE"'.agent_policies_read"'
-  fi
+  # Fleet "read": read-only for all of Fleet, on every license. (Paid
+  # licenses also offer narrower sub-feature privileges; their names are not
+  # stable across Kibana versions, so they are not used.)
+  FLEET_PRIVS='["read"]'; FLEET_APP='"feature_'"$FLEET_FEATURE"'.read"'
 fi
 cat > "$WORK/corr_role.json" <<EOF
 {

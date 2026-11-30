@@ -172,3 +172,6 @@ pre.preview { white-space: pre-wrap; word-break: break-word; background: var(--c
   font: .85rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin: .5rem 0; }
 .review { display: flex; flex-direction: column; gap: .5rem; margin-top: .5rem; }
 .note-form .toolbar label { flex-direction: row; align-items: center; font-weight: 400; }
+/* Actions on a report page (Investigate this report, Open case) */
+.report-action { margin-top: 1rem; }
+.report-action .confirm > p, .report-action .confirm > dl, .report-action .confirm > figure { flex-basis: 100%; margin: 0; }

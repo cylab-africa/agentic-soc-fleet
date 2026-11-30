@@ -2,7 +2,7 @@
 //
 // A port of the SIEM AI investigator's adapters (siem-investigator/
 // siem_common.py), matching the Windows port (transport/windows/
-// FleetModel.psm1): one request per step (system prompt + user prompt + tool
+// model.psm1): one request per step (system prompt + user prompt + tool
 // declarations), the same backends and setting names (LLM_BACKEND, LLM_URL,
 // LLM_MODEL, LLM_API_KEY, LLM_CA_CERT, LLM_TIMEOUT, LLM_MAX_TOKENS,
 // OLLAMA_NUM_CTX), and recovery of tool calls written into the reply text.

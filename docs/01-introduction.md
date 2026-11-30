@@ -51,9 +51,11 @@ cases; the fleet only adds comments.
    investigates with read-only Elastic queries and opens a Kibana case tagged
    `ai-investigation` and `host:<name>`.
 3. **Dispatch.** Every few minutes the case dispatcher reads the open AI
-   cases. If a case's host is an enrolled node, it queues one directive with
-   the case's new alerts. A case whose host is not enrolled is logged as
-   unroutable, and nothing is sent.
+   cases. It finds the case's node by the alerts' `host.id` (the host's machine
+   ID, which the node reported at enrollment), falling back to names, and
+   queues one directive with the case's new alerts under that node's ID. A
+   case that matches no node, or more than one, is logged as unroutable, and
+   nothing is sent.
 4. **Poll.** The node fetches the directive on its next poll (default every
    5 minutes). Nodes open no inbound port.
 5. **Investigate on the host.** The node runs a bounded investigation:
@@ -79,9 +81,9 @@ it once, and runs it only if the executor is live. New installs are dry-run.
 
 | Component | Host | Port | Notes |
 |---|---|---|---|
-| Report sink | Orchestrator | TCP 8770 | Mutual TLS plus bearer token; fleet subnet only |
-| Registration server | Orchestrator | TCP 8772 | Enrollment: node CSR plus enrollment secret; fleet subnet only |
-| Poll server | Orchestrator | TCP 8773 | Mutual TLS; fleet subnet only |
+| Report sink | Orchestrator | TCP 8770 | Mutual TLS plus bearer token; fleet networks only |
+| Registration server | Orchestrator | TCP 8772 | Enrollment: the node and the orchestrator prove the enrollment secret to each other, then the node gets its certificate, the fleet CA, the report-ingest token and model defaults; fleet networks only |
+| Poll server | Orchestrator | TCP 8773 | Mutual TLS; fleet networks only |
 | SIEM AI Assistant | Orchestrator | TCP 8443 (default) | HTTPS; analyst subnet only |
 | Model endpoint | Orchestrator, GPU server or a cloud API | TCP 11443 for the fleet's Ollama TLS proxy | Nodes refuse plain `http://` to another host |
 | Remediation executor | Each node | Local only | Unix socket on Linux and macOS, `127.0.0.1:8774` on Windows |
@@ -91,7 +93,7 @@ it once, and runs it only if the executor is live. New installs are dry-run.
 | Term | Meaning |
 |---|---|
 | Node host name | The node's name exactly as the SIEM reports it in `host.name`. Cases are routed by it. |
-| Enrollment secret | Shared secret a node presents once, with its certificate request, to get a fleet certificate |
+| Enrollment secret | Shared secret, the one thing besides the orchestrator's address a node installer needs. Both sides prove they know it at enrollment; it is never sent |
 | Report-ingest token | Bearer token nodes present when submitting reports |
 | Remediation key | Per-node key the orchestrator uses to mint approvals and the node's executor uses to check them |
 | Fleet CA | Certificate authority the orchestrator creates; it signs the orchestrator's and every node's certificate |

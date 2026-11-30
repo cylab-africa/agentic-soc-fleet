@@ -59,13 +59,13 @@ Tabs, in order; sign-in always opens **Investigations**.
 | Page | Source | Read with |
 |---|---|---|
 | AI cases | Kibana cases tagged `ai-investigation`, by status, with search and **Refresh** (on the list and on each case); detail with the AI report, comments (including fleet findings), attached alert count, fleet tasks and an **Open in Kibana** button | analyst's key |
-| Investigations | Two views: **Investigations** (`siem-host-investigations`) and **Triage** (`siem-host-correlations`, written by `correlate.py`), filter by host and verdict, newest first, 10 per page by default (10, 20, 50 or 100), with **Refresh** (on the list and on each report); detail with the report | analyst's key |
-| Node reports | the report-sink spool, joined to cases through `case-tasks.json` | local, read-only |
-| Fleet | `fleet.db`: nodes, last poll (flagged after 15 min), queue per node, case dispatches, expiries; ledger hash chain verified on each load | local, read-only |
+| Investigations | Two views: **Investigations** (`siem-host-investigations`) and **Triage** (`siem-host-correlations`, written by `correlate.py`), filter by host and verdict, newest first, 10 per page by default (10, 20, 50 or 100), with **Refresh** (on the list and on each report); detail with the report. A triage report has **Investigate this report** (a Run analysis run of `investigate.py -v --report <id>`) | analyst's key |
+| Node reports | the report-sink spool, joined to cases through `case-tasks.json`; **Open case…** escalates a report that has no case (see below) | local; the case with the analyst's key |
+| Fleet | `fleet.db`: nodes, last poll (flagged after 15 min), queue per node, case dispatches, expiries; ledger hash chain verified on each load. Fleet network access: the fleet networks (`/etc/agentic-fleet/orchestrator.env`), their firewall rules at the last `agentic-fleet-firewall` run (`firewall-status.json`) and whether ufw is on (`/etc/ufw/ufw.conf`); changing them needs `sudo agentic-fleet-firewall` on the orchestrator | local, read-only |
 | Memory | `MEMORY.md`, the rotated `memory/YYYY-MM-DD.md` files, and the analyst decisions in effect (`.analyst_notes.json`) | local, read-only |
 | Chat | Questions answered by the model with the investigator's read-only query tools and a read-only list of the AI cases; "Ask about this case/report" buttons on case and report pages | analyst's key |
 | Settings | The investigator's `.env`: all 88 settings by category, with defaults; superusers can change them; **Test the configuration** opens Run analysis | settings service |
-| Run analysis | Start triage (`correlate.py -v`), investigation (`investigate.py -v`) or both, and follow the output live; recent runs | see below |
+| Run analysis | Start triage (`correlate.py -v`), investigation (`investigate.py -v`) or both, and follow the output live; recent runs, including those started from a triage report | see below |
 
 ## Run analysis
 
@@ -87,6 +87,32 @@ investigations open Kibana cases.
    directory, which the page polls. The last 50 runs are kept.
 5. If a scheduled run holds the investigator's lock, the script exits at once
    and the run is marked skipped.
+
+**Investigate this report** (on a triage report) queues a run of job `report`:
+`investigate.py -v --report <id>`. It investigates that one correlation report
+whatever its verdict, confidence (`INVESTIGATE_MIN_CONFIDENCE`) or the hourly
+checkpoint, and opens or updates a case if the result calls for one. The
+backend first reads the report with the analyst's own key; the report ID
+(Elasticsearch `_id`, `[A-Za-z0-9_-]`) is checked on both sides and passed to
+the script as its own argument. Same permission and one-run-at-a-time rule as
+the other runs.
+
+## Open a case from a node report
+
+A node report from a directive sent from the Fleet tab has no case. **Open
+case…** on the report shows the exact case first: title "Node investigation:
+<verdict> on <node>", the report as its description (after a line naming the
+analyst and the report), tags `ai-investigation`, `host:<node>`,
+`verdict:<node verdict>` and `source:node-report`, and a severity taken from the
+node verdict (malicious high, suspicious medium, otherwise low) that the analyst
+can change. **Open case** creates it with the analyst's own key, so Kibana
+records the analyst as its author, and links it to the report
+(`REPORT_CASES_FILE`, default `PIPELINE_RUNS_DIR/report-cases.json`), so a report
+gets one case at most. Requires `ASSISTANT_RUN_PRIVILEGES`.
+
+The case dispatcher does not send these cases to nodes (it takes only cases the
+investigator created). When an analyst closes one with a comment, the comment
+becomes an analyst decision for that host, as for the investigator's cases.
 
 The assistant never runs the scripts and never holds the investigator's
 credentials. The run directory belongs to the assistant's account and group

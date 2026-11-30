@@ -215,7 +215,8 @@ assistant_install() {
   ASSISTANT_PORT="${ASSISTANT_PORT:-}"; prompt ASSISTANT_PORT "SIEM AI Assistant HTTPS port" "${old_port:-8443}"
   port="$ASSISTANT_PORT"
   ANALYST_SUBNET="${ANALYST_SUBNET:-}"
-  prompt ANALYST_SUBNET "Analyst subnet allowed to reach it (CIDR)" "${old_subnet:-${FLEET_SUBNET_CIDR:-10.0.0.0/24}}"
+  local def_subnet="${FLEET_SUBNET_CIDR:-10.0.0.0/24}"; def_subnet="${def_subnet%%,*}"   # the first fleet network
+  prompt ANALYST_SUBNET "Analyst subnet allowed to reach it (CIDR)" "${old_subnet:-$def_subnet}"
   subnet="$ANALYST_SUBNET"
 
   # Code: root-owned, so the service account cannot change what it runs
@@ -370,7 +371,10 @@ EOF
   sudo systemctl enable soc-assistant >/dev/null
   sudo systemctl restart soc-assistant
   assistant_settings_refresh
-  sudo ufw allow from "$subnet" to any port "$port" proto tcp >/dev/null || warn "ufw rule not applied (is ufw enabled?)"
+  sudo ufw allow from "$subnet" to any port "$port" proto tcp >/dev/null || warn "ufw rule not applied (is ufw installed?)"
+  # ufw saves rules while it is off, so the line above succeeds without enforcing anything
+  sudo ufw status 2>/dev/null | head -n1 | grep -q 'Status: active' \
+    || warn "ufw is not active: the rule limiting tcp $port to $subnet is saved but NOT enforced (sudo ufw enable, after allowing SSH)."
   # A changed port or subnet: remove the rule for the previous values
   if [ -n "$old_subnet" ] && [ -n "$old_port" ] && { [ "$old_subnet" != "$subnet" ] || [ "$old_port" != "$port" ]; }; then
     if sudo ufw delete allow from "$old_subnet" to any port "$old_port" proto tcp >/dev/null 2>&1; then

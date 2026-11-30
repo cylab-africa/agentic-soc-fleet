@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   Windows node poll client (v0.2), the PowerShell port of
-  transport/registration/poll-client.js.
+  transport/node/poll-client.js.
 
 .DESCRIPTION
   Runs as SYSTEM from the "Agentic Fleet Poll" scheduled task. On each poll it
@@ -10,7 +10,7 @@
   reports the node's current addresses and MACs, acknowledges directives whose
   reports were submitted, and receives queued directives.
 
-  Each directive runs in its own process (Invoke-FleetInvestigation.ps1, the
+  Each directive runs in its own process (investigate-node.ps1, the
   bounded read-only investigation loop), which writes <spool>\<task>.txt and
   <task>.status. This script submits the report and acks the directive only
   after a confirmed submit, so a report that cannot be sent is retried on the
@@ -25,6 +25,7 @@ param([switch]$Once)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'report-client.psm1') -Force
 
 $cfg = Read-FleetConfig
 $paths = Get-FleetPaths
@@ -33,7 +34,7 @@ $stateFile = Join-Path $paths.Spool 'poll-state.json'
 $deadlineMs = [double]$cfg.report_deadline_min * 60000
 $staleMs = [double]$cfg.stale_notice_min * 60000
 $maxConcurrent = [math]::Max(1, [int]$cfg.max_concurrent)
-$loopScript = Join-Path $PSScriptRoot 'Invoke-FleetInvestigation.ps1'
+$loopScript = Join-Path $PSScriptRoot 'investigate-node.ps1'
 $psExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 foreach ($d in @($paths.Spool, $paths.Logs)) {
   if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
@@ -164,7 +165,10 @@ function Invoke-Poll {
   $running = @($dispatched.Values | Where-Object { Test-Running $_ }).Count
   $slots = [math]::Max(0, $maxConcurrent - $running)
   $net = Get-FleetNetwork
-  $body = ConvertTo-FleetJson ([ordered]@{ ips = $net.ips; macs = $net.macs; ack = $acked; slots = $slots })
+  # hostname and host_id let the orchestrator follow a rename: cases are routed by
+  # host_id (the SIEM's host.id) before names
+  $body = ConvertTo-FleetJson ([ordered]@{ ips = $net.ips; macs = $net.macs; hostname = (Get-FleetHostName)
+                                           host_id = (Get-FleetHostId); ack = $acked; slots = $slots })
   $r = Invoke-FleetHttp -Url $cfg.poll_url -Body $body -TimeoutSec 60 `
          -ClientCertificate (Get-FleetClientCertificate) -CaFile (Join-Path $paths.Tls 'ca.crt')
   if ($r.Status -ne 200) { throw "poll failed: HTTP $($r.Status) $($r.Body)" }

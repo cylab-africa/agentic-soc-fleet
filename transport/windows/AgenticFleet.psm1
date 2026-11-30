@@ -4,8 +4,8 @@
 # Windows node: no Node.js, no OpenSSL, no OpenClaw. This module holds what
 # they share: settings, logging, TLS to the orchestrator (fleet CA checked per
 # request, never added to the machine's trusted roots), the node's client
-# certificate, JSON helpers, the canonical JSON digest that remediation
-# approvals bind to, and report submission.
+# certificate, JSON helpers and the canonical JSON digest that remediation
+# approvals bind to. Report submission is in report-client.psm1.
 #
 # Compatible with Windows PowerShell 5.1 and PowerShell 7 (the tests run on 7).
 
@@ -135,7 +135,7 @@ function Get-FleetUtf8 { return $script:Utf8 }
 
 function ConvertTo-FleetJsString {
   # A string exactly as JavaScript's JSON.stringify writes it, so a digest
-  # computed here matches the orchestrator's (transport/node-exec/intent.js).
+  # computed here matches the orchestrator's (transport/node/intent.js).
   param([AllowNull()][string]$Value)
   $sb = New-Object System.Text.StringBuilder
   [void]$sb.Append('"')
@@ -241,14 +241,16 @@ namespace AgenticFleet {
   public class TlsValidator {
     private readonly X509Certificate2 ca;
     private readonly byte[] caRaw;
-    private readonly string pin;
     public string LastError;
+    // Capture: accept any certificate and keep it in LastLeafRaw. Used only
+    // for the enrollment hello, whose reply proves the server's identity.
+    public bool Capture;
+    public byte[] LastLeafRaw;
     // The CA is passed as an object: the byte[] constructor is obsolete
     // (an error) in the .NET that PowerShell 7 uses.
-    public TlsValidator(X509Certificate2 caCert, string pinHex) {
+    public TlsValidator(X509Certificate2 caCert) {
       ca = caCert;
       caRaw = caCert == null ? null : caCert.RawData;
-      pin = string.IsNullOrEmpty(pinHex) ? null : pinHex.Replace(":", "").ToLowerInvariant();
     }
     public RemoteCertificateValidationCallback Callback {
       get { return new RemoteCertificateValidationCallback(Validate); }
@@ -263,12 +265,8 @@ namespace AgenticFleet {
       if (certificate == null) { LastError = "no server certificate"; return false; }
       X509Certificate2 leaf = certificate as X509Certificate2;
       if (leaf == null) leaf = new X509Certificate2(certificate);
-      if (pin != null) {
-        string got = Sha256Hex(leaf.RawData);
-        if (got == pin) return true;
-        LastError = "server certificate pin mismatch (got " + got + ")";
-        return false;
-      }
+      LastLeafRaw = leaf.RawData;
+      if (Capture) return true;
       if (caRaw == null) {
         if (errors == SslPolicyErrors.None) return true;
         LastError = "server certificate not trusted: " + errors;
@@ -278,6 +276,11 @@ namespace AgenticFleet {
         LastError = "server certificate does not match the host name";
         return false;
       }
+      LastError = IssuedByCa(leaf);
+      return LastError == null;
+    }
+    // null when the certificate chains to the fleet CA; otherwise the reason.
+    public string IssuedByCa(X509Certificate2 leaf) {
       X509Chain ch = new X509Chain();
       ch.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
       ch.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
@@ -285,17 +288,16 @@ namespace AgenticFleet {
       ch.Build(leaf);
       foreach (X509ChainStatus st in ch.ChainStatus) {
         if (st.Status != X509ChainStatusFlags.NoError && st.Status != X509ChainStatusFlags.UntrustedRoot) {
-          LastError = "server certificate chain: " + st.Status + " " + st.StatusInformation;
-          return false;
+          return "server certificate chain: " + st.Status + " " + st.StatusInformation;
         }
       }
-      if (ch.ChainElements.Count < 2) { LastError = "server certificate is not issued by the fleet CA"; return false; }
+      if (ch.ChainElements.Count < 2) return "server certificate is not issued by the fleet CA";
       byte[] root = ch.ChainElements[ch.ChainElements.Count - 1].Certificate.RawData;
-      if (root.Length != caRaw.Length) { LastError = "server certificate is not issued by the fleet CA"; return false; }
+      if (root.Length != caRaw.Length) return "server certificate is not issued by the fleet CA";
       for (int i = 0; i < root.Length; i++) {
-        if (root[i] != caRaw[i]) { LastError = "server certificate is not issued by the fleet CA"; return false; }
+        if (root[i] != caRaw[i]) return "server certificate is not issued by the fleet CA";
       }
-      return true;
+      return null;
     }
   }
 }
@@ -356,17 +358,18 @@ function Get-FleetClientCertificate {
     return (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 ($env:FLEET_CLIENT_PFX, [string]$env:FLEET_CLIENT_PFX_PASSWORD, $flags))
   }
   $crt = Join-Path (Get-FleetPaths).Tls 'node.crt'
-  if (-not (Test-Path -LiteralPath $crt)) { throw "no node certificate at ${crt}: enroll the node first (Register-FleetNode.ps1)" }
+  if (-not (Test-Path -LiteralPath $crt)) { throw "no node certificate at ${crt}: enroll the node first (register-node.ps1)" }
   $cert = Read-PemCertificate $crt
   $rsa = Get-FleetKeyCsp
   return [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($cert, $rsa)
 }
 
 function Invoke-FleetHttp {
-  # One HTTPS (or loopback HTTP) request. Returns @{ Status; Body }; throws on
-  # a network or TLS failure. -CaFile: the server must chain to that CA and
-  # match the host name. -PinSha256: the server's leaf certificate must have
-  # that SHA-256 fingerprint. Neither: the machine's trusted roots decide.
+  # One HTTPS (or loopback HTTP) request. Returns @{ Status; Body;
+  # ServerCertificate }; throws on a network or TLS failure. -CaFile: the
+  # server must chain to that CA and match the host name. -CaptureServerCertificate
+  # (enrollment hello only): any certificate is accepted and returned as raw
+  # bytes for the caller to check. Neither: the machine's trusted roots decide.
   param(
     [Parameter(Mandatory)][string]$Url,
     [string]$Method = 'POST',
@@ -374,7 +377,7 @@ function Invoke-FleetHttp {
     [hashtable]$Headers = @{},
     [System.Security.Cryptography.X509Certificates.X509Certificate2]$ClientCertificate,
     [string]$CaFile,
-    [string]$PinSha256,
+    [switch]$CaptureServerCertificate,
     [int]$TimeoutSec = 60
   )
   Initialize-FleetTls
@@ -389,7 +392,11 @@ function Invoke-FleetHttp {
   if ($Url -like 'https:*') {
     $caCert = $null
     if ($CaFile) { $caCert = Read-PemCertificate $CaFile }
-    $validator = New-Object AgenticFleet.TlsValidator ($caCert, $PinSha256)
+    $validator = New-Object AgenticFleet.TlsValidator (, $caCert)
+    if ($CaptureServerCertificate) {
+      $validator.Capture = $true
+      $req.KeepAlive = $false       # this connection is never reused unchecked
+    }
     $req.ServerCertificateValidationCallback = $validator.Callback
   }
   if ($ClientCertificate) { [void]$req.ClientCertificates.Add($ClientCertificate) }
@@ -422,7 +429,9 @@ function Invoke-FleetHttp {
     $rd = New-Object System.IO.StreamReader ($rs, [System.Text.Encoding]::UTF8)
     $text = $rd.ReadToEnd()
     $rd.Dispose()
-    return @{ Status = [int]$resp.StatusCode; Body = $text }
+    $raw = $null
+    if ($validator) { $raw = $validator.LastLeafRaw }
+    return @{ Status = [int]$resp.StatusCode; Body = $text; ServerCertificate = $raw }
   } finally { $resp.Close() }
 }
 
@@ -440,6 +449,22 @@ function Assert-FleetUrl {
 }
 
 # ------------------------------------------------------------------ network identity
+
+function Get-FleetHostId {
+  # This host's MachineGuid: what Elastic Agent and the Beats report as host.id
+  # on Windows, so the orchestrator can route a SIEM case to this node after a
+  # rename or a new DHCP lease. $null when it cannot be read.
+  try {
+    $g = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid
+    if ($g -match '^[0-9A-Fa-f-]{36}$') { return $g.ToLowerInvariant() }
+  } catch { }
+  return $null
+}
+
+function Get-FleetHostName {
+  # The name this host has now (it may differ from the enrolled name after a rename).
+  try { return [System.Net.Dns]::GetHostName() } catch { return $env:COMPUTERNAME }
+}
 
 function Get-FleetNetwork {
   # Current non-loopback adapter addresses and MACs (lower-case, colon
@@ -463,32 +488,6 @@ function Get-FleetNetwork {
     }
   }
   [pscustomobject]@{ ips = @($ips); macs = @($macs) }
-}
-
-# ------------------------------------------------------------------ reports
-
-function Submit-FleetReport {
-  # submit_report over JSON-RPC to the orchestrator's report sink (mutual
-  # TLS + report-ingest bearer token). Idempotent on task_id. Returns $true on
-  # a 2xx reply.
-  param([Parameter(Mandatory)][string]$TaskId, [Parameter(Mandatory)][string]$Status,
-        [Parameter(Mandatory)][string]$File, $Config)
-  if (-not $Config) { $Config = Read-FleetConfig }
-  $paths = Get-FleetPaths
-  $token = Get-FleetSecret 'report-ingest.token'
-  if (-not $token) { throw "no report-ingest token in $($paths.Secrets)" }
-  $findings = [System.IO.File]::ReadAllText($File, [System.Text.Encoding]::UTF8)
-  $payload = ConvertTo-FleetJson ([ordered]@{
-    jsonrpc = '2.0'; id = 1; method = 'tools/call'
-    params = [ordered]@{ name = 'submit_report'
-      arguments = [ordered]@{ task_id = $TaskId; node_id = $Config.hostname; status = $Status; findings = $findings } }
-  })
-  $r = Invoke-FleetHttp -Url $Config.report_url -Body $payload -TimeoutSec 60 `
-         -Headers @{ 'Authorization' = "Bearer $token"; 'Accept' = 'application/json, text/event-stream' } `
-         -ClientCertificate (Get-FleetClientCertificate) -CaFile (Join-Path $paths.Tls 'ca.crt')
-  if ($r.Status -ge 200 -and $r.Status -lt 300) { return $true }
-  Write-FleetLog poll "submit_report failed for ${TaskId}: HTTP $($r.Status) $($r.Body)" error
-  return $false
 }
 
 # ------------------------------------------------------------------ access checks

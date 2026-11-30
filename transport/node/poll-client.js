@@ -7,7 +7,7 @@
 // docs/design/v0.2-node-fetch.md.
 //
 // Each directive runs in its own process: the bounded, read-only
-// investigation loop (transport/node-loop/investigate-node.js), which replaced
+// investigation loop (transport/node/investigate-node.js), which replaced
 // the OpenClaw agent in v0.2 (docs/design/v0.2-node-loop.md). The loop only
 // writes its report to <spool>/<task>.txt and a one-word <task>.status; the
 // poll client submits it via report-client and acks the directive ONLY after a
@@ -27,6 +27,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { machineId, currentHostname } from './host-id.js';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -49,8 +50,8 @@ const DEADLINE  = Number(process.env.POLL_REPORT_DEADLINE_MS || 1800000);   // 3
 const MAX_CONCURRENT = Math.max(1, Number(process.env.POLL_MAX_CONCURRENT || 1));
 const STALE_MS  = Number(process.env.POLL_STALE_NOTICE_MS || 900000);       // 15 min: tell the agent it is late
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPORT_CLIENT = path.join(__dirname, '..', 'node-mcp', 'report-client.js');
-const LOOP = path.join(__dirname, '..', 'node-loop', 'investigate-node.js');
+const REPORT_CLIENT = path.join(__dirname, 'report-client.js');
+const LOOP = path.join(__dirname, 'investigate-node.js');
 
 if (!URL_) { console.error('error: --url (or POLL_URL) is required'); process.exit(2); }
 
@@ -172,7 +173,9 @@ function pollOnce() {
     saveState(st);
     const { ips, macs } = currentNet();
     const slots = Math.max(0, MAX_CONCURRENT - running(st));
-    const body = JSON.stringify({ ips, macs, ack: acked, slots });
+    // hostname and host_id let the orchestrator follow a rename: cases are routed
+    // by host_id (the SIEM's host.id) before names
+    const body = JSON.stringify({ ips, macs, hostname: currentHostname(), host_id: machineId(), ack: acked, slots });
     const u = new URL(URL_);
     const opts = {
       method: 'POST', hostname: u.hostname, port: u.port || 443, path: u.pathname,

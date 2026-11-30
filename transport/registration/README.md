@@ -1,28 +1,49 @@
 # Registration (enrollment) — v0.2
 
-Server-TLS enrollment for the v0.2 node-fetch architecture. A node that has no
-client certificate yet authenticates once with an operator-set **enrollment
-secret**, submits a CSR it generated locally, and receives the **fleet CA
-certificate** plus a **fleet-CA-signed client certificate** (3-year default).
-The orchestrator records a `node_uid` binding. All later traffic uses the
-mutual-TLS polling port (separate component). Design:
-[`docs/design/v0.2-node-fetch.md`](../../docs/design/v0.2-node-fetch.md).
-
-> Status: v0.2 work in progress on `v0.2-dev`. The case dispatcher
-> (`transport/case-dispatch/`) queues directives for enrolled nodes here.
+Enrollment for the v0.2 node-fetch architecture, modeled on Wazuh agent
+enrollment: a node needs only the **orchestrator's address** and the operator's
+**enrollment secret**. Everything else it needs comes from the orchestrator.
+Design: [`docs/design/v0.2-node-fetch.md`](../../docs/design/v0.2-node-fetch.md).
 
 ## Flow
 
-1. Node generates `node.key` + a CSR locally — **the private key never leaves
-   the node**.
-2. Node POSTs `{ enrollment_secret, hostname, macs[], csr_pem }` to the
-   registration server over **server TLS**.
-3. Server verifies the secret (constant-time), signs the CSR with the fleet CA
-   (SANs set by the server, not taken from the CSR), allocates/reuses a
-   `node_uid`, and records the binding `uid -> { hostname, macs[], ips[],
-   cert_fingerprint, registered_at, last_seen }`.
-4. Server returns `{ node_uid, ca_cert, client_cert, cert_days }`; the node
-   installs `ca.crt` and `node.crt` beside its `node.key`.
+The secret authenticates both ends and is never sent.
+
+1. The node generates `node.key` and a CSR locally (**the private key never
+   leaves the node**) and a random `client_nonce`.
+2. `POST /enroll/hello {hostname, client_nonce}`. The node has no fleet CA
+   yet, so it accepts any certificate for this one request and keeps the one
+   it saw. The server answers `{server_nonce, ca_cert, server_cert_sha256,
+   proof}`, where
+
+   ```
+   proof = HMAC-SHA256(secret, "agentic-fleet-enroll-v1|server|" + hostname + "|"
+           + client_nonce + "|" + server_nonce + "|" + sha256(CA DER) + "|"
+           + sha256(server certificate DER))
+   ```
+
+   The node recomputes it with its secret, over the certificate *it saw*. A
+   wrong secret, or anything in between with its own certificate, fails here
+   and the node stops. It then checks that the certificate is issued by the
+   CA it received and lists the address it connected to.
+3. `POST /register` over TLS verified against that CA:
+   `{hostname, server_nonce, macs, csr_pem, exec_key, proof}`, where `exec_key`
+   is a remediation key generated on the node and
+
+   ```
+   proof = HMAC-SHA256(secret, "agentic-fleet-enroll-v1|client|" + hostname + "|"
+           + client_nonce + "|" + server_nonce + "|" + sha256(csr_pem) + "|"
+           + sha256(exec_key))
+   ```
+
+4. The server checks the proof and the single-use, five-minute `server_nonce`,
+   signs the CSR with the fleet CA (SANs set by the server, not taken from the
+   CSR), allocates or reuses a `node_uid`, records the binding and a ledger
+   entry, and drops `exec_key` for the root-owned importer. It returns
+   `{node_uid, ca_cert, client_cert, cert_days, report_ingest_token,
+   model_defaults}`.
+5. The node installs `ca.crt`, `node.crt` and `report-ingest.token` beside
+   `node.key`, its remediation key, and the model defaults for its installer.
 
 ## Server (`registration-server.js`)
 
@@ -31,49 +52,49 @@ Runs on the orchestrator (or a host trusted to hold the fleet CA key).
 | Env | Default | Purpose |
 |---|---|---|
 | `REG_PORT` | `8772` | Listen port (server TLS). |
-| `REG_TLS_DIR` | `/etc/agentic-fleet/mcp-tls` | Server `orchestrator.crt`/`.key`. |
-| `REG_CA_CERT` | `/etc/agentic-fleet/ca/ca.crt` | Fleet CA cert (returned to nodes). |
+| `REG_TLS_DIR` | `/etc/agentic-fleet/mcp-tls` | Server `orchestrator.crt`/`.key` (read at start). |
+| `REG_CA_CERT` | `/etc/agentic-fleet/ca/ca.crt` | Fleet CA cert (sent to nodes). |
 | `REG_CA_KEY` | `/etc/agentic-fleet/ca/ca.key` | Fleet CA key (signs client certs). |
-| `REG_ENROLLMENT_SECRET_FILE` | — (**required**) | File holding the shared enrollment secret. |
+| `REG_ENROLLMENT_SECRET_FILE` | — (**required**) | The shared enrollment secret, at least 32 characters. |
+| `REG_REPORT_TOKEN_FILE` | `$REG_TLS_DIR/report-ingest.token` | Report-ingest token sent to nodes. |
+| `REG_EXEC_KEY_INCOMING` | `/var/lib/agentic-fleet/exec-keys-incoming` | Where nodes' remediation keys are dropped for `import-exec-keys.sh`. |
+| `REG_NODE_MODEL_FILE` | `/etc/agentic-fleet/node-model.env` | Optional model defaults (`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`) sent to nodes. |
 | `REG_CERT_DAYS` | `1095` | Issued client-cert validity (3 years). |
 
-```bash
-REG_ENROLLMENT_SECRET_FILE=/etc/agentic-fleet/enrollment.secret \
-  node transport/registration/registration-server.js
-```
+`import-exec-keys.sh` runs as root from `agentic-fleet-exec-keys.path`: it
+checks each dropped key (file named `<host name>.key`, 64 hex characters, a
+plain file) and moves it to `/etc/agentic-fleet/exec-keys/`, where
+`mint-approval.js` reads it. The registration service cannot write there.
 
 ## Node client (`register-node.js`)
 
-No external dependencies (uses `openssl` + Node built-ins). Run once per node:
+Linux and macOS (Windows: `transport/windows/register-node.ps1`, the same
+protocol). No dependencies beyond `openssl` and Node built-ins. The node
+installers run it:
 
 ```bash
-node register-node.js \
-  --url https://<orchestrator>:8772/register \
-  --secret-file /etc/agentic-fleet/enrollment.secret \
-  --tls-dir /etc/agentic-fleet/mcp-tls \
-  [--hostname <name>] \
-  ( --ca /path/to/ca.crt | --pin sha256:<hex> )
+node register-node.js --url https://<orchestrator>:8772 \
+  --secret-file <file> --tls-dir /etc/agentic-fleet/mcp-tls \
+  --exec-key-file /etc/agentic-fleet/exec/approval.key \
+  --defaults-file /etc/agentic-fleet/model-defaults.json [--hostname <name>]
 ```
-
-**First-contact server verification is mandatory** (the node has no CA yet):
-pass `--ca` (a pre-seeded fleet CA) or `--pin` (the server cert's SHA-256
-fingerprint, read out-of-band). The client refuses to proceed with neither —
-it never trusts the registration server blindly.
 
 ## Security notes
 
 - The registration server **holds the fleet CA private key** to sign client
-  certs. Run it only on a trusted host; keep `REG_CA_KEY` at mode 600; consider
-  a dedicated intermediate CA for node issuance rather than the root.
-- The **enrollment secret** authenticates first contact only; rotate it and
-  restrict the file (mode 600). The issued X.509 cert authenticates everything
-  afterward (Wazuh's `client.keys` analogue).
+  certs. Run it only on a trusted host; keep `REG_CA_KEY` at mode 600.
+- The **enrollment secret** is never sent, but the hello reply is an HMAC of
+  it over values an observer can see, so it must be long and random (the
+  orchestrator installer writes 64 hex characters; the server refuses fewer
+  than 32). Anyone with the secret can enroll a host name: treat it like a
+  password, rotate it if it leaks, and watch the ledger (`enroll`,
+  `re-enroll`, `enroll-refused`).
 - **SANs are set by the server** from the hostname (and observed IP), never
   copied from the node's CSR, so a node cannot assert an identity it was not
   granted.
-- Re-enrollment of an existing `hostname` reuses its `node_uid` and re-issues
-  the cert. Revocation and enrollment-secret rotation procedures are TBD
-  (tracked in the design doc's open questions).
+- Re-enrollment of an existing `hostname` reuses its `node_uid`, re-issues the
+  certificate and replaces its remediation key. Certificate revocation is not
+  implemented yet (tracked in the design record's open questions).
 
 ## Polling (steady state)
 
@@ -98,7 +119,7 @@ node reports, not the TCP source address, so NAT does not confuse routing.
   last poll, and recent expiries.
 - **`poll-client.js`** (node) — outbound mutual-TLS poll loop: reports current
   IP/MAC, runs each directive through the bounded read-only investigation
-  loop (`transport/node-loop/`), **submits the report itself** via `report-client`, and acks the directive only
+  loop (`transport/node/`), **submits the report itself** via `report-client`, and acks the directive only
   after a confirmed submit. `--once` for a single cycle; `--interval` for the loop.
   Runs at most `POLL_MAX_CONCURRENT` (default 1) investigations at once and
   reports its free `slots`, so a node returning from an outage works through
@@ -132,7 +153,7 @@ escalated so a silent failure still surfaces rather than looping forever.
 node transport/registration/poll-server.js
 node transport/registration/enqueue-directive.js --hostname oc-ubuntu-server --directive "Investigate ..."
 # node
-node transport/registration/poll-client.js --url https://<orchestrator>:8773/poll --tls-dir /etc/agentic-fleet/mcp-tls
+node transport/node/poll-client.js --url https://<orchestrator>:8773/poll --tls-dir /etc/agentic-fleet/mcp-tls
 ```
 
 ## Not yet implemented

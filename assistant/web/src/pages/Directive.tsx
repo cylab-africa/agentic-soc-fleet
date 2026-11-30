@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ApiError, post, type DirectivePreview, type DirectiveResult } from '../api';
+import type { Fleet } from '../api';
 import { ErrorBox, Loading, Section, Time, useApi } from '../ui';
 
 // Send an investigation directive to an enrolled node: write the objective,
@@ -8,15 +9,20 @@ import { ErrorBox, Loading, Section, Time, useApi } from '../ui';
 
 const TTLS = [4, 12, 24, 48, 72];
 
-export default function DirectivePage({ hostname, caseId }: { hostname: string; caseId?: string }) {
+// `node` is the node ID (node-...). Directives go to the node ID, so a rename of
+// the host between opening this page and sending does not redirect them.
+export default function DirectivePage({ node, caseId }: { node: string; caseId?: string }) {
   const status = useApi<{ enabled: boolean; reason: string | null; can_send: boolean }>('/api/directives');
+  const fleet = useApi<Fleet>('/api/fleet');
+  const known = fleet.data?.nodes.find((n) => n.node_uid === node);
+  const hostname = known ? known.hostname : node;
   const [objective, setObjective] = useState('');
   const [ttl, setTtl] = useState(24);
   const [preview, setPreview] = useState<DirectivePreview | null>(null);
   const [done, setDone] = useState<DirectiveResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
-  const body = { hostname, objective, ttl_hours: ttl, case_id: caseId || null };
+  const body = { node_uid: node, objective, ttl_hours: ttl, case_id: caseId || null };
   const back = caseId ? <a href={`#/cases/${encodeURIComponent(caseId)}`}>← Case</a> : <a href="#/fleet">← Fleet</a>;
 
   const call = async (path: string) => {

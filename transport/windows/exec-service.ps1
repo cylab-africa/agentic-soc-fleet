@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   Remediation executor service for the Windows node (v0.2, rec #2), the
-  PowerShell port of transport/node-exec/exec-service.js.
+  PowerShell port of transport/node/exec-service.js.
 
 .DESCRIPTION
   Runs as SYSTEM from the "Agentic Fleet Exec" scheduled task and listens on
@@ -22,12 +22,12 @@ param([switch]$Live, [int]$Port = 0, [string]$Policy, [string]$KeyFile)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'FleetExec.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'exec-core.psm1') -Force
 
 $cfg = Read-FleetConfig
 $paths = Get-FleetPaths
 if (-not $Policy) { $Policy = Join-Path $PSScriptRoot 'policy.json' }
-if (-not (Test-Path -LiteralPath $Policy)) { $Policy = Join-Path $PSScriptRoot '..\node-exec\policy.json' }
+if (-not (Test-Path -LiteralPath $Policy)) { $Policy = Join-Path $PSScriptRoot '..\node\policy.json' }
 if (-not $KeyFile) { $KeyFile = Join-Path $paths.Exec 'approval.key' }
 if (-not $Port) { $Port = [int]$cfg.EXEC_PORT }
 $isLive = $Live -or ($cfg.EXEC_LIVE -eq $true) -or ([string]$cfg.EXEC_LIVE -eq '1')
@@ -36,7 +36,7 @@ function Stop-WithError([string]$m) { Write-FleetLog exec "agentic-fleet-exec: $
 
 if (-not (Test-Path -LiteralPath $KeyFile)) { Stop-WithError "no remediation key at $KeyFile" }
 if ($env:EXEC_SKIP_OWNERSHIP_CHECK -ne '1') {
-  foreach ($p in @($PSScriptRoot, (Join-Path $PSScriptRoot 'FleetExec.psm1'), (Join-Path $PSScriptRoot 'AgenticFleet.psm1'), $Policy, $KeyFile, $paths.Exec)) {
+  foreach ($p in @($PSScriptRoot, (Join-Path $PSScriptRoot 'exec-core.psm1'), (Join-Path $PSScriptRoot 'AgenticFleet.psm1'), $Policy, $KeyFile, $paths.Exec)) {
     if (-not (Test-FleetAdminOnly $p)) { Stop-WithError "$p can be changed by an account other than SYSTEM or Administrators; refusing to start" }
   }
 }

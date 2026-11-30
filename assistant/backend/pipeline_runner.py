@@ -10,11 +10,14 @@ same commands as the hourly cron job, with -v:
     investigate  investigate.py -v
     both         correlate.py -v, then investigate.py -v (as cron: the second
                  runs whatever the first returned)
+    report       investigate.py -v --report <id>: one correlation report,
+                 whatever its verdict, confidence or the checkpoint
 
 Output goes to PIPELINE_RUNS_DIR/<id>.log; progress and exit codes to
 <id>.json, which the assistant reads. The request file is the only input, and
 only its job name chooses what runs, from the fixed list above; nothing in it
-is passed to a shell or a script. If a scheduled run holds the investigator's
+is passed to a shell. The one value passed to a script is a report job's
+report ID, as its own argument, after checking it against REPORT_ID_RE. If a scheduled run holds the investigator's
 lock, the script exits at once and the run is marked skipped.
 
 Standard library only. Settings from the environment:
@@ -38,8 +41,9 @@ PY = os.environ.get("RUN_PYTHON", "/usr/bin/python3")
 KEEP = int(os.environ.get("RUN_KEEP", "50"))
 TIMEOUT = int(os.environ.get("RUN_TIMEOUT_MIN", "240")) * 60
 JOBS = {"triage": ["correlate.py"], "investigate": ["investigate.py"],
-        "both": ["correlate.py", "investigate.py"]}
+        "both": ["correlate.py", "investigate.py"], "report": ["investigate.py"]}
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an Elasticsearch document _id
 LOCKED = "Previous run still in progress"
 
 
@@ -69,16 +73,20 @@ def run_one(req_path):
         return
     rid, job = str(req.get("id", "")), str(req.get("job", ""))
     user = re.sub(r"[^\w.@-]", "?", str(req.get("requested_by", "")))[:128]
-    if not RUN_ID_RE.match(rid) or os.path.basename(req_path) != f"{rid}.json" or job not in JOBS:
+    report_id = str(req.get("report_id") or "")
+    if (not RUN_ID_RE.match(rid) or os.path.basename(req_path) != f"{rid}.json" or job not in JOBS
+            or (job == "report" and not REPORT_ID_RE.match(report_id))):
         say(f"ignoring invalid request {os.path.basename(req_path)}")
         os.unlink(req_path)
         return
+    extra_args = ["--report", report_id] if job == "report" else []
     st = {"id": rid, "job": job, "requested_by": user, "requested_at": req.get("requested_at"),
           "state": "running", "started_at": now(), "finished_at": None, "note": None,
+          "report_id": report_id or None, "report_host": str(req.get("report_host") or "")[:253] or None,
           "steps": [{"script": s, "exit_code": None, "started_at": None, "finished_at": None} for s in JOBS[job]]}
     write_status(st)
     os.unlink(req_path)
-    say(f"run {rid} ({job}) for {user}: started")
+    say(f"run {rid} ({job}{' ' + report_id if report_id else ''}) for {user}: started")
     log_path = os.path.join(RUNS, f"{rid}.log")
     skipped = []
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PIPELINE_", "RUN_"))}
@@ -86,10 +94,11 @@ def run_one(req_path):
         for step in st["steps"]:
             step["started_at"] = now()
             write_status(st)
-            log.write(f"$ cd {INV} && {os.path.basename(PY)} {step['script']} -v   # {step['started_at']}\n".encode())
+            shown = " ".join([step["script"], "-v"] + extra_args)
+            log.write(f"$ cd {INV} && {os.path.basename(PY)} {shown}   # {step['started_at']}\n".encode())
             start = log.tell()
             try:
-                p = subprocess.run([PY, step["script"], "-v"], cwd=INV, env=env, stdin=subprocess.DEVNULL,
+                p = subprocess.run([PY, step["script"], "-v"] + extra_args, cwd=INV, env=env, stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=subprocess.STDOUT, timeout=TIMEOUT, check=False)
                 step["exit_code"] = p.returncode
             except subprocess.TimeoutExpired:

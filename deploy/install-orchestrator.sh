@@ -184,7 +184,8 @@ if [ "$MODE" = full ]; then
     cat <<EOF
   Fleet settings found on this host:
     Hostname / IP     : $DET_HOSTNAME / $DET_IP
-    Fleet subnet      : $DET_SUBNET
+    Other names       : ${DET_EXTRA:-none}
+    Fleet networks    : $DET_SUBNET
     Elasticsearch     : $ELASTIC_URL
     Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
     Elastic TLS       : $(fleet_tls_desc)
@@ -195,6 +196,23 @@ EOF
     if confirm_yes "Keep these settings?"; then
       KEEP=1
       ORCHESTRATOR_HOSTNAME="$DET_HOSTNAME"; ORCHESTRATOR_IP="$DET_IP"; FLEET_SUBNET_CIDR="$DET_SUBNET"
+      ORCHESTRATOR_EXTRA_NAMES="$DET_EXTRA"
+      # Asked on their own even when the rest is kept: who may reach the fleet
+      # ports, and the names nodes connect by, change as nodes are added
+      # (another LAN, remote nodes behind a proxy). Enter keeps each one.
+      echo
+      info "Networks nodes connect from (comma-separated CIDRs): the LAN subnet(s) of local nodes"
+      info "and, for remote nodes, the proxy's or VPN's address as this host sees it."
+      read -r -p "Fleet networks [$FLEET_SUBNET_CIDR]: " _ans
+      [ -n "$_ans" ] && FLEET_SUBNET_CIDR="$_ans"
+      info "Other names or addresses nodes use to reach this orchestrator, such as a proxy's DNS"
+      info "name (comma-separated; '-' for none)."
+      read -r -p "Other names [${ORCHESTRATOR_EXTRA_NAMES:--}]: " _ans
+      case "$_ans" in
+        "") ;;
+        -) ORCHESTRATOR_EXTRA_NAMES="" ;;
+        *) ORCHESTRATOR_EXTRA_NAMES="$_ans" ;;
+      esac
       FLEET_KIBANA_USER="${DET_KIBANA_USER:-svc-fleet-report-sink}"
       CASE_REPORTER="${DET_REPORTER:-svc-siem-investigator}"; DISPATCH_EVERY_MIN="$DET_EVERY"
     fi
@@ -204,13 +222,23 @@ EOF
     # Detected values are the defaults; Enter keeps each one
     prompt ORCHESTRATOR_HOSTNAME "Orchestrator hostname (certificate SAN)" "${DET_HOSTNAME:-$(hostname -s)}"
     prompt ORCHESTRATOR_IP       "Orchestrator IP address (certificate SAN, node URLs)" "${DET_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-    prompt FLEET_SUBNET_CIDR     "Fleet subnet CIDR (firewall scope)" "${DET_SUBNET:-10.0.0.0/24}"
+    info "Other names or addresses nodes may use to reach this orchestrator, such as the DNS"
+    info "name of a proxy that remote nodes connect through (comma-separated; '-' for none)."
+    prompt ORCHESTRATOR_EXTRA_NAMES "Other names" "${DET_EXTRA:--}"
+    [ "$ORCHESTRATOR_EXTRA_NAMES" = - ] && ORCHESTRATOR_EXTRA_NAMES=""
+    info "Networks nodes connect from, as this host sees them (comma-separated CIDRs): the LAN"
+    info "subnet(s) of local nodes and, for remote nodes, the proxy's or VPN's address here."
+    info "Only these reach tcp 8770, 8772-8773. Change later: sudo agentic-fleet-firewall set ..."
+    prompt FLEET_SUBNET_CIDR     "Fleet networks" "${DET_SUBNET:-10.0.0.0/24}"
     fleet_prompt_elastic
     prompt FLEET_KIBANA_USER     "Kibana user for the fleet's case reads and comments" "${DET_KIBANA_USER:-svc-fleet-report-sink}"
     prompt CASE_REPORTER         "Kibana user of the SIEM AI investigator (case reporter)" "${DET_REPORTER:-svc-siem-investigator}"
     prompt DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
   fi
   [[ "$DISPATCH_EVERY_MIN" =~ ^[1-9][0-9]*$ ]] || die "the dispatch interval must be a whole number of minutes"
+  FLEET_SUBNET_CIDR="$(fleet_check_subnets "$FLEET_SUBNET_CIDR")"
+  ORCHESTRATOR_EXTRA_NAMES="$(printf '%s' "${ORCHESTRATOR_EXTRA_NAMES:-}" | tr ' ' ',' | tr -s ',' | sed 's/^,//; s/,$//')"
+  [[ "$ORCHESTRATOR_EXTRA_NAMES" =~ ^[A-Za-z0-9.:,-]*$ ]] || die "other names: letters, digits, dots, hyphens and colons only, comma-separated"
   if [ -s /etc/agentic-fleet/mcp-tls/report-ingest.token ]; then
     REPORT_INGEST_TOKEN="$(cat /etc/agentic-fleet/mcp-tls/report-ingest.token)"
     info "report-ingest token: existing token kept (nodes already use it)"
@@ -242,8 +270,9 @@ if [ "$MODE" = full ]; then
   Option            : AI investigator + fleet dispatch
   Service account   : $SERVICE_USER (services run as this account)
   Hostname / IP     : $ORCHESTRATOR_HOSTNAME / $ORCHESTRATOR_IP
+  Other names       : ${ORCHESTRATOR_EXTRA_NAMES:-none}
   Fleet CA          : $([ -f /etc/agentic-fleet/ca/ca.crt ] && echo "existing (/etc/agentic-fleet/ca)" || echo "none yet (asked below)")
-  Fleet subnet      : $FLEET_SUBNET_CIDR (tcp 8770, 8772-8773)
+  Fleet networks    : $FLEET_SUBNET_CIDR (tcp 8770, 8772-8773)
   Elasticsearch     : $ELASTIC_URL
   Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
   Elastic TLS       : $(fleet_tls_desc)
@@ -315,12 +344,24 @@ if [ ! -f /etc/agentic-fleet/ca/ca.crt ]; then
   fi
 fi
 [ -f /etc/agentic-fleet/ca/ca.key ] || die "/etc/agentic-fleet/ca/ca.key is missing; the registration server needs it to sign node certificates."
-if [ -f /etc/agentic-fleet/mcp-tls/orchestrator.crt ] && \
-   ! confirm "An orchestrator certificate exists. Issue a new one? (No keeps it; nodes enrolled with --pin would need the new fingerprint)"; then
-  info "keeping /etc/agentic-fleet/mcp-tls/orchestrator.crt"
+ORCH_CRT=/etc/agentic-fleet/mcp-tls/orchestrator.crt
+NEW_CERT=1
+if [ -f "$ORCH_CRT" ]; then
+  # shellcheck disable=SC2046
+  MISSING="$(names_missing "$ORCH_CRT" "$ORCHESTRATOR_IP" "$ORCHESTRATOR_HOSTNAME" $(printf '%s' "$ORCHESTRATOR_EXTRA_NAMES" | tr ',' ' ') | paste -sd ' ' -)"
+  if [ -n "$MISSING" ]; then
+    warn "The orchestrator certificate does not list: $MISSING. Nodes that connect by
+    one of those names refuse the connection until it is reissued."
+    confirm_yes "Issue a new orchestrator certificate (enrolled nodes accept it: they check it against the fleet CA)?" || NEW_CERT=0
+  else
+    confirm "An orchestrator certificate exists. Issue a new one? (No keeps it; enrolled nodes accept a new one: they check it against the fleet CA)" || NEW_CERT=0
+  fi
+fi
+if [ "$NEW_CERT" = 0 ]; then
+  info "keeping $ORCH_CRT"
 else
-  log "Issuing orchestrator certificate (serverAuth + clientAuth, SAN=$ORCHESTRATOR_IP/$ORCHESTRATOR_HOSTNAME)"
-  issue_cert orchestrator "$ORCHESTRATOR_IP" "$ORCHESTRATOR_HOSTNAME"
+  log "Issuing orchestrator certificate (serverAuth + clientAuth, SAN=$ORCHESTRATOR_IP/$ORCHESTRATOR_HOSTNAME${ORCHESTRATOR_EXTRA_NAMES:+/$ORCHESTRATOR_EXTRA_NAMES})"
+  issue_cert orchestrator "$ORCHESTRATOR_IP" "$ORCHESTRATOR_HOSTNAME" "$ORCHESTRATOR_EXTRA_NAMES"
   install_tls_material orchestrator
 fi
 
@@ -351,9 +392,7 @@ fleet_pin_once
 sudo systemctl enable --now agentic-fleet-audit.timer >/dev/null
 fleet_install_mint
 
-log "Firewall: allow $FLEET_SUBNET_CIDR -> tcp/8770 (report-sink), tcp/8772-8773 (registration, poll)"
-sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8770 proto tcp || warn "ufw rule not applied (is ufw enabled?)"
-sudo ufw allow from "$FLEET_SUBNET_CIDR" to any port 8772:8773 proto tcp || warn "ufw rule not applied (is ufw enabled?)"
+fleet_firewall
 
 fleet_dispatch_dry_run_and_enable
 [ "$WANT_ASSISTANT" = 1 ] && assistant_install
@@ -366,16 +405,27 @@ fi
 
 echo
 log "Orchestrator install complete (AI investigator + fleet dispatch)."
-FP="$(openssl x509 -in /etc/agentic-fleet/mcp-tls/orchestrator.crt -noout -fingerprint -sha256 | cut -d= -f2)"
+SANS="$(openssl x509 -in /etc/agentic-fleet/mcp-tls/orchestrator.crt -noout -ext subjectAltName 2>/dev/null \
+        | tr ',' '\n' | sed -n 's/^ *\(DNS\|IP Address\):\(.*\)$/\2/p' | paste -sd ' ' - || true)"
 cat <<EOF
 Next:
-  - Give each node, over a trusted channel: the report-ingest token, the enrollment
-    secret (sudo cat /etc/agentic-fleet/enrollment.secret) and the fleet CA
-    (/etc/agentic-fleet/ca/ca.crt) or this server fingerprint: $FP
-  - Enroll each node with its installer; enrolled nodes appear in:
-      node $V02_DIR/registration/queue-status.js
-  - Per-node remediation keys (one per node, root-only):
-      sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key'
+  - Each node installer needs only two things: this orchestrator's name or address
+    (one of: ${SANS:-see /etc/agentic-fleet/mcp-tls/orchestrator.crt}) and the enrollment
+    secret (sudo cat /etc/agentic-fleet/enrollment.secret; pass it over a trusted channel).
+    Enrollment gives the node the fleet CA, its certificate, the report-ingest token and
+    the model defaults, and registers the node's remediation key here.
+  - Model defaults offered to nodes: /etc/agentic-fleet/node-model.env (written by
+    deploy/setup-ollama-tls.sh; edit it for another model endpoint).
+  - Enrolled nodes appear in:  node $V02_DIR/registration/queue-status.js
   - Watch dispatch:  journalctl -u agentic-fleet-case-dispatch -n 30
   - Node findings appear on each case as comments by $FLEET_KIBANA_USER.
+  - Networks allowed to reach the fleet ports: sudo agentic-fleet-firewall show
+    (change with: sudo agentic-fleet-firewall set|add|remove CIDR ...)
+  - Remote nodes behind a proxy or VPN: docs/03-orchestrator-setup.md, "Remote nodes".
 EOF
+if ! ufw_enforcing; then
+  echo
+  warn "ufw is not active on this host, so the firewall rules above are saved but NOT enforced:
+    any host that can route here reaches tcp 8770 and 8772-8773$([ "$WANT_ASSISTANT" = 1 ] && echo " and the assistant's port").
+    Allow SSH first, check what else this host serves (sudo ss -tlnp), then: sudo ufw enable"
+fi

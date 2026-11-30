@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+#
+# agentic-fleet-firewall - which networks may reach the fleet ports on the
+# orchestrator: report sink (tcp 8770), registration and poll (tcp 8772-8773).
+#
+# install-orchestrator.sh installs this as /usr/local/sbin/agentic-fleet-firewall
+# and uses it for the install, so the installer and an administrator change the
+# setting the same way. It needs root (sudo) because it changes ufw rules; the
+# SIEM AI Assistant only reads the result (its Fleet tab).
+#
+#   sudo agentic-fleet-firewall show                  settings, ufw state, rules
+#   sudo agentic-fleet-firewall set CIDR[,CIDR...]    allow exactly these networks
+#   sudo agentic-fleet-firewall add CIDR [CIDR...]    allow more networks
+#   sudo agentic-fleet-firewall remove CIDR [CIDR...] stop allowing networks
+#   agentic-fleet-firewall check CIDR[,CIDR...]       validate only (no root)
+#
+# A bare address (10.8.0.2) means that one host (10.8.0.2/32).
+# List every network nodes connect FROM, as the orchestrator sees it: the LAN
+# subnet(s) of local nodes and, for remote nodes behind a proxy or VPN, the
+# address the proxy's connections arrive from (for example its tunnel address,
+# 10.8.0.2/32). The fleet owns these ports: `set`, `add` and `remove` make the
+# ufw allow rules on them match the list, removing rules for networks not in it.
+# Rules that open the ports to anyone are reported, not removed.
+#
+# It never turns ufw on (that could cut off SSH); it warns when ufw is off,
+# because the rules are then saved but not enforced.
+#
+# Writes FLEET_SUBNET_CIDR in /etc/agentic-fleet/orchestrator.env (the
+# installer offers it again on a re-run), a status file the assistant reads
+# (/etc/agentic-fleet/firewall-status.json) and a line to the system journal
+# (journalctl -t agentic-fleet-firewall).
+#
+set -euo pipefail
+SETTINGS=/etc/agentic-fleet/orchestrator.env
+STATUS=/etc/agentic-fleet/firewall-status.json
+PORTS=(8770 8772:8773)
+
+die()  { printf '[x] %s\n' "$*" >&2; exit 1; }
+warn() { printf '[!] %s\n' "$*" >&2; }
+usage() { sed -n '3,/^set -euo/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; }
+
+# ---------------------------------------------------------------- validation
+valid_v4() {
+  local ip="${1%/*}" len="${1#*/}" o
+  [[ "$1" == */* ]] || return 1
+  [[ "$len" =~ ^[0-9]{1,2}$ ]] && [ "$len" -le 32 ] || return 1
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  IFS=. read -r -a o <<<"$ip"
+  for x in "${o[@]}"; do [ "$((10#$x))" -le 255 ] || return 1; done
+}
+valid_v6() {
+  local ip="${1%/*}" len="${1#*/}"
+  [[ "$1" == */* ]] || return 1
+  [[ "$len" =~ ^[0-9]{1,3}$ ]] && [ "$len" -le 128 ] || return 1
+  [[ "$ip" =~ ^[0-9A-Fa-f:]+$ ]] && [[ "$ip" == *:* ]]
+}
+# canon: a bare address is a single host (/32 or /128), as ufw stores it either way
+canon() { awk '{ if ($0 !~ /\//) $0 = $0 (index($0, ":") ? "/128" : "/32"); print }'; }
+# split LIST... -> one CIDR per line, de-duplicated, order kept
+split_list() { printf '%s\n' "$@" | tr ', ' '\n\n' | sed '/^$/d' | canon | awk '!seen[$0]++'; }
+# check LIST... -> dies on the first bad entry
+check_list() {
+  local c n=0
+  while read -r c; do
+    n=$((n + 1))
+    valid_v4 "$c" || valid_v6 "$c" || die "not a network in CIDR form (address/prefix): $c"
+    [ "$((10#${c#*/}))" -gt 0 ] || die "$c allows every address. List the networks nodes connect from instead."
+  done < <(split_list "$@")
+  [ "$n" -gt 0 ] || die "give at least one network (CIDR)"
+}
+
+# ---------------------------------------------------------------- state
+current() { [ -f "$SETTINGS" ] && sed -n 's/^FLEET_SUBNET_CIDR=//p' "$SETTINGS" | tail -n1 | tr -d "\"'" || true; }
+have_ufw() { command -v ufw >/dev/null 2>&1; }
+ufw_active() { have_ufw && ufw status 2>/dev/null | head -n1 | grep -q 'Status: active'; }
+# Saved fleet-port allow rules, whether or not ufw is active: "CIDR PORT" lines
+fleet_rules() {
+  have_ufw || return 0
+  ufw show added 2>/dev/null | sed -nE 's#^ufw allow from ([^ ]+) to any port (8770|8772:8773) proto tcp$#\1 \2#p' \
+    | while read -r c p; do printf '%s %s\n' "$(printf '%s\n' "$c" | canon)" "$p"; done
+}
+# The same rules with the source exactly as ufw stored it (for deleting): "RAW PORT"
+fleet_rules_raw() {
+  have_ufw || return 0
+  ufw show added 2>/dev/null | sed -nE 's#^ufw allow from ([^ ]+) to any port (8770|8772:8773) proto tcp$#\1 \2#p'
+}
+# Rules that open a fleet port to anyone ("ufw allow 8770/tcp" and the like)
+open_rules() {
+  have_ufw || return 0
+  ufw show added 2>/dev/null | grep -E '^ufw allow (in )?(8770|8772|8773|8772:8773)(/tcp)?$|^ufw allow (in )?(proto tcp )?(from any )?to any port (8770|8772|8773|8772:8773)( proto tcp)?$' || true
+}
+
+write_settings() {  # write_settings LIST
+  install -d -m 755 -o root -g root /etc/agentic-fleet
+  local tmp="$SETTINGS.new"
+  if [ -f "$SETTINGS" ]; then
+    grep -v '^FLEET_SUBNET_CIDR=' "$SETTINGS" > "$tmp" || true
+  else
+    printf '# Answers of the last install-orchestrator.sh run (offered again on a re-run).\n# The services do not read this file. No secrets.\n' > "$tmp"
+  fi
+  printf 'FLEET_SUBNET_CIDR=%s\n' "$1" >> "$tmp"
+  chown root:root "$tmp"; chmod 644 "$tmp"; mv "$tmp" "$SETTINGS"
+}
+
+json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+write_status() {
+  local list="$1" c p first=1 rules active=false installed=false
+  have_ufw && installed=true
+  ufw_active && active=true
+  rules="$(fleet_rules)"
+  {
+    printf '{\n  "checked_at": %s,\n' "$(json_str "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+    printf '  "checked_by": %s,\n' "$(json_str "${SUDO_USER:-root}")"
+    printf '  "ufw_installed": %s,\n  "ufw_active": %s,\n  "ports": ["8770", "8772-8773"],\n' "$installed" "$active"
+    printf '  "subnets": ['
+    while read -r c; do
+      [ -n "$c" ] || continue
+      local ok=true
+      for p in "${PORTS[@]}"; do grep -qxF "$c $p" <<<"$rules" || ok=false; done
+      [ "$first" = 1 ] || printf ','
+      first=0
+      printf '\n    {"cidr": %s, "rules": %s}' "$(json_str "$c")" "$ok"
+    done < <(split_list "$list")
+    printf '\n  ],\n  "other_rules": ['
+    first=1
+    while read -r c p; do
+      [ -n "$c" ] || continue
+      grep -qxF "$c" < <(split_list "$list") && continue
+      [ "$first" = 1 ] || printf ','
+      first=0
+      printf '\n    %s' "$(json_str "$c port $p")"
+    done <<<"$rules"
+    printf '\n  ],\n  "open_to_anyone": ['
+    first=1
+    while read -r c; do
+      [ -n "$c" ] || continue
+      [ "$first" = 1 ] || printf ','
+      first=0
+      printf '\n    %s' "$(json_str "$c")"
+    done < <(open_rules)
+    printf '\n  ]\n}\n'
+  } > "$STATUS.new"
+  chown root:root "$STATUS.new"; chmod 644 "$STATUS.new"; mv "$STATUS.new" "$STATUS"
+}
+
+show() {
+  local list c p rules ok
+  list="$(current)"
+  rules="$(fleet_rules)"
+  echo "Fleet ports: tcp 8770 (report sink), tcp 8772-8773 (registration, poll)"
+  if [ -z "$list" ]; then
+    echo "Allowed networks: none saved in $SETTINGS"
+  else
+    echo "Allowed networks:"
+    while read -r c; do
+      ok=yes
+      for p in "${PORTS[@]}"; do grep -qxF "$c $p" <<<"$rules" || ok=no; done
+      printf '  %-20s ufw rules: %s\n' "$c" "$([ "$ok" = yes ] && echo present || echo MISSING)"
+    done < <(split_list "$list")
+  fi
+  while read -r c p; do
+    [ -n "$c" ] || continue
+    grep -qxF "$c" < <(split_list "$list") || echo "  also allowed by a rule not in the list: $c (port $p)"
+  done <<<"$rules"
+  while read -r c; do [ -n "$c" ] && warn "a ufw rule opens a fleet port to anyone: $c"; done < <(open_rules)
+  if ! have_ufw; then
+    warn "ufw is not installed: nothing limits who can reach the fleet ports (apt install ufw)."
+  elif ! ufw_active; then
+    warn "ufw is not active: the rules are saved but NOT enforced, so any host that can route here
+    reaches the fleet ports. Allow SSH first (ufw allow from <your subnet> to any port 22 proto tcp),
+    check every other service this host offers (ss -tlnp), then run: ufw enable"
+  else
+    echo "ufw: active"
+  fi
+}
+
+# apply LIST -> rules for exactly LIST on the fleet ports, then settings + status
+apply() {
+  local new="$1" old c p raw rules
+  old="$(current)"
+  if have_ufw; then
+    rules="$(fleet_rules)"
+    while read -r c; do
+      for p in "${PORTS[@]}"; do
+        grep -qxF "$c $p" <<<"$rules" && continue
+        ufw allow from "$c" to any port "$p" proto tcp >/dev/null
+        echo "allowed  $c -> tcp $p"
+      done
+    done < <(split_list "$new")
+    while read -r raw p; do
+      [ -n "$raw" ] || continue
+      c="$(printf '%s\n' "$raw" | canon)"
+      grep -qxF "$c" < <(split_list "$new") && continue
+      ufw delete allow from "$raw" to any port "$p" proto tcp >/dev/null
+      echo "removed  $c -> tcp $p"
+    done < <(fleet_rules_raw)
+  fi
+  write_settings "$new"
+  write_status "$new"
+  if [ "$old" != "$new" ]; then
+    logger -t agentic-fleet-firewall "fleet networks changed by ${SUDO_USER:-root}: '${old:-none}' -> '$new'" 2>/dev/null || true
+  fi
+  echo
+  show
+}
+
+need_root() { [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo $(basename "$0") $*"; }
+
+cmd="${1:-show}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  -h|--help|help) usage ;;
+  check)
+    check_list "$@"
+    echo "valid: $(split_list "$@" | paste -sd, -)" ;;
+  show)
+    need_root show
+    show
+    write_status "$(current)" ;;
+  set)
+    need_root set "$@"
+    check_list "$@"
+    apply "$(split_list "$@" | paste -sd, -)" ;;
+  add)
+    need_root add "$@"
+    check_list "$@"
+    apply "$(split_list "$(current)" "$@" | paste -sd, -)" ;;
+  remove)
+    need_root remove "$@"
+    check_list "$@"
+    rest="$(split_list "$(current)" | grep -vxF -f <(split_list "$@") | paste -sd, - || true)"
+    [ -n "$rest" ] || die "that would leave no allowed network, and no node could reach the orchestrator. Use set to replace the list."
+    apply "$rest" ;;
+  *) usage >&2; exit 2 ;;
+esac

@@ -10,11 +10,13 @@
       SYSTEM can change it; others can only read it);
     - keeps settings, certificates, secrets, the spool and logs in
       %ProgramData%\agentic-fleet (SYSTEM and Administrators only);
-    - enrolls the node with the orchestrator: a non-exportable key in a machine
-      key container, a CSR, the enrollment secret, and the fleet CA plus client
-      certificate back (the server is verified by the fleet CA or its
-      fingerprint first);
-    - writes the per-node model settings (backend, URL, model, API key);
+    - enrolls the node with only the orchestrator's address and the enrollment
+      secret (the secret proves each side to the other and is never sent): a
+      non-exportable key in a machine key container and a CSR go up; the fleet
+      CA, the node certificate, the report-ingest token and the model defaults
+      come back, and the remediation key generated here is registered;
+    - writes the per-node model settings (backend, URL, model, API key),
+      offering the orchestrator's defaults;
     - registers the "Agentic Fleet Poll" scheduled task (SYSTEM, at startup,
       restarts on failure) and "Agentic Fleet Exec", the remediation executor
       (loopback only, dry-run unless -ExecLive; every action also needs an
@@ -81,7 +83,6 @@ $src = Join-Path $bundle 'agentic-fleet'
 $codeDir = Join-Path $env:ProgramFiles 'agentic-fleet'
 $dataDir = Join-Path $env:ProgramData 'agentic-fleet'
 $taskPoll = 'Agentic Fleet Poll'
-$script:copyLlmCa = $null
 $taskExec = 'Agentic Fleet Exec'
 
 # The shared module (ACL helpers, settings) from the bundle being installed.
@@ -149,91 +150,30 @@ $secretsDir = $paths.Secrets
 if (-not $keepSettings) {
   $hostDefault = if ($cfg.hostname) { $cfg.hostname } else { $env:COMPUTERNAME }
   $nodeHost = Ask-Required "This node's host name, exactly as the SIEM reports it (host.name)" $hostDefault
+  if ($nodeHost -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$') { Die "invalid host name: $nodeHost" }
   $orchDefault = ''
   if ($cfg.poll_url) { try { $orchDefault = ([Uri]$cfg.poll_url).Host } catch { } }
-  Write-Host '    Use the orchestrator name or IP address that its certificate lists (the installer printed it).'
+  Write-Host '    Use the orchestrator name or IP address that its certificate lists (the installer printed them).'
   $orch = Ask-Required 'Orchestrator host name or IP address' $orchDefault
   $cfg.hostname = $nodeHost
-  $cfg.registration_url = "https://${orch}:8772/register"
+  $cfg.registration_url = "https://${orch}:8772"
   $cfg.poll_url = "https://${orch}:8773/poll"
   $cfg.report_url = "https://${orch}:8770/mcp"
-
-  Write-Host ''
-  Write-Host '    Model for investigations on this node. Prompts carry command lines, user names and addresses,'
-  Write-Host '    so the URL must be https:// unless the model runs on this machine.'
-  $backend = (Ask 'Model backend (ollama, openai, anthropic, litellm, gemini)' $cfg.LLM_BACKEND).ToLowerInvariant()
-  while (@('ollama', 'openai', 'anthropic', 'litellm', 'gemini') -notcontains $backend) { Warn 'Unknown backend.'; $backend = (Ask 'Model backend' 'ollama').ToLowerInvariant() }
-  $urlDefaults = @{ ollama = 'http://localhost:11434'; openai = 'https://api.openai.com/v1'; anthropic = 'https://api.anthropic.com'; litellm = ''; gemini = 'https://generativelanguage.googleapis.com/v1beta' }
-  $urlDefault = if ($cfg.LLM_URL -and $backend -eq $cfg.LLM_BACKEND) { $cfg.LLM_URL } else { $urlDefaults[$backend] }
-  while ($true) {
-    $url = Ask-Required 'Model URL' $urlDefault
-    try { Assert-FleetUrl -Name 'Model URL' -Url $url -What 'prompts'; break } catch { Warn $_.Exception.Message }
-  }
-  $modelDefault = if ($cfg.LLM_MODEL -and $backend -eq $cfg.LLM_BACKEND) { $cfg.LLM_MODEL } elseif ($backend -eq 'ollama') { 'gemma4:31b' } else { '' }
-  $cfg.LLM_BACKEND = $backend; $cfg.LLM_URL = $url
-  $cfg.LLM_MODEL = Ask-Required 'Model name' $modelDefault
-  Write-Host '    Model endpoint certificate: "fleet" if it is behind deploy/setup-ollama-tls.sh (fleet CA),'
-  Write-Host '    a CA file path for another private CA, or blank for a public endpoint (Windows trusted roots).'
-  $caDefault = if ($cfg.LLM_CA_CERT -eq (Join-Path $paths.Tls 'ca.crt')) { 'fleet' } else { $cfg.LLM_CA_CERT }
-  $ca = Ask 'Model CA (fleet, a file path, or blank)' $caDefault
-  if ($ca -eq 'fleet') {
-    $cfg.LLM_CA_CERT = Join-Path $paths.Tls 'ca.crt'
-  } elseif ($ca) {
-    if (-not (Test-Path -LiteralPath $ca)) { Die "file not found: $ca" }
-    $caDest = Join-Path $paths.Tls 'llm-ca.crt'
-    $cfg.LLM_CA_CERT = $caDest
-    $script:copyLlmCa = (Resolve-Path -LiteralPath $ca).Path
-  } else { $cfg.LLM_CA_CERT = '' }
 }
+# The model is asked after enrollment, which brings the orchestrator's defaults.
+$askModel = (-not $keepSettings) -or (-not $cfg.LLM_URL)
 
-$needKey = @('openai', 'anthropic', 'litellm', 'gemini') -contains $cfg.LLM_BACKEND
-$haveKey = Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')
-$newApiKey = $null
-if ($needKey -and (-not $haveKey -or -not $keepSettings)) {
-  $prompt = if ($haveKey) { 'Model API key (blank keeps the current one)' } else { 'Model API key' }
-  while ($true) { $newApiKey = Ask-Secret $prompt; if ($newApiKey -or $haveKey) { break }; Warn "The $($cfg.LLM_BACKEND) backend needs an API key." }
-}
-
-$tokenFile = Join-Path $secretsDir 'report-ingest.token'
-$newToken = $null
-if (-not (Test-Path -LiteralPath $tokenFile) -or -not $keepSettings) {
-  while ($true) {
-    $p = if (Test-Path -LiteralPath $tokenFile) { 'Report-ingest token from the orchestrator (blank keeps the current one)' } else { 'Report-ingest token from the orchestrator' }
-    $newToken = Ask-Secret $p
-    if ($newToken -or (Test-Path -LiteralPath $tokenFile)) { break }
-    Warn 'The token is required to submit reports.'
-  }
-}
-
-$doEnroll = (-not $enrolled) -or $Reenroll -or (-not $keepSettings -and (Confirm-No 'Enroll this node again (new key and certificate)?'))
-$enrollSecret = $null; $caFile = $null; $pin = $null
+$doEnroll = (-not $enrolled) -or $Reenroll -or (-not $keepSettings -and (Confirm-No 'Enroll this node again (new key, certificate and remediation key)?'))
+$enrollSecret = $null
 if ($doEnroll) {
   Write-Host ''
-  Write-Host '    Enrollment. The registration server is verified before the secret is sent: give the fleet CA'
-  Write-Host '    file (ca.crt from the orchestrator) or the server fingerprint the orchestrator installer printed.'
-  $v = Ask-Required 'Fleet CA file path, or the fingerprint (sha256:AA:BB:...)' ''
-  if ($v -match '^(sha256:)?([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$' -or $v -match '^(sha256:)?[0-9A-Fa-f]{64}$') { $pin = $v }
-  elseif (Test-Path -LiteralPath $v) { $caFile = (Resolve-Path -LiteralPath $v).Path }
-  else { Die "not a file and not a SHA-256 fingerprint: $v" }
+  Write-Host '    Enrollment needs only the enrollment secret. It proves the orchestrator is genuine before'
+  Write-Host '    anything is sent, and brings the fleet CA, this node''s certificate, the report-ingest token'
+  Write-Host '    and the model defaults.'
   $enrollSecret = Ask-Secret 'Enrollment secret from the orchestrator (sudo cat /etc/agentic-fleet/enrollment.secret)'
   if (-not $enrollSecret) { Die 'the enrollment secret is required' }
 }
 
-# Remediation executor: always installed. Its key is required (one per node,
-# made on the orchestrator); re-runs keep it.
-$execKeyFile = Join-Path $paths.Exec 'approval.key'
-$newExecKey = $null
-$haveExecKey = Test-Path -LiteralPath $execKeyFile
-if (-not $haveExecKey -or -not $keepSettings) {
-  while ($true) {
-    $p = "Remediation key for $($cfg.hostname) (on the orchestrator: sudo cat /etc/agentic-fleet/exec-keys/$($cfg.hostname).key)"
-    if ($haveExecKey) { $p += ' (blank keeps the current one)' }
-    $newExecKey = Ask-Secret $p
-    if (-not $newExecKey -and $haveExecKey) { break }
-    if ($newExecKey -match '^[0-9a-fA-F]{64,}$') { break }
-    Warn 'The remediation key is at least 64 hex characters. Create it on the orchestrator first (its installer printed the command).'
-  }
-}
 $wasLive = ($cfg.EXEC_LIVE -eq $true) -or ([string]$cfg.EXEC_LIVE -eq '1')
 $execLive = $wasLive
 if ($ExecDryRun) { $execLive = $false }
@@ -248,8 +188,8 @@ Log 'Review'
 @"
     Node host name   : $($cfg.hostname)
     Orchestrator     : $($cfg.poll_url) (poll), $($cfg.report_url) (reports)
-    Model            : $($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)
-    Enroll           : $(if ($doEnroll) { 'yes' } else { 'no (already enrolled)' })
+    Model            : $(if ($askModel) { 'asked after enrollment' + $(if ($doEnroll) { ' (the orchestrator''s defaults are offered)' } else { '' }) } else { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" })
+    Enroll           : $(if ($doEnroll) { 'yes (CA, certificate, token and model defaults from the orchestrator)' } else { 'no (already enrolled)' })
     Executor         : $(if ($execLive) { 'LIVE (approved actions run)' } else { 'dry-run (approved actions are logged, not run)' })
     Code             : $codeDir
     Data             : $dataDir
@@ -272,14 +212,12 @@ foreach ($d in @($paths.Root, $paths.Tls, $paths.Secrets, $paths.Spool, $paths.L
 }
 Set-FleetAdminOnlyAcl $paths.Root
 $utf8 = Get-FleetUtf8
-if ($script:copyLlmCa) { Copy-Item -LiteralPath $script:copyLlmCa -Destination $cfg.LLM_CA_CERT -Force }
-$out = [ordered]@{}
-foreach ($p in $cfg.PSObject.Properties) { $out[$p.Name] = $p.Value }
-[System.IO.File]::WriteAllText($paths.Config, (ConvertTo-FleetJson $out -Pretty), $utf8)
-if ($newToken) { [System.IO.File]::WriteAllText($tokenFile, $newToken, $utf8) }
-if ($newApiKey) { [System.IO.File]::WriteAllText((Join-Path $secretsDir 'llm-api.key'), $newApiKey, $utf8) }
-if ($newExecKey) { [System.IO.File]::WriteAllText($execKeyFile, $newExecKey.ToLowerInvariant(), $utf8) }
-$newToken = $null; $newApiKey = $null; $newExecKey = $null
+function Save-NodeConfig {
+  $out = [ordered]@{}
+  foreach ($p in $cfg.PSObject.Properties) { $out[$p.Name] = $p.Value }
+  [System.IO.File]::WriteAllText($paths.Config, (ConvertTo-FleetJson $out -Pretty), $utf8)
+}
+Save-NodeConfig
 
 # ------------------------------------------------------------------ enrollment
 if ($doEnroll) {
@@ -289,18 +227,83 @@ if ($doEnroll) {
   $enrollSecret = $null
   try {
     $a = @{ SecretFile = $secretTmp }
-    if ($caFile) { $a.CaFile = $caFile } else { $a.Pin = $pin }
     if ($enrolled -or $Reenroll) { $a.NewKey = $true }
-    & (Join-Path $codeDir 'Register-FleetNode.ps1') @a
+    & (Join-Path $codeDir 'register-node.ps1') @a
   } catch { Die "enrollment failed: $($_.Exception.Message)" }
   finally { Remove-Item -LiteralPath $secretTmp -Force -ErrorAction SilentlyContinue }
   Info "enrolled as $(Get-Content -LiteralPath (Join-Path $paths.Tls 'node-uid.txt'))"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $paths.Exec 'approval.key'))) {
+  Die 'no remediation key on this node: re-run with -Reenroll to create and register one'
+}
+
+# ------------------------------------------------------------------ model
+# Defaults: what the orchestrator offered at this enrollment, otherwise the
+# current settings.
+$offer = $null
+$offerFile = Join-Path $paths.Root 'model-defaults.json'
+if ($doEnroll -and (Test-Path -LiteralPath $offerFile)) {
+  try { $offer = ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($offerFile)) } catch { $offer = $null }
+  if ($offer -and -not ($offer.PSObject.Properties.Name -contains 'LLM_URL')) { $offer = $null }
+  if ($offer) { Info "the orchestrator offers: $($offer.LLM_BACKEND) $($offer.LLM_MODEL) at $($offer.LLM_URL)" }
+}
+function Get-Offer ($name) {
+  if ($offer -and ($offer.PSObject.Properties.Name -contains $name)) { return [string]$offer.$name }
+  return ''
+}
+if ($askModel) {
+  Write-Host ''
+  Write-Host '    Model for investigations on this node. Prompts carry command lines, user names and addresses,'
+  Write-Host '    so the URL must be https:// unless the model runs on this machine.'
+  $offerBackend = Get-Offer 'LLM_BACKEND'; if ($offer -and -not $offerBackend) { $offerBackend = 'ollama' }
+  $backendDefault = if ($offerBackend) { $offerBackend } elseif ($cfg.LLM_BACKEND) { $cfg.LLM_BACKEND } else { 'ollama' }
+  $backend = (Ask 'Model backend (ollama, openai, anthropic, litellm, gemini)' $backendDefault).ToLowerInvariant()
+  while (@('ollama', 'openai', 'anthropic', 'litellm', 'gemini') -notcontains $backend) { Warn 'Unknown backend.'; $backend = (Ask 'Model backend' 'ollama').ToLowerInvariant() }
+  $urlDefaults = @{ ollama = 'http://localhost:11434'; openai = 'https://api.openai.com/v1'; anthropic = 'https://api.anthropic.com'; litellm = ''; gemini = 'https://generativelanguage.googleapis.com/v1beta' }
+  $urlDefault = $urlDefaults[$backend]
+  $modelDefault = if ($backend -eq 'ollama') { 'gemma4:31b' } else { '' }
+  if ($offer -and $backend -eq $offerBackend) {
+    $urlDefault = Get-Offer 'LLM_URL'
+    if (Get-Offer 'LLM_MODEL') { $modelDefault = Get-Offer 'LLM_MODEL' }
+  } elseif (-not $doEnroll -and $cfg.LLM_URL -and $backend -eq $cfg.LLM_BACKEND) {
+    $urlDefault = $cfg.LLM_URL
+    if ($cfg.LLM_MODEL) { $modelDefault = $cfg.LLM_MODEL }
+  }
+  while ($true) {
+    $url = Ask-Required 'Model URL' $urlDefault
+    try { Assert-FleetUrl -Name 'Model URL' -Url $url -What 'prompts'; break } catch { Warn $_.Exception.Message }
+  }
+  $cfg.LLM_BACKEND = $backend; $cfg.LLM_URL = $url
+  $cfg.LLM_MODEL = Ask-Required 'Model name' $modelDefault
+  Write-Host '    Model endpoint certificate: "fleet" if it is behind deploy/setup-ollama-tls.sh (fleet CA),'
+  Write-Host '    a CA file path for another private CA, or blank for a public endpoint (Windows trusted roots).'
+  $caDefault = if ($cfg.LLM_CA_CERT -eq (Join-Path $paths.Tls 'ca.crt')) { 'fleet' } else { $cfg.LLM_CA_CERT }
+  if ($offer -and $url -eq (Get-Offer 'LLM_URL') -and (Get-Offer 'LLM_CA_CERT')) { $caDefault = Get-Offer 'LLM_CA_CERT' }
+  $ca = Ask 'Model CA (fleet, a file path, or blank)' $caDefault
+  if ($ca -eq 'fleet') {
+    $cfg.LLM_CA_CERT = Join-Path $paths.Tls 'ca.crt'
+  } elseif ($ca) {
+    if (-not (Test-Path -LiteralPath $ca)) { Die "file not found: $ca" }
+    $caDest = Join-Path $paths.Tls 'llm-ca.crt'
+    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $ca).Path -Destination $caDest -Force
+    $cfg.LLM_CA_CERT = $caDest
+  } else { $cfg.LLM_CA_CERT = '' }
+  Save-NodeConfig
+}
+$needKey = @('openai', 'anthropic', 'litellm', 'gemini') -contains $cfg.LLM_BACKEND
+$haveKey = Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')
+if ($needKey -and (-not $haveKey -or $askModel)) {
+  $prompt = if ($haveKey) { 'Model API key (blank keeps the current one)' } else { 'Model API key' }
+  $newApiKey = $null
+  while ($true) { $newApiKey = Ask-Secret $prompt; if ($newApiKey -or $haveKey) { break }; Warn "The $($cfg.LLM_BACKEND) backend needs an API key." }
+  if ($newApiKey) { [System.IO.File]::WriteAllText((Join-Path $secretsDir 'llm-api.key'), $newApiKey, $utf8) }
+  $newApiKey = $null
 }
 
 # ------------------------------------------------------------------ model check
 Log 'Checking the model endpoint'
 try {
-  Import-Module (Join-Path $codeDir 'FleetModel.psm1') -Force
+  Import-Module (Join-Path $codeDir 'model.psm1') -Force
   $ms = Get-FleetModelSettings (Read-FleetConfig)
   $ms.timeout = [math]::Min($ms.timeout, 180)
   $ping = [ordered]@{ name = 'ping'; description = 'Confirms that tool calling works.'; parameters = [ordered]@{ type = 'object'; properties = [ordered]@{ ok = [ordered]@{ type = 'boolean' } } } }
@@ -322,9 +325,9 @@ function Register-FleetTask ($name, $script, $description) {
   Start-ScheduledTask -TaskName $name
 }
 Log "Registering the '$taskPoll' scheduled task (SYSTEM, at startup)"
-Register-FleetTask $taskPoll 'Start-FleetPoll.ps1' 'Agentic Security Fleet: polls the orchestrator and runs read-only investigations.'
+Register-FleetTask $taskPoll 'poll-client.ps1' 'Agentic Security Fleet: polls the orchestrator and runs read-only investigations.'
 Log "Registering the '$taskExec' scheduled task (SYSTEM, $(if ($execLive) { 'LIVE' } else { 'dry-run' }), 127.0.0.1:8774)"
-Register-FleetTask $taskExec 'Start-FleetExec.ps1' 'Agentic Security Fleet: governed remediation executor (loopback only).'
+Register-FleetTask $taskExec 'exec-service.ps1' 'Agentic Security Fleet: governed remediation executor (loopback only).'
 Start-Sleep -Seconds 5
 $state = (Get-ScheduledTask -TaskName $taskPoll).State
 if ($state -eq 'Running') { Info "$taskPoll is running" } else { Warn "$taskPoll state is '$state': see $($paths.Logs)\poll.log" }

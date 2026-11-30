@@ -104,11 +104,19 @@ require_openclaw() {
 }
 
 # ---------- fleet CA / certificates ----------
-# issue_cert NAME IP HOSTNAME  (run on the host that holds the CA in /etc/agentic-fleet/ca)
+# issue_cert NAME IP HOSTNAME [EXTRA]  (run on the host that holds the CA in /etc/agentic-fleet/ca)
 # Produces NAME.crt / NAME.key signed by the fleet CA with serverAuth+clientAuth + SAN.
+# EXTRA: more names or addresses, comma-separated (for example a proxy's DNS name
+# that remote nodes connect to).
 issue_cert() {
-  local name="$1" ip="$2" host="$3" cadir="/etc/agentic-fleet/ca"
+  local name="$1" ip="$2" host="$3" extra="${4:-}" cadir="/etc/agentic-fleet/ca" alt e ni=1 nd=1
   [ -f "$cadir/ca.crt" ] && [ -f "$cadir/ca.key" ] || die "fleet CA not found in $cadir (create it first)"
+  alt="IP.1  = $ip"$'\n'"DNS.1 = $host"
+  for e in $(printf '%s' "$extra" | tr ',' ' '); do
+    [ "$e" = "$ip" ] || [ "$e" = "$host" ] && continue
+    if is_ip "$e"; then ni=$((ni + 1)); alt+=$'\n'"IP.$ni  = $e"
+    else nd=$((nd + 1)); alt+=$'\n'"DNS.$nd = $e"; fi
+  done
   ( cd "$cadir"
     cat > "$name.ext" <<EOF
 basicConstraints     = CA:FALSE
@@ -117,14 +125,25 @@ extendedKeyUsage     = serverAuth, clientAuth
 subjectAltName       = @alt_names
 
 [alt_names]
-IP.1  = $ip
-DNS.1 = $host
+$alt
 EOF
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$name.key"
     openssl req -new -key "$name.key" -out "$name.csr" -subj "/CN=$host"
     openssl x509 -req -in "$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
       -out "$name.crt" -days 825 -sha256 -extfile "$name.ext"
     openssl verify -CAfile ca.crt "$name.crt" )
+}
+is_ip() { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || [[ "$1" == *:* ]]; }
+# cert_sans CRT -> each DNS name and IP address in the certificate, one per line
+cert_sans() {
+  sudo openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null \
+    | tr ',' '\n' | sed -nE 's/^ *(DNS|IP Address):(.*)$/\2/p'
+}
+# names_missing CRT NAME... -> the names the certificate does not list
+names_missing() {
+  local crt="$1" have n; shift
+  have="$(cert_sans "$crt")"
+  for n in "$@"; do [ -z "$n" ] || grep -qxF "$n" <<<"$have" || echo "$n"; done
 }
 install_tls_material() {  # install_tls_material NAME  (copies NAME.{crt,key} + ca.crt to /etc/agentic-fleet/mcp-tls)
   local name="$1" cadir="/etc/agentic-fleet/ca" dst="/etc/agentic-fleet/mcp-tls"

@@ -80,7 +80,7 @@ export default function App() {
         {page === 'run' && <RunPage runId={rest[0]} />}
         {page === 'chat' && <ChatPage focus={chatFocus(rest)} />}
         {page === 'settings' && <SettingsPage />}
-        {page === 'directive' && rest[0] && <DirectivePage hostname={rest[0]} caseId={rest[1]} />}
+        {page === 'directive' && rest[0] && <DirectivePage node={rest[0]} caseId={rest[1]} />}
         {!NAV.some(([id]) => id === page) && page !== 'directive' && <p>Unknown page. <a href="#/siem/investigations">Go to Investigations.</a></p>}
       </main>
     </div>

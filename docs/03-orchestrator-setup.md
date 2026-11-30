@@ -79,12 +79,13 @@ The installer asks for:
 | How to check the Elastic certificates | A CA file, the system's trusted CAs, or not checked (test clusters only) |
 | Elastic superuser name and password | Kept in memory for this run, never written |
 | Orchestrator host name and IP address | Go into the orchestrator certificate; nodes connect to one of them |
-| Fleet subnet (CIDR) | `ufw` opens 8770, 8772 and 8773 to it |
+| Other names | More names or addresses for the certificate, such as a proxy's DNS name that remote nodes connect to (section 10). `-` for none |
+| Fleet networks (CIDR, comma-separated) | Only these reach tcp 8770, 8772 and 8773 (section 9) |
 | Kibana user for the fleet's case comments | Default `svc-fleet-report-sink` |
 | Case reporter | The investigator's Kibana user, default `svc-siem-investigator` |
 | Case dispatch interval | Minutes, default 5 |
 | Organization name | Subject of a new fleet CA |
-| Report-ingest token | Generate, or paste one |
+| Report-ingest token | Generate, or paste one. Nodes receive it at enrollment |
 | SIEM AI Assistant: port and analyst subnet | Default port 8443 |
 | Enable the case dispatch timer | After a dry run that shows what would be queued |
 
@@ -92,10 +93,11 @@ The installer asks for:
 
 | Item | Location |
 |---|---|
-| Services | `agentic-fleet-report-sink`, `agentic-fleet-registration`, `agentic-fleet-poll`; timers `agentic-fleet-case-dispatch` and `agentic-fleet-audit`; `soc-assistant` and its helpers if the assistant is installed |
-| Settings, certificates, secrets | `/etc/agentic-fleet` (root only): `ca/` (fleet CA), `mcp-tls/` (orchestrator certificate), `enrollment.secret`, `orchestrator.env`, `siem/` (case dispatcher settings and the fleet's Kibana API key), `exec-keys/` (per-node remediation keys) |
+| Services | `agentic-fleet-report-sink`, `agentic-fleet-registration`, `agentic-fleet-poll`; `agentic-fleet-exec-keys.path` (root: moves remediation keys received at enrollment into `exec-keys/`); timers `agentic-fleet-case-dispatch` and `agentic-fleet-audit`; `soc-assistant` and its helpers if the assistant is installed |
+| Settings, certificates, secrets | `/etc/agentic-fleet` (root only): `ca/` (fleet CA), `mcp-tls/` (orchestrator certificate), `enrollment.secret`, `orchestrator.env`, `siem/` (case dispatcher settings and the fleet's Kibana API key), `exec-keys/` (per-node remediation keys, received at enrollment), `node-model.env` (model defaults for nodes, if set) |
 | Queue, ledger, reports | `/var/lib/agentic-fleet/state` (`fleet.db`), `/var/lib/agentic-fleet/reports` |
-| Code | `~/agentic-fleet`, `~/agentic-fleet-report-sink`, `/opt/agentic-fleet-mint` (root-owned approval minting) |
+| Code | `~/agentic-fleet`, `~/agentic-fleet-report-sink`, `/opt/agentic-fleet-mint` (root-owned approval minting), `/usr/local/sbin/agentic-fleet-firewall` (section 9) |
+| Firewall | `ufw` allow rules for the fleet networks on tcp 8770 and 8772-8773; `/etc/agentic-fleet/firewall-status.json` (last check, read by the assistant's Fleet tab) |
 | SIEM AI investigator | `/opt/siem_ai_investigator` (hourly cron job) |
 | Elastic objects | Role `fleet_case_dispatch` and user `svc-fleet-report-sink` with an API key; for the assistant, role `soc_assistant_grant` and user `svc-soc-assistant`; the investigator's own role, user and keys |
 
@@ -105,23 +107,22 @@ decisions.
 
 ## 5. After the install
 
-The installer ends with a "Next" list. For each node you add:
+The installer ends with a "Next" list. Each node installer needs only two
+things from here, as a Wazuh agent needs only its manager's address and
+password:
 
-1. **Create the node's remediation key** (one per node, named by the node's
-   host name exactly as the SIEM reports it):
+1. **This orchestrator's name or IP address**, one its certificate lists (the
+   "Next" list prints them).
+2. **The enrollment secret:** `sudo cat /etc/agentic-fleet/enrollment.secret`.
+   Pass it over a trusted channel.
 
-   ```bash
-   sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key'
-   ```
+Enrollment gives the node the fleet CA, its certificate, the report-ingest
+token and the model defaults (section 6), and registers the node's
+remediation key in `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`. Set the
+model defaults before enrolling nodes, so their installers can offer them.
 
-2. **Gather what the node installer asks for:** the fleet CA
-   (`/etc/agentic-fleet/ca/ca.crt`) or the fingerprint the installer printed,
-   the enrollment secret (`sudo cat /etc/agentic-fleet/enrollment.secret`), the
-   report-ingest token, and the node's remediation key
-   (`sudo cat /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`).
-
-3. **Install the node** ([04-security-node-setup.md](04-security-node-setup.md)).
-   It appears in the Fleet tab of the SIEM AI Assistant and in:
+**Install the node** ([04-security-node-setup.md](04-security-node-setup.md)).
+It appears in the Fleet tab of the SIEM AI Assistant and in:
 
    ```bash
    node ~/agentic-fleet/registration/queue-status.js
@@ -132,7 +133,7 @@ The installer ends with a "Next" list. For each node you add:
 Nodes refuse a plain `http://` model URL to another host. If nodes use an
 Ollama server, put it behind the fleet's TLS proxy. Ollama stays bound to
 `127.0.0.1`; nginx in front of it uses a certificate from the fleet CA, which
-every enrolled node already trusts, and admits only the fleet subnet.
+every enrolled node already trusts, and admits only the fleet networks.
 
 **Ollama on the orchestrator:**
 
@@ -152,26 +153,35 @@ trusted channel, then on the GPU server:
 
 ```bash
 tar -xzf ollama-tls-<GPU_HOST_NAME>.tgz
-./ollama-tls-<GPU_HOST_NAME>/setup-ollama-tls.sh remote --allow <FLEET_SUBNET_CIDR>
+./ollama-tls-<GPU_HOST_NAME>/setup-ollama-tls.sh remote --allow <FLEET_NETWORK>
 ```
 
-Add `--allow` for the orchestrator's address too if the SIEM AI investigator
-uses the same server. Test from any host:
+Give one `--allow` per fleet network, and one for the orchestrator's address
+if the SIEM AI investigator uses the same server. Remote nodes need the model
+too (section 10). Test from any host:
 
 ```bash
 ./deploy/setup-ollama-tls.sh check --url https://<HOST>:11443 --ca ca.crt
 ```
 
-Nodes then use backend `ollama`, URL `https://<HOST>:11443` and model CA
-`fleet`.
+On the orchestrator (`local` and `issue`), the script also writes
+`/etc/agentic-fleet/node-model.env`: backend `ollama`, URL
+`https://<HOST>:11443`, model CA `fleet`, and the model name (`--model <name>`,
+or the investigator's model when it uses Ollama). Enrollment hands these to
+each node, and its installer offers them. For another endpoint, edit the file
+(`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`; never an API key).
 
 ## 7. Upgrade, update and remove
 
 - **Upgrade:** unpack a newer bundle and run
   `./deploy/install-orchestrator.sh --mode full` again. It keeps the fleet CA,
   enrollment secret, report-ingest token, queue, ledger and enrolled nodes, and
-  asks before issuing a new orchestrator certificate (answer No: nodes that
-  enrolled with the fingerprint would need the new one).
+  asks before issuing a new orchestrator certificate. Enrolled nodes accept a
+  new one: they check it against the fleet CA. When the certificate does not
+  list a name you gave (for example a proxy name added for remote nodes), the
+  installer says so and offers to issue a new one by default. Even when you
+  keep the installed settings, it asks for the fleet networks and the other
+  names on their own (Enter keeps each).
 - **SIEM AI Assistant only:** `./deploy/install-orchestrator.sh --update-assistant`
   updates it from the bundle; `--remove-assistant` removes it.
 - **A fleet installed before the v0.2 rename** (`openclaw-*` services,
@@ -188,3 +198,118 @@ sudo systemctl start agentic-fleet-audit.service && journalctl -u agentic-fleet-
 ```
 
 More checks: [06-verification.md](06-verification.md).
+
+## 9. Fleet networks and the firewall
+
+Only the fleet networks reach the fleet ports: tcp 8770 (report sink) and
+8772-8773 (registration and poll). List every network nodes connect **from**,
+as this host sees the connections: the LAN subnet(s) of local nodes and, for
+remote nodes, the address the proxy or VPN connects from (section 10). Poll
+and reports also need a node certificate, and enrollment needs the enrollment
+secret; the network limit is a second layer.
+
+The setting needs root, because it changes `ufw` rules, so it is not in the
+assistant's Settings tab. The installer installs `agentic-fleet-firewall` and
+uses it; an administrator uses the same command later:
+
+```bash
+sudo agentic-fleet-firewall show                         # networks, rules, ufw state
+sudo agentic-fleet-firewall add 10.8.0.2/32              # allow one more network
+sudo agentic-fleet-firewall remove 10.8.0.2/32           # stop allowing one
+sudo agentic-fleet-firewall set 192.0.2.0/24,10.8.0.2/32      # allow exactly these
+```
+
+A bare address (`10.8.0.2`) means that one host. The fleet owns these ports:
+the command makes the `ufw` allow rules on them match the list and removes the
+rest, but only reports (does not remove) a rule that opens a port to anyone. It
+refuses `/0` and an empty list. Each change is written to
+`/etc/agentic-fleet/orchestrator.env` (the installer offers it on a re-run) and
+to the journal (`journalctl -t agentic-fleet-firewall`).
+
+**ufw must be on.** `ufw` saves rules while it is off, so they look applied but
+nothing is enforced. The command, the installer and the assistant's Fleet tab
+(Fleet network access) say so when it is off. None of them turns it on, since
+that could cut off SSH. To turn it on:
+
+```bash
+sudo ufw allow from <ADMIN_SUBNET> to any port 22 proto tcp
+sudo ss -tlnp            # every other service this host offers needs a rule too
+sudo ufw enable
+```
+
+The Fleet tab shows the networks, whether their rules were present at the last
+`agentic-fleet-firewall` run, and whether `ufw` is on. It cannot change them.
+
+## 10. Remote nodes (proxy or VPN)
+
+Nodes only connect out, identify themselves by certificate and report their
+own addresses, so a node does not have to be on the orchestrator's LAN. A
+common layout for remote users: the node connects to a proxy in the cloud, and
+the proxy reaches the orchestrator over a VPN.
+
+```
+remote node --TLS--> proxy (public name) --VPN--> orchestrator :8770 :8772 :8773
+```
+
+**1. The proxy must pass TLS through.** Nodes authenticate with their client
+certificates, end to end with the orchestrator. A proxy that terminates HTTPS
+presents its own certificate instead, and every node is refused. Forward plain
+TCP (layer 4). For example, nginx with its `stream` module:
+
+```nginx
+stream {
+    server { listen 8770; proxy_pass <ORCHESTRATOR_VPN_ADDRESS>:8770; }   # reports
+    server { listen 8773; proxy_pass <ORCHESTRATOR_VPN_ADDRESS>:8773; }   # poll
+    server {                                                              # enrollment
+        listen 8772; proxy_pass <ORCHESTRATOR_VPN_ADDRESS>:8772;
+        allow <VPN_OR_ADMIN_NETWORK>; deny all;
+    }
+}
+```
+
+HAProxy in `mode tcp` works the same way. Do not use an HTTP proxy, or a TLS
+proxy that re-encrypts.
+
+**2. Limit enrollment at the proxy.** Once the proxy is allowed through the
+orchestrator's firewall, anyone who reaches the proxy reaches the enrollment
+port. The enrollment secret still protects it, but expose 8772 only to
+VPN-authenticated users, or open it only while nodes are being enrolled. Poll
+and reports need a node certificate.
+
+**3. Allow the proxy's address on the orchestrator.** The orchestrator sees
+the proxy's address on the VPN, not the users':
+
+```bash
+sudo agentic-fleet-firewall add <PROXY_VPN_ADDRESS>/32
+```
+
+**4. Put the proxy's name in the orchestrator certificate.** Remote nodes
+connect to the proxy's public name, and they check the certificate against
+that name. Re-run `./deploy/install-orchestrator.sh`, give the proxy's DNS name
+at "Other names" (asked even when you keep the other settings), and let it
+issue a new certificate. Local nodes keep working: the name and address they use stay in
+the certificate.
+
+**5. Install remote nodes with the proxy's name.** At "Orchestrator host name
+or IP address", give the proxy's public DNS name.
+
+**6. Give remote nodes a model.** The node loop calls its model endpoint
+directly. Either forward the model proxy's port (11443) through the same proxy
+and allow the proxy's address with `setup-ollama-tls.sh --allow`, or set a
+hosted model on remote nodes. The model proxy's certificate must list the name
+remote nodes use: with `setup-ollama-tls.sh local` it takes the orchestrator
+certificate's names (re-run it after step 4); for a GPU server, add
+`--name <PROXY_NAME>` to `issue`.
+
+**What changes for remote nodes:**
+
+- **Routing is by host name.** A case is sent to the node whose enrolled
+  hostname matches the alert's `host.name`, as for local nodes.
+- **Addresses do not identify them.** A remote node reports home or hotel
+  addresses (such as 192.168.1.10), which other nodes or LAN hosts may also
+  have. The AI's deployment context uses a node's address to recognize it only
+  when the address is inside a fleet network and no other host reports it; a
+  remote node is recognized by its name.
+- **Logs show the proxy's address.** The orchestrator's logs, and the ledger's
+  refused enrollments, show the proxy's address, not the node's. Look at the
+  proxy's logs to find the remote side.

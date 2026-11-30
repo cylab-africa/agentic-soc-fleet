@@ -100,14 +100,45 @@ node_ask_settings() {
   fi
   if [ "$KEEP" = 0 ]; then
     ask_required NODE_ID "This node's host name, exactly as the SIEM reports it (host.name)" "${NODE_ID:-$(hostname -s)}"
-    [[ "$NODE_ID" =~ ^[A-Za-z0-9._-]{1,253}$ ]] || die "invalid host name: $NODE_ID"
-    info "Use the orchestrator name or IP address that its certificate lists (its installer printed it)."
+    [[ "$NODE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$ ]] || die "invalid host name: $NODE_ID"
+    info "Use the orchestrator name or IP address that its certificate lists (its installer printed them)."
     ask_required ORCH "Orchestrator host name or IP address" "$ORCH"
+  fi
+  # The model is asked after enrollment, which brings the orchestrator's defaults.
+  ASK_MODEL=0
+  { [ "$KEEP" = 0 ] || [ -z "$LLM_URL" ]; } && ASK_MODEL=1
+
+  DO_ENROLL=0; ENROLL_SECRET=""
+  if [ "$enrolled" = no ] || [ "${REENROLL:-0}" = 1 ] || { [ "$KEEP" = 0 ] && confirm_no "Enroll this node again (new key, certificate and remediation key)?"; }; then
+    DO_ENROLL=1
+    echo
+    info "Enrollment needs only the enrollment secret. It proves the orchestrator is genuine before"
+    info "anything is sent, and brings the fleet CA, this node's certificate, the report-ingest"
+    info "token and the model defaults."
+    ask_secret ENROLL_SECRET "Enrollment secret from the orchestrator (sudo cat /etc/agentic-fleet/enrollment.secret)"
+    [ -n "$ENROLL_SECRET" ] || die "the enrollment secret is required"
+  fi
+}
+
+# Model settings, after enrollment. Defaults: what the orchestrator offered at
+# this enrollment, otherwise the current settings.
+node_ask_model() {
+  local d_backend="" d_url="" d_model="" d_ca="" k v
+  if [ "$DO_ENROLL" = 1 ] && as_root test -s "$CONF_DIR/model-defaults.json"; then
+    while IFS='=' read -r k v; do
+      case "$k" in LLM_BACKEND) d_backend="$v" ;; LLM_URL) d_url="$v" ;; LLM_MODEL) d_model="$v" ;; LLM_CA_CERT) d_ca="$v" ;; esac
+    done < <(as_root "$NODE_BIN" -e '
+      const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")) || {};
+      for (const k of ["LLM_BACKEND", "LLM_URL", "LLM_MODEL", "LLM_CA_CERT"])
+        if (typeof d[k] === "string" && /^[^\n=]*$/.test(d[k]) && d[k]) console.log(k + "=" + d[k]);' "$CONF_DIR/model-defaults.json" 2>/dev/null || true)
+    [ -n "$d_url" ] && info "The orchestrator offers: ${d_backend:-ollama} ${d_model:-(no model name)} at $d_url"
+  fi
+  if [ "$ASK_MODEL" = 1 ]; then
     echo
     info "Model for investigations on this node. Prompts carry command lines, user names and"
     info "addresses, so the URL must be https:// unless the model runs on this machine."
     while :; do
-      ask LLM_BACKEND "Model backend (ollama, openai, anthropic, litellm, gemini)" "${LLM_BACKEND:-ollama}"
+      ask LLM_BACKEND "Model backend (ollama, openai, anthropic, litellm, gemini)" "${d_backend:-${LLM_BACKEND:-ollama}}"
       LLM_BACKEND="$(lower "$LLM_BACKEND")"
       case "$LLM_BACKEND" in ollama|openai|anthropic|litellm|gemini) break ;; *) warn "Unknown backend." ;; esac
     done
@@ -118,15 +149,21 @@ node_ask_settings() {
       anthropic) def_url=https://api.anthropic.com ;;
       gemini) def_url=https://generativelanguage.googleapis.com/v1beta ;;
     esac
+    if [ -n "$d_url" ] && [ "$LLM_BACKEND" = "${d_backend:-ollama}" ]; then
+      def_url="$d_url"; [ -n "$d_model" ] && def_model="$d_model"
+    elif [ -n "$LLM_URL" ] && [ "$DO_ENROLL" = 0 ]; then
+      def_url="$LLM_URL"; [ -n "$LLM_MODEL" ] && def_model="$LLM_MODEL"
+    fi
     while :; do
-      ask_required LLM_URL "Model URL" "${LLM_URL:-$def_url}"
+      ask_required LLM_URL "Model URL" "$def_url"
       url_ok "$LLM_URL" && break
       warn "Plain http:// to another host would send prompts unencrypted. Use https:// (see deploy/setup-ollama-tls.sh)."
     done
-    ask_required LLM_MODEL "Model name" "${LLM_MODEL:-$def_model}"
+    ask_required LLM_MODEL "Model name" "$def_model"
     info 'Model endpoint certificate: "fleet" if it is behind deploy/setup-ollama-tls.sh (fleet CA),'
     info 'a CA file path for another private CA, or blank for a public endpoint (system trusted roots).'
     local ca_def="$LLM_CA_CERT"; [ "$LLM_CA_CERT" = "$TLS_DIR/ca.crt" ] && ca_def=fleet
+    [ -n "$d_url" ] && [ "$LLM_URL" = "$d_url" ] && ca_def="${d_ca:-$ca_def}"
     ask LLM_CA_IN "Model CA (fleet, a file path, or blank)" "$ca_def"
     case "$LLM_CA_IN" in
       "") LLM_CA_CERT="" ;;
@@ -137,7 +174,7 @@ node_ask_settings() {
 
   NEW_API_KEY=""
   case "$LLM_BACKEND" in openai|anthropic|litellm|gemini)
-    if ! as_root test -s "$SECRETS_DIR/llm-api.key" || [ "$KEEP" = 0 ]; then
+    if ! as_root test -s "$SECRETS_DIR/llm-api.key" || [ "$ASK_MODEL" = 1 ]; then
       while :; do
         ask_secret NEW_API_KEY "Model API key$(as_root test -s "$SECRETS_DIR/llm-api.key" && echo ' (blank keeps the current one)')"
         [ -n "$NEW_API_KEY" ] || as_root test -s "$SECRETS_DIR/llm-api.key" && break
@@ -145,43 +182,6 @@ node_ask_settings() {
       done
     fi ;;
   esac
-
-  NEW_TOKEN=""
-  if ! as_root test -s "$TLS_DIR/report-ingest.token" || [ "$KEEP" = 0 ]; then
-    while :; do
-      ask_secret NEW_TOKEN "Report-ingest token from the orchestrator$(as_root test -s "$TLS_DIR/report-ingest.token" && echo ' (blank keeps the current one)')"
-      [ -n "$NEW_TOKEN" ] || as_root test -s "$TLS_DIR/report-ingest.token" && break
-      warn "The token is required to submit reports."
-    done
-  fi
-
-  # Remediation executor: always installed, dry-run unless made live. Every
-  # action also needs an approval minted on the orchestrator with this key.
-  NEW_EXEC_KEY=""
-  if ! as_root test -s "$CONF_DIR/exec/approval.key" || [ "$KEEP" = 0 ]; then
-    while :; do
-      ask_secret NEW_EXEC_KEY "Remediation key for $NODE_ID (on the orchestrator: sudo cat /etc/agentic-fleet/exec-keys/$NODE_ID.key)$(as_root test -s "$CONF_DIR/exec/approval.key" && echo ' (blank keeps the current one)')"
-      if [ -z "$NEW_EXEC_KEY" ]; then as_root test -s "$CONF_DIR/exec/approval.key" && break
-      elif [[ "$NEW_EXEC_KEY" =~ ^[0-9a-fA-F]{64,}$ ]]; then break; fi
-      warn "The remediation key is at least 64 hex characters. Create it on the orchestrator first (its installer printed the command)."
-      NEW_EXEC_KEY=""
-    done
-  fi
-
-  DO_ENROLL=0; ENROLL_CA=""; ENROLL_PIN=""; ENROLL_SECRET=""
-  if [ "$enrolled" = no ] || [ "${REENROLL:-0}" = 1 ] || { [ "$KEEP" = 0 ] && confirm_no "Enroll this node again (new key and certificate)?"; }; then
-    DO_ENROLL=1
-    echo
-    info "Enrollment. The registration server is verified before the secret is sent: give the fleet"
-    info "CA file (ca.crt from the orchestrator) or the server fingerprint its installer printed."
-    local v; ask_required v "Fleet CA file path, or the fingerprint (sha256:AA:BB:...)"
-    if [[ "$v" =~ ^(sha256:)?([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$ || "$v" =~ ^(sha256:)?[0-9A-Fa-f]{64}$ ]]; then
-      ENROLL_PIN="sha256:${v#sha256:}"
-    elif [ -f "$v" ]; then ENROLL_CA="$(cd "$(dirname "$v")" && pwd -P)/$(basename "$v")"
-    else die "not a file and not a SHA-256 fingerprint: $v"; fi
-    ask_secret ENROLL_SECRET "Enrollment secret from the orchestrator (sudo cat /etc/agentic-fleet/enrollment.secret)"
-    [ -n "$ENROLL_SECRET" ] || die "the enrollment secret is required"
-  fi
 }
 
 node_review() {
@@ -189,8 +189,9 @@ node_review() {
   log "Review"
   info "Node host name : $NODE_ID"
   info "Orchestrator   : https://$ORCH:8773/poll (poll), https://$ORCH:8770/mcp (reports)"
-  info "Model          : $LLM_BACKEND $LLM_MODEL at $LLM_URL"
-  info "Enroll         : $([ "$DO_ENROLL" = 1 ] && echo yes || echo 'no (already enrolled)')"
+  if [ "$ASK_MODEL" = 1 ]; then info "Model          : asked after enrollment$([ "$DO_ENROLL" = 1 ] && echo " (the orchestrator's defaults are offered)")"
+  else info "Model          : $LLM_BACKEND $LLM_MODEL at $LLM_URL"; fi
+  info "Enroll         : $([ "$DO_ENROLL" = 1 ] && echo 'yes (CA, certificate, token and model defaults from the orchestrator)' || echo 'no (already enrolled)')"
   info "Node.js        : $NODE_BIN ($("$NODE_BIN" -v))"
   info "Code           : $CODE_DIR (root-owned)"
   info "Settings       : $CONF_DIR (root only)"
@@ -206,12 +207,13 @@ node_install_code() {
   local src="$1"
   log "Installing the node code in $CODE_DIR"
   as_root mkdir -p "$CODE_DIR"
-  for d in registration node-mcp node-loop node-exec; do
-    [ -d "$src/$d" ] || continue
-    as_root rm -rf "$CODE_DIR/$d"
-    as_root cp -R "$src/$d" "$CODE_DIR/$d"
-  done
-  as_root cp "$src/package.json" "$CODE_DIR/package.json"
+  # Flat, as on Windows: the subfolders of earlier installs and the previous
+  # files go (the macOS runtime/ folder stays).
+  local d
+  for d in registration node-mcp node-loop node-exec; do as_root rm -rf "$CODE_DIR/$d"; done
+  as_root find "$CODE_DIR" -maxdepth 1 -type f -delete
+  as_root cp "$src/"*.js "$src/"*.json "$CODE_DIR/"
+  [ -f "$src/pf-anchor.conf" ] && as_root cp "$src/pf-anchor.conf" "$CODE_DIR/"
   [ -f "$src/../VERSION" ] && as_root cp "$src/../VERSION" "$CODE_DIR/VERSION"
   if [ -z "$FLEET_ROOT" ]; then
     as_root chown -R 0:0 "$CODE_DIR"
@@ -219,13 +221,12 @@ node_install_code() {
   fi
 }
 
-# The executor's key, root-only (asked in node_ask_settings).
+# The executor's key, root-only. Enrollment generates it here and registers
+# it with the orchestrator, which mints approvals with it.
 node_write_exec_key() {
   as_root install -d -m 700 "$CONF_DIR/exec"
-  if [ -n "$NEW_EXEC_KEY" ]; then
-    printf '%s\n' "$NEW_EXEC_KEY" | tr 'A-F' 'a-f' | as_root tee "$CONF_DIR/exec/approval.key" >/dev/null
-  fi
-  NEW_EXEC_KEY=""
+  as_root test -s "$CONF_DIR/exec/approval.key" \
+    || die "no remediation key in $CONF_DIR/exec: re-run with --reenroll to create and register one"
   as_root chmod 600 "$CONF_DIR/exec/approval.key"
   [ -n "$FLEET_ROOT" ] || as_root chown -R 0:0 "$CONF_DIR/exec"
 }
@@ -242,7 +243,7 @@ node_write_settings() {
     echo "# Agentic Security Fleet node settings (written by the node installer; re-run it to change them)."
     echo "NODE_ID=$NODE_ID"
     echo "NODE_HOSTNAME=$NODE_ID"
-    echo "REGISTRATION_URL=https://$ORCH:8772/register"
+    echo "REGISTRATION_URL=https://$ORCH:8772"
     echo "POLL_URL=https://$ORCH:8773/poll"
     echo "REPORT_URL=https://$ORCH:8770/mcp"
     echo "POLL_INTERVAL=$POLL_INTERVAL"
@@ -260,21 +261,22 @@ node_write_settings() {
     fi
   } > "$tmp"
   as_root install -m 600 "$tmp" "$ENV_FILE"; rm -f "$tmp"
-  if [ -n "$NEW_TOKEN" ]; then printf '%s' "$NEW_TOKEN" | as_root tee "$TLS_DIR/report-ingest.token" >/dev/null; as_root chmod 600 "$TLS_DIR/report-ingest.token"; fi
   if [ -n "$NEW_API_KEY" ]; then printf '%s' "$NEW_API_KEY" | as_root tee "$SECRETS_DIR/llm-api.key" >/dev/null; as_root chmod 600 "$SECRETS_DIR/llm-api.key"; fi
-  NEW_TOKEN=""; NEW_API_KEY=""
+  NEW_API_KEY=""
 }
 
 node_enroll() {
   [ "$DO_ENROLL" = 1 ] || return 0
   log "Enrolling with the orchestrator"
-  local sf="$SECRETS_DIR/enroll.tmp" args
+  as_root mkdir -p "$CONF_DIR" "$TLS_DIR" "$SECRETS_DIR"
+  as_root chmod 700 "$TLS_DIR" "$SECRETS_DIR"
+  local sf="$SECRETS_DIR/enroll.tmp"
   printf '%s' "$ENROLL_SECRET" | as_root tee "$sf" >/dev/null; as_root chmod 600 "$sf"
   ENROLL_SECRET=""
   [ "${REENROLL:-0}" = 1 ] && as_root rm -f "$TLS_DIR/node.key"
-  args=(--url "https://$ORCH:8772/register" --secret-file "$sf" --tls-dir "$TLS_DIR" --hostname "$NODE_ID")
-  if [ -n "$ENROLL_CA" ]; then args+=(--ca "$ENROLL_CA"); else args+=(--pin "$ENROLL_PIN"); fi
-  if ! as_root "$NODE_BIN" "$CODE_DIR/registration/register-node.js" "${args[@]}"; then
+  if ! as_root "$NODE_BIN" "$CODE_DIR/register-node.js" --url "https://$ORCH:8772" \
+       --secret-file "$sf" --tls-dir "$TLS_DIR" --hostname "$NODE_ID" \
+       --exec-key-file "$CONF_DIR/exec/approval.key" --defaults-file "$CONF_DIR/model-defaults.json"; then
     as_root rm -f "$sf"; die "enrollment failed (see the message above)"
   fi
   as_root rm -f "$sf"
@@ -283,6 +285,6 @@ node_enroll() {
 
 node_check_model() {
   log "Checking the model endpoint"
-  if as_root env FLEET_NODE_ENV="$ENV_FILE" FLEET_SECRETS_DIR="$SECRETS_DIR" "$NODE_BIN" "$CODE_DIR/node-loop/check-model.js"; then :
-  else warn "Investigations will fail until the model answers; fix the settings and re-run (or: sudo node $CODE_DIR/node-loop/check-model.js)."; fi
+  if as_root env FLEET_NODE_ENV="$ENV_FILE" FLEET_SECRETS_DIR="$SECRETS_DIR" "$NODE_BIN" "$CODE_DIR/check-model.js"; then :
+  else warn "Investigations will fail until the model answers; fix the settings and re-run (or: sudo node $CODE_DIR/check-model.js)."; fi
 }

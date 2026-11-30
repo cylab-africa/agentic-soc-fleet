@@ -5,19 +5,26 @@ which ships with Windows and is patched by Windows Update. There is no Node.js,
 OpenSSL or OpenClaw on Windows nodes. Design and decisions:
 [docs/design/v0.2-node-loop.md](../../docs/design/v0.2-node-loop.md).
 
-| File | Role | Port of |
-|---|---|---|
-| `AgenticFleet.psm1` | Settings, logging, TLS to the orchestrator (fleet CA checked per request), client certificate, JSON, canonical-JSON digest, report submission, ACL helpers | `common/`, `node-mcp/report-client.js` |
-| `Register-FleetNode.ps1` | Enrollment: machine-container key, CSR, fleet CA and client certificate | `registration/register-node.js` |
-| `Start-FleetPoll.ps1` | Poll loop (scheduled task "Agentic Fleet Poll", SYSTEM) | `registration/poll-client.js` |
-| `Invoke-FleetInvestigation.ps1` | Bounded read-only investigation loop, one process per directive | replaces `openclaw agent` |
-| `FleetModel.psm1` | Model backends with tool calling (ollama, openai, anthropic, litellm, gemini) | `siem-investigator/siem_common.py` adapters |
-| `FleetTools.psm1` | The 13 read-only collection tools | the OpenClaw-era sys-guard skills' collection steps (removed) |
-| `FleetExec.psm1`, `Start-FleetExec.ps1` | Remediation executor (scheduled task "Agentic Fleet Exec", SYSTEM, 127.0.0.1:8774, dry-run by default) | `node-exec/{intent,gate,approvals,exec-core,exec-service}.js` |
-| `Send-FleetExecRequest.ps1` | Client for the executor | `node-exec/exec-client.js` |
+Each file has the same name as its Linux and macOS counterpart in
+[`transport/node/`](../node/README.md); only the extension differs. Function
+names inside the modules keep PowerShell's Verb-Noun form.
 
-`loop-spec.json` (from `transport/node-loop/`) and `policy.json` (from
-`transport/node-exec/`) are copied next to the scripts by `make-bundles.sh`.
+| File | Role | Linux and macOS (`transport/node/`) |
+|---|---|---|
+| `AgenticFleet.psm1` | Settings, logging, TLS to the orchestrator (fleet CA checked per request), client certificate, JSON, canonical-JSON digest, ACL helpers | spread over the Node.js files and `transport/common/` |
+| `register-node.ps1` | Enrollment with the orchestrator's address and the enrollment secret (proved both ways, never sent): machine-container key and CSR up; fleet CA, client certificate, report-ingest token and model defaults back; remediation key generated and registered | `register-node.js` |
+| `poll-client.ps1` | Poll loop (scheduled task "Agentic Fleet Poll", SYSTEM) | `poll-client.js` |
+| `investigate-node.ps1` | Bounded read-only investigation loop, one process per directive | `investigate-node.js` |
+| `model.psm1` | Model backends with tool calling (ollama, openai, anthropic, litellm, gemini) | `model.js` |
+| `tools-windows.psm1` | The 13 read-only collection tools | `tools-linux.js`, `tools-macos.js` (with `tools-common.js`) |
+| `report-client.psm1` | Submits a finished report to the orchestrator's report sink | `report-client.js` |
+| `exec-core.psm1` | Remediation executor core: policy gate, approval check, single-use consumption, command map | `exec-core.js` (with `intent.js`, `gate.js`, `approvals.js`) |
+| `exec-service.ps1` | Executor service (scheduled task "Agentic Fleet Exec", SYSTEM, 127.0.0.1:8774, dry-run by default) | `exec-service.js` |
+| `exec-client.ps1` | Client for the executor | `exec-client.js` |
+
+`loop-spec.json`, `policy.json` and `fleet-footprint.json` come from
+`transport/node/` (shared by both runtimes) and are copied next to the scripts
+by `make-bundles.sh`.
 
 ## Install
 
@@ -41,7 +48,9 @@ Requires .NET Framework 4.7.2 or later (Windows 10 1803+, Windows 11, Server
 | Settings | `%ProgramData%\agentic-fleet\node.json` |
 | Fleet CA, node certificate | `%ProgramData%\agentic-fleet\tls` |
 | Node private key | machine key container `agentic-fleet-node` (non-exportable) |
-| Report-ingest token, model API key | `%ProgramData%\agentic-fleet\secrets` |
+| Report-ingest token (from enrollment), model API key | `%ProgramData%\agentic-fleet\secrets` |
+| Remediation key (generated at enrollment) | `%ProgramData%\agentic-fleet\exec\approval.key` |
+| Model defaults offered at enrollment | `%ProgramData%\agentic-fleet\model-defaults.json` |
 | Directives and reports | `%ProgramData%\agentic-fleet\spool` |
 | Logs | `%ProgramData%\agentic-fleet\logs` (`poll.log`, `investigate.log`, `exec.log`) |
 

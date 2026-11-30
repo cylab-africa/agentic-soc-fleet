@@ -579,6 +579,20 @@
    "min": 1
   },
   {
+   "key": "DEPLOYMENT_CONTEXT",
+   "category": "context",
+   "type": "bool",
+   "default": true,
+   "description": "Tell the models which of the SOC's own components (this orchestrator, the SIEM AI Assistant, the fleet and its enrolled nodes) to expect, worked out from the installation and enrollment records, so their services and connections are not flagged as unexplained."
+  },
+  {
+   "key": "SOC_COMPONENTS",
+   "category": "context",
+   "type": "string",
+   "default": "",
+   "description": "Other SOC components for the deployment context, separated by ;, each a host name or IP address followed by what it is, such as 10.0.0.5 GPU model server; vpn.example.org VPN gateway."
+  },
+  {
    "key": "ABUSEIPDB_API_KEY",
    "category": "context",
    "type": "secret",

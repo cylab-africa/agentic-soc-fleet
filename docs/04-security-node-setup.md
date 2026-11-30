@@ -7,27 +7,67 @@ in one run:
   TLS (no inbound port);
 - the bounded, read-only investigation loop, with this node's model;
 - the remediation executor, dry-run unless you make it live;
-- enrollment with the orchestrator: a key made on the node, a certificate from
-  the fleet CA.
+- enrollment with the orchestrator, which needs only the orchestrator's
+  address and the enrollment secret, as a Wazuh agent needs only its
+  manager's address and password.
 
 Re-running an installer upgrades the node in place and keeps its settings,
 enrollment and secrets unless you choose to change them.
 
+## How a node works
+
+The node always connects out; the orchestrator never connects to it. Every
+five minutes the poll client sends a poll request (its addresses, MACs, the
+directives it has reported, and free slots) and the orchestrator replies with
+any directives queued for it. Each directive runs as one bounded investigation
+loop: the model chooses read-only collection tools, the loop runs them and
+records each result under a query ID, and the finished report goes to the
+orchestrator's report sink. If no report arrives by the deadline, the poll
+client submits an escalation instead, so a failure is never silent.
+
+Each process exists twice: in Node.js for Linux and macOS, and in Windows
+PowerShell 5.1 for Windows, which needs no Node.js. The table under the diagram
+names both files; the prompts and control tools come from one shared file,
+`transport/node/loop-spec.json`.
+
+The loop also tells the model what the node's own fleet software is (its
+services or scheduled tasks, paths, collection commands and connections, from
+`fleet-footprint.json`, with the orchestrator address and the enrollment time),
+so the node does not report its own install as unexplained persistence. See
+[What the AI knows about this SOC](07-operations.md#what-the-ai-knows-about-this-soc).
+
+![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
+
 ## Before you start
 
-On the orchestrator ([03-orchestrator-setup.md](03-orchestrator-setup.md), section 5):
+Have ready:
 
-1. Create this node's remediation key, named by the node's host name exactly
-   as the SIEM reports it:
+- the orchestrator's name or IP address, one its certificate lists (the
+  orchestrator installer printed them);
+- the enrollment secret (on the orchestrator:
+  `sudo cat /etc/agentic-fleet/enrollment.secret`), passed over a trusted
+  channel;
+- for a cloud model only, its API key.
 
-   ```bash
-   sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key'
-   ```
+Nothing else is copied by hand. Enrollment brings the rest from the
+orchestrator:
 
-2. Have ready: the fleet CA file (`/etc/agentic-fleet/ca/ca.crt`) or the
-   orchestrator's fingerprint, the enrollment secret, the report-ingest token,
-   the remediation key, and the node's model URL, model name and API key (if
-   the backend needs one).
+| From the orchestrator | Used for |
+|---|---|
+| Fleet CA certificate | Verifying the orchestrator on every later connection, and the fleet's Ollama TLS proxy |
+| This node's certificate (3 years), for a key made on the node | Polling and report submission over mutual TLS |
+| Report-ingest token | Submitting reports |
+| Model defaults (`/etc/agentic-fleet/node-model.env`, written by `deploy/setup-ollama-tls.sh`) | Offered as the installer's model answers |
+
+The node also generates its own remediation key and registers it with the
+orchestrator, which stores it in `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`
+for minting approvals.
+
+The enrollment secret is never sent. The node and the orchestrator each prove
+they know it (an HMAC challenge and response), and the orchestrator's proof
+names the TLS certificate the node sees, so a machine in between cannot pose
+as the orchestrator or capture the secret. A wrong secret stops enrollment
+before the node sends anything.
 
 Copy the bundle for the node's operating system from `dist/v0.2-<commit>/`
 with `SHA256SUMS`, and check its hash before unpacking.
@@ -40,17 +80,14 @@ All three installers ask the same things:
 |---|---|
 | Node host name | Exactly as the SIEM reports `host.name`; cases are routed by it |
 | Orchestrator host name or IP address | One the orchestrator certificate lists (its installer printed them) |
-| Model backend, URL, model name, model CA | `ollama`, `openai`, `litellm`, `anthropic` or `gemini`. Model CA: `fleet` for the fleet's Ollama TLS proxy, a CA file for another private CA, or blank for a public endpoint |
+| Enrollment secret | From the orchestrator; hidden prompt |
+| Model backend, URL, model name, model CA | Asked after enrollment, with the orchestrator's defaults filled in (press Enter to accept). Backends: `ollama`, `openai`, `litellm`, `anthropic` or `gemini`. Model CA: `fleet` for the fleet's Ollama TLS proxy, a CA file for another private CA, or blank for a public endpoint |
 | Model API key | Only for backends that need one |
-| Report-ingest token | From the orchestrator |
-| Remediation key | From the orchestrator; at least 64 hex characters |
-| Fleet CA file or fingerprint | The orchestrator is verified with it before the enrollment secret is sent |
-| Enrollment secret | From the orchestrator |
 
-It then shows a review, including whether the executor will be dry-run or
-live, and asks to proceed. After enrolling it checks that the model answers
-with a tool call; if not, it warns and investigations fail until the model
-settings are fixed.
+Before enrolling it shows a review, including whether the executor will be
+dry-run or live, and asks to proceed. After the model questions it checks that
+the model answers with a tool call; if not, it warns and investigations fail
+until the model settings are fixed.
 
 ## Windows
 
@@ -72,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
 
 | Option | Effect |
 |---|---|
-| `-Reenroll` | Enroll again with a new key |
+| `-Reenroll` | Enroll again: new key, certificate and remediation key |
 | `-ExecLive` / `-ExecDryRun` | Make the executor live (asks to confirm) or dry-run; re-runs keep the current mode |
 | `-Uninstall` | Remove the tasks and code; asks before deleting settings, certificates, secrets and the node key |
 
@@ -112,7 +149,7 @@ the `PATH`.
 
 | Option | Effect |
 |---|---|
-| `--reenroll` | Enroll again with a new key |
+| `--reenroll` | Enroll again: new key, certificate and remediation key |
 | `--update-node` | Move the NodeSource repository to the newest LTS major |
 | `--exec-live` / `--exec-dry-run` | Executor mode, as on Windows |
 | `--uninstall` | Remove the services and code; asks before deleting settings and reports. Node.js and the NodeSource repository stay |
@@ -148,7 +185,7 @@ the Mac is left alone and unused.
 
 | Option | Effect |
 |---|---|
-| `--reenroll` | Enroll again with a new key |
+| `--reenroll` | Enroll again: new key, certificate and remediation key |
 | `--update-node` | Install the newest Node.js LTS and remove the old runtime |
 | `--exec-live` / `--exec-dry-run` | Executor mode, as on Windows |
 | `--uninstall` | Remove the LaunchDaemons and code; asks before deleting settings, reports and logs |
@@ -196,10 +233,17 @@ the command).
 
 ## Re-enroll, move or remove a node
 
-- **New key or orchestrator:** re-run with `--reenroll` (`-Reenroll`).
-- **A new orchestrator install** (new fleet CA): re-run the installer, answer
-  No to keeping the settings, and enroll again with the new CA, secret, token
-  and remediation key.
+- **New keys:** re-run with `--reenroll` (`-Reenroll`).
+- **Another orchestrator, or a new orchestrator install** (new fleet CA):
+  re-run the installer, answer No to keeping the settings, give the new
+  address, and enroll again with its enrollment secret.
+- **Renamed host or new address:** nothing to do. The node reports its current
+  name and addresses on each poll, and cases reach it by its machine ID (the
+  SIEM's `host.id`), so it keeps its node ID and its cases. Re-enrolling under
+  the new name also keeps the node ID (it is found by machine ID).
+- **Cloned VM:** give the clone its own machine ID before installing (Linux:
+  `sudo rm /etc/machine-id && sudo systemd-machine-id-setup`; Windows: Sysprep).
+  Cases for a machine ID two nodes report are not routed.
 - **Remove:** `--uninstall` (`-Uninstall`).
 
 There is no upgrade from v0.1 nodes: the installers offer to remove the old

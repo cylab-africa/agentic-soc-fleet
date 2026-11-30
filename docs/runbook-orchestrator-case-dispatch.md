@@ -121,6 +121,8 @@ warning for the test.
 | Fleet → **Send directive** (orchestrator with nodes) | **Preview** shows the exact directive text; **Queue directive** shows its task ID. The Fleet ledger shows an `enqueue` entry with `"by":"<user>"`; the node reports under that task ID in Node reports |
 | Case → **Send to node** (shown only when the case host is an enrolled node) | As above, with the case's title and report in an untrusted-data block; the node's finding is posted to the case as a comment by `svc-fleet-report-sink` |
 | Case → **Comment**, then **Close case** | The preview says whether the attached alerts will be closed too (alert status sync). In Kibana the comment and closure are by your own user |
+| Triage report → **Investigate this report**, confirm | The run page shows "Investigate one report (<host>)" and `investigate.py -v --report <id>` output; an investigation report appears under Investigations |
+| Node report with no case → **Open case…**, choose a severity, **Open case** | The preview shows the title, severity and tags; afterwards the report shows the case, opened by you. In Kibana the case is by your user, tagged `source:node-report`. **Open case…** no longer appears on that report |
 | Run analysis during the hourly job | The run ends as `skipped` ("a scheduled run held the investigator's lock") |
 | Run analysis, analyst without that privilege | Buttons disabled; "Your Elastic role does not permit starting runs" |
 | Sign out | Back to sign-in; `journalctl -u soc-assistant` shows "session key … invalidated", or "not invalidated … expires at" if the role lacks `manage_own_api_key` |
@@ -168,7 +170,7 @@ interval) and asks once whether to keep them; the answers are recorded in
 `/etc/agentic-fleet/orchestrator.env` for the next run. It keeps the
 fleet CA, the enrollment secret, the report-ingest token, the queue, the ledger
 and the enrolled nodes, and asks before issuing a new orchestrator certificate
-(answer No, or nodes enrolled with `--pin` need the new fingerprint). It offers
+(enrolled nodes accept a new one: they check it against the fleet CA). It offers
 to run the investigator's installer again and updates the SIEM AI Assistant if
 you answer yes to it.
 
@@ -179,7 +181,7 @@ stops, disables and deletes the `openclaw-*` fleet units and moves
 `/etc/openclaw`, `/var/lib/openclaw`, `/opt/openclaw-mint`, `~/openclaw-v02` and
 `~/openclaw-report-sink` aside to `<dir>.removed-<time>`; then it installs
 fresh, with a new fleet CA, enrollment secret and report-ingest token. Every
-node enrolls again with the new CA, secret and token. Delete the
+node enrolls again with the new enrollment secret. Delete the
 `*.removed-<time>` directories once the new install works (the old CA key is in
 `/etc/openclaw.removed-<time>/ca`).
 

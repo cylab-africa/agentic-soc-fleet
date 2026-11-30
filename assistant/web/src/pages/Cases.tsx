@@ -138,7 +138,7 @@ function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => voi
         <div className="actions">
           <button type="button" onClick={() => start('comment')}>Comment</button>
           {!closed && <button type="button" onClick={() => start('close')}>Close case</button>}
-          {node && <a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(node)}/${encodeURIComponent(c.id)}`}>Send to node {node}</a>}
+          {node && <a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(node.node_uid)}/${encodeURIComponent(c.id)}`}>Send to node {node.name}</a>}
         </div>
       )}
       {mode && !preview && (

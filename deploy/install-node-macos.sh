@@ -3,7 +3,7 @@
 # v0.2 node on macOS.
 #
 # No OpenClaw: each directive runs through the bounded, read-only
-# investigation loop (transport/node-loop/, macOS tools). The script:
+# investigation loop (transport/node/, macOS tools). The script:
 #   - installs Node.js itself: the current LTS release's official macOS
 #     tarball from nodejs.org, checked against its SHASUMS256.txt and its
 #     Apple code signature, into /opt/agentic-fleet/runtime (root-owned). No
@@ -11,8 +11,11 @@
 #   - copies the node code to /opt/agentic-fleet (root-owned);
 #   - keeps settings, certificates and secrets in /etc/agentic-fleet (root
 #     only) and directives and reports in /var/db/agentic-fleet/spool;
-#   - enrolls the node (the server is verified by the fleet CA or its
-#     fingerprint before the secret is sent);
+#   - enrolls the node with only the orchestrator's address and the enrollment
+#     secret (key and CSR made here; the secret proves each side to the other
+#     and is never sent). Enrollment brings the fleet CA, the node certificate,
+#     the report-ingest token and the model defaults, and registers the
+#     remediation key generated here;
 #   - installs the LaunchDaemon agentic-fleet.poll-client (root, starts at
 #     boot, restarts if it stops), logging to /Library/Logs/agentic-fleet;
 #   - installs the remediation executor (LaunchDaemon agentic-fleet.exec,
@@ -79,7 +82,7 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
-[ -f "$SRC/node-loop/tools-macos.js" ] || die "the bundle is incomplete ($SRC/node-loop missing): unpack macos-node.tgz and run from it"
+[ -f "$SRC/tools-macos.js" ] || die "the bundle is incomplete ($SRC/tools-macos.js missing): unpack macos-node.tgz and run from it"
 log "Agentic Security Fleet v0.2 - macOS node installer"
 
 # ------------------------------------------------------------------ Node.js
@@ -168,9 +171,10 @@ node_review "LaunchDaemon $LABEL"
 [ -z "$FLEET_ROOT" ] && [ ! -d /opt ] && as_root install -d -m 755 -o root -g wheel /opt
 node_install_code "$SRC"
 [ -z "$FLEET_ROOT" ] && as_root chown -R root:wheel "$CODE_DIR"
+node_enroll
+node_ask_model
 node_write_settings
 node_write_exec_key
-node_enroll
 node_check_model
 
 # ------------------------------------------------------------------ LaunchDaemon
@@ -188,7 +192,7 @@ cat > "$tmp" <<EOF
   <key>ProgramArguments</key>
   <array>
     <string>$(xml "$NODE_BIN")</string>
-    <string>$(xml "$CODE_DIR/registration/poll-client.js")</string>
+    <string>$(xml "$CODE_DIR/poll-client.js")</string>
     <string>--url</string><string>$(xml "$POLL_URL_V")</string>
     <string>--tls-dir</string><string>$(xml "$TLS_DIR")</string>
     <string>--spool</string><string>$(xml "$SPOOL_DIR")</string>
@@ -226,12 +230,12 @@ if [ "$DRY" != 1 ]; then
 fi
 
 # ------------------------------------------------------------------ remediation executor
-# Same governed executor as Linux and Windows (transport/node-exec): the policy
+# Same governed executor as Linux and Windows (transport/node): the policy
 # gate, an HMAC approval bound to the exact intent and minted on the
 # orchestrator with this node's key, single use, then a fixed argv. Dry-run
 # unless live.
 log "Remediation executor ($([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run))"
-[ -f "$CODE_DIR/node-exec/exec-service.js" ] && [ -f "$CODE_DIR/node-exec/pf-anchor.conf" ] || die "the bundle has no node-exec: unpack the current macos-node.tgz"
+[ -f "$CODE_DIR/exec-service.js" ] && [ -f "$CODE_DIR/pf-anchor.conf" ] || die "the bundle has no exec-service.js or pf-anchor.conf: unpack the current macos-node.tgz"
 grep -q '^anchor "com.apple/\*"' "$FLEET_ROOT/etc/pf.conf" 2>/dev/null || [ -n "$FLEET_ROOT" ] \
   || warn "/etc/pf.conf has no 'anchor \"com.apple/*\"' line: block_ip rules would load but not apply"
 as_root install -d -m 700 "$EXEC_DB_DIR"
@@ -248,12 +252,12 @@ cat > "$tmp" <<EOF
 <key>ProgramArguments</key>
 <array>
   <string>$(xml "$NODE_BIN")</string>
-  <string>$(xml "$CODE_DIR/node-exec/exec-service.js")</string>
+  <string>$(xml "$CODE_DIR/exec-service.js")</string>
 </array>
 <key>EnvironmentVariables</key>
 <dict>
   <key>EXEC_LIVE</key><string>$EXEC_MODE</string>
-  <key>EXEC_POLICY</key><string>$(xml "$CODE_DIR/node-exec/policy.json")</string>
+  <key>EXEC_POLICY</key><string>$(xml "$CODE_DIR/policy.json")</string>
   <key>EXEC_KEY_FILE</key><string>$(xml "$EXEC_KEY_DIR/approval.key")</string>
   <key>EXEC_DB</key><string>$(xml "$EXEC_DB_DIR/remediation.db")</string>
   <key>EXEC_LISTEN</key><string>$(xml "$EXEC_SOCK")</string>
@@ -266,7 +270,7 @@ cat > "$tmp" <<EOF
 <key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>30</integer>
 <key>Umask</key><integer>63</integer>
-<key>WorkingDirectory</key><string>$(xml "$CODE_DIR/node-exec")</string>
+<key>WorkingDirectory</key><string>$(xml "$CODE_DIR")</string>
 <key>StandardOutPath</key><string>$(xml "$LOG_DIR/exec.log")</string>
 <key>StandardErrorPath</key><string>$(xml "$LOG_DIR/exec.log")</string>
 </dict>
@@ -288,8 +292,8 @@ log "macOS node install complete."
 info "Logs     : $LOG_DIR/poll.log  (each investigation also leaves a .log in $SPOOL_DIR)"
 info "Reports  : $SPOOL_DIR"
 info "Settings : $ENV_FILE (re-run this installer to change them)"
-info "Model    : sudo $NODE_BIN $CODE_DIR/node-loop/check-model.js"
+info "Model    : sudo $NODE_BIN $CODE_DIR/check-model.js"
 info "Optional : give $NODE_BIN Full Disk Access (System Settings > Privacy & Security) for protected folders."
 info "On the orchestrator, the node appears under $NODE_ID in the Fleet tab of the SIEM AI Assistant."
 info "Executor : $([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run), log $LOG_DIR/exec.log; send an approved request (as an administrator):"
-info "           $NODE_BIN $CODE_DIR/node-exec/exec-client.js --request <file>"
+info "           $NODE_BIN $CODE_DIR/exec-client.js --request <file>"

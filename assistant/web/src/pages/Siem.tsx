@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { SiemDoc } from '../api';
+import { ApiError, post, type RunIndex, type RunStatus, type SiemDoc } from '../api';
 import { Badge, ErrorBox, Loading, Section, Time, Untrusted, useApi } from '../ui';
 
 const PAGE_SIZES = [10, 20, 50, 100];
@@ -107,6 +107,7 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
           <dt>Verdict</dt><dd><Badge value={s(data.verdict)} kind="verdict" /> {s(data.confidence)}</dd>
           {c?.id && <><dt>Case</dt><dd><a href={`#/cases/${encodeURIComponent(c.id)}`}>open case</a></dd></>}
         </dl>
+        {kind === 'triage' && <InvestigateReport id={id} hostName={host(data)} />}
       </Section>
       <Section title="Report">
         <Untrusted text={s(data.report_markdown) || s(data.summary)} label="AI report (quotes SIEM data), shown as plain text" />
@@ -118,5 +119,45 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
         </details>
       </Section>
     </>
+  );
+}
+
+// Investigate one triage report now: the same as investigate.py --report,
+// whatever the report's verdict, confidence or the hourly checkpoint. The run
+// happens in the run service, under the investigator's own account.
+function InvestigateReport({ id, hostName }: { id: string; hostName: string }) {
+  const runs = useApi<RunIndex>('/api/runs');
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<ApiError | null>(null);
+  const r = runs.data;
+  if (!r) return null;
+  const start = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const run = await post<RunStatus>('/api/runs', { job: 'report', report_id: id });
+      window.location.hash = `#/run/${encodeURIComponent(run.id)}`;
+    } catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); setConfirm(false); runs.reload(); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="report-action">
+      <ErrorBox error={err} />
+      {!r.enabled ? <p className="muted small">{r.reason}</p>
+        : !r.can_run ? <p className="muted small">Investigating a report on demand requires {r.required}.</p>
+        : confirm ? (
+          <div className="confirm">
+            <p className="small">Runs <span className="mono">investigate.py -v --report {id}</span> as the investigator's account:
+              it investigates this report on {hostName} whatever its verdict, confidence or the hourly checkpoint, and opens or
+              updates a Kibana case if the result calls for one. The run is recorded under your name.</p>
+            <button type="button" disabled={busy} onClick={start}>{busy ? 'Starting…' : 'Investigate now'}</button>
+            <button type="button" className="secondary" onClick={() => setConfirm(false)}>Cancel</button>
+          </div>
+        ) : (
+          <button type="button" disabled={r.busy} onClick={() => setConfirm(true)}
+                  title={r.busy ? 'A run is already queued or in progress' : undefined}>Investigate this report</button>
+        )}
+      {r.enabled && r.can_run && r.busy && !confirm && <span className="muted small"> A run is already queued or in progress.</span>}
+    </div>
   );
 }

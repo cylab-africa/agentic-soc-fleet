@@ -19,6 +19,135 @@ certificates (3-year default), outbound polling that removes inbound listeners
 from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routing.
 
 ### Added
+- **Cases routed by node identity** (2026-11-30). The case dispatcher now finds
+  a case's node by the alerts' `host.id` (the machine ID Elastic Agent reports),
+  which nodes report at enrollment (Linux `/etc/machine-id`, Windows
+  `MachineGuid`, macOS hardware UUID; new `transport/node/host-id.js`), so a host
+  renamed by its administrator or given a new DHCP lease keeps getting its
+  cases. Names are the fallback (every name the node has had, without case;
+  nodes now report their current name on each poll), refused when the alerts'
+  `host.id` belongs to another machine. A machine ID two nodes report (a cloned
+  image) routes nothing. The machine ID is pinned at enrollment: a poll that
+  reports another one is ledgered (`host-id-mismatch`) and not adopted; nodes
+  enrolled earlier adopt theirs on their first poll with a new client.
+  Re-enrollment finds the node by machine ID first, so a renamed host keeps its
+  node ID. New `bindings` columns (`host_id`, `host_id_reported`,
+  `current_hostname`, `names`, added automatically) and ledger events `rename`
+  and `host-id`. `HOST_NODE_OVERRIDES` accepts a node ID. The assistant sends
+  directives by node ID and its Fleet tab shows machine IDs, earlier names and
+  identity warnings; the deployment context knows a node's earlier names.
+- **Remote nodes and fleet networks** (2026-11-30). The fleet's firewall scope
+  is now a list of networks (`FLEET_SUBNET_CIDR`, comma-separated; a single
+  value still works), so nodes can connect from several LANs or, remotely,
+  through a TCP pass-through proxy over a VPN (docs/03-orchestrator-setup.md,
+  "Remote nodes"). New root command `agentic-fleet-firewall`
+  (`show`, `set`, `add`, `remove`, `check`), installed in `/usr/local/sbin` and
+  used by the installer, changes the list after install and makes the ufw rules
+  on tcp 8770 and 8772-8773 match it. The installer and the command now warn
+  when ufw is off (its rules were saved but not enforced, and the old
+  "ufw rule not applied" warning never fired); the assistant's port warns the
+  same way. New installer answer "Other names" (`ORCHESTRATOR_EXTRA_NAMES`) adds
+  names, such as a proxy's DNS name, to the orchestrator certificate; an upgrade
+  offers a new certificate when a name is missing. The assistant's Fleet tab
+  shows the networks, their rules and whether ufw is on (read-only). Enrollment
+  no longer records the connection's source address in node certificates or
+  bindings (behind NAT, a proxy or a VPN it is the gateway's). The deployment
+  context recognizes a node by address only when the address is inside a fleet
+  network and reported by no other host, so remote nodes' home addresses
+  (192.168.1.x) cannot label an unrelated host. `setup-ollama-tls.sh local`
+  allows every fleet network. On an upgrade that keeps the installed settings,
+  the installer still asks for the fleet networks and other names on their own.
+- **Deployment context** (2026-11-30). Triage, investigation, Chat and the node
+  loops are told which of the SOC's own components to expect, so the fleet's
+  own services, scheduled tasks and connections are no longer reported as
+  unexplained persistence (both the node and the investigator had flagged a
+  fresh node install as suspicious). Worked out at the start of each run from
+  the orchestrator's installer answers, the assistant's settings, the
+  investigator's `.env`, the fleet's enrollment records (`fleet.db`, read-only)
+  and the new `transport/node/fleet-footprint.json` (what the installers create
+  per platform; installed as `/etc/agentic-fleet/fleet-footprint.json` and with
+  the node code), so it cannot go stale. Nodes describe their own fleet software
+  from the same list, their settings and their certificate's issue time; no
+  protocol change. The rules keep path, time, account and command line in play,
+  so fleet-named items on a host that never enrolled stay suspicious. New
+  settings `DEPLOYMENT_CONTEXT` (default on) and `SOC_COMPONENTS` (other SOC
+  hosts, such as a model server); `investigate.py --deployment-context [HOST]`
+  prints what the models see; case reports gain a **Deployment context**
+  section when the host is a SOC component.
+- **SIEM AI Assistant: Investigate this report** (2026-11-30). A triage
+  report page offers **Investigate this report**: a Run analysis run of the new
+  job `report`, `investigate.py -v --report <id>`, recorded under the analyst's
+  name. It investigates that report whatever its verdict, confidence or the
+  hourly checkpoint. The report ID is read with the analyst's key first and
+  checked against `[A-Za-z0-9_-]{1,128}` by both the backend and
+  `pipeline_runner.py`, which passes it as its own argument.
+- **SIEM AI Assistant: Open case from a node report** (2026-11-30). A node
+  report with no case has **Open case…**: a preview of the exact case, then a
+  Kibana case created with the analyst's own key (title "Node investigation:
+  <verdict> on <node>", the report as description, tags `ai-investigation`,
+  `host:`, `verdict:` and `source:node-report`, severity from the node verdict
+  or chosen by the analyst). The case is linked to the report
+  (`REPORT_CASES_FILE`), so a report gets one case at most. Requires
+  `ASSISTANT_RUN_PRIVILEGES`.
+- **Linux and macOS node files in one folder, as on Windows** (2026-11-30).
+  Every file a Linux or macOS node runs moved from `transport/registration/`,
+  `transport/node-loop/`, `transport/node-mcp/` and `transport/node-exec/` to
+  `transport/node/`, beside `transport/windows/`, with the same base names
+  (`poll-client.js` / `poll-client.ps1` and so on). Nodes install them flat in
+  `/opt/agentic-fleet/` (for example `/opt/agentic-fleet/poll-client.js`), as
+  Windows does in `%ProgramFiles%\agentic-fleet\`; re-running a node installer
+  removes the old subfolders and rewrites the service units and LaunchDaemons.
+  `loop-spec.json`, `policy.json` and `mint-approval.js` (orchestrator only)
+  are in `transport/node/` too. Orchestrator-side registration and poll
+  servers stay in `transport/registration/`.
+- **Windows node files renamed to match their Node.js counterparts**
+  (2026-11-30), so each process has one name on every node:
+  `register-node.ps1` (was `Register-FleetNode.ps1`), `poll-client.ps1`
+  (`Start-FleetPoll.ps1`), `investigate-node.ps1`
+  (`Invoke-FleetInvestigation.ps1`), `tools-windows.psm1` (`FleetTools.psm1`),
+  `model.psm1` (`FleetModel.psm1`), `exec-service.ps1` (`Start-FleetExec.ps1`),
+  `exec-client.ps1` (`Send-FleetExecRequest.ps1`) and `exec-core.psm1`
+  (`FleetExec.psm1`). Report submission moved from `AgenticFleet.psm1` to
+  `report-client.psm1`. Function names inside the modules keep PowerShell's
+  Verb-Noun form. Re-running the Windows installer removes the old files and
+  points the scheduled tasks at the new ones.
+- **Node enrollment needs only the orchestrator's address and the enrollment
+  secret, as a Wazuh agent does** (2026-11-30). Nodes no longer need the fleet
+  CA file or fingerprint, the report-ingest token or a remediation key copied
+  by hand.
+  - The secret authenticates both ends and is never sent: `POST /enroll/hello`
+    returns the fleet CA and an HMAC proof of the secret bound to both sides'
+    nonces, the CA and the server's TLS certificate; the node checks it against
+    the certificate it saw (a relay with its own certificate fails), then
+    `POST /register` over TLS verified against that CA carries the CSR and the
+    node's own proof. Nonces are single-use and expire after five minutes.
+  - Enrollment returns the report-ingest token and the model defaults
+    (`/etc/agentic-fleet/node-model.env`, written by `setup-ollama-tls.sh`,
+    new `--model` option); node installers ask for the model after enrolling,
+    with the orchestrator's values filled in.
+  - Each node generates its remediation key at enrollment and sends it with
+    the CSR. The registration service drops it in
+    `/var/lib/agentic-fleet/exec-keys-incoming`; a new root-owned path unit
+    (`agentic-fleet-exec-keys.path`, `import-exec-keys.sh`) checks it and moves
+    it to `/etc/agentic-fleet/exec-keys/<host>.key`. Re-enrolling replaces it.
+  - Installer prompts removed: fleet CA file or fingerprint, report-ingest
+    token, remediation key (Linux, macOS and Windows). `register-node.js`
+    `--ca`/`--pin` and `register-node.ps1` `-CaFile`/`-Pin` are gone.
+  - The registration server refuses an enrollment secret shorter than 32
+    characters (the hello reply could otherwise be guessed offline), and host
+    names must start with a letter or digit.
+  - Rotating the report-ingest token or a remediation key now means
+    re-enrolling the node (`--reenroll`, `-Reenroll`).
+  - Tested on macOS against a local registration server: Node.js and
+    PowerShell 7 clients, wrong secret, relay with its own certificate, forged
+    and replayed proofs, a name the certificate does not list, the key
+    importer, and a dry run of the macOS installer. Not yet run on Windows
+    PowerShell 5.1 or on the orchestrator itself.
+- **Security node loop data flow diagram** in chapter 4 ("How a node
+  works"): `docs/figures/Security_Node_Investigation_Loop_Data_Flow.png`, its
+  `.svg`, and the script that draws it (`make_node_loop_dfd.py`). A table
+  names each process's Node.js file (Linux, macOS) and PowerShell file
+  (Windows).
 - **Windows node rewritten in PowerShell; OpenClaw replaced by a bounded
   investigation loop** (in progress, 2026-11-29). Design:
   [`docs/design/v0.2-node-loop.md`](docs/design/v0.2-node-loop.md).
@@ -443,6 +572,17 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   (see Added).
 
 ### Fixed
+- **Investigator: host context left out of the prompts when Fleet context is
+  off.** With `FLEET_HOST_CONTEXT=false`, triage still sent
+  `"host_context": "unavailable (Fleet could not be read)"` and both stages
+  described host context in their instructions, which read as a Fleet
+  failure. Both prompts and the triage data now include it only when Fleet
+  context is on.
+- **Investigator installer: Fleet access is always plain Fleet `read`.** On
+  paid licenses it requested the sub-feature privileges `minimal_read`,
+  `agents_read` and `agent_policies_read`, whose names are fixed in the script
+  and can change between Kibana versions. Every license now gets Fleet
+  `read` (read-only for all of Fleet), as Basic already did.
 - **Orchestrator installer stopped silently at "Fleet settings"** (exit 2) when
   fleet dispatch was added to an investigator-only host. Reading the old
   dispatch interval ran `sed` on the case-dispatch timer, which does not exist

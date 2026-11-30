@@ -1,6 +1,6 @@
-# FleetExec.psm1 - governed remediation for the Windows node (v0.2, recs #1-#3).
+# exec-core.psm1 - governed remediation for the Windows node (v0.2, recs #1-#3).
 #
-# PowerShell port of transport/node-exec/{intent,gate,approvals,exec-core}.js,
+# PowerShell port of transport/node/{intent,gate,approvals,exec-core}.js,
 # using the same policy.json. For one {intent, approval} request it:
 #   1. adjudicates the structured intent against policy.json (DENY and ASK
 #      never auto-execute; an invalid intent is DENY);

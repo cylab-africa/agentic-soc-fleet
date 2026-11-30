@@ -20,8 +20,10 @@
 #          tar -xzf ollama-tls-gpu01.example.lan.tgz
 #          ./ollama-tls-gpu01.example.lan/setup-ollama-tls.sh remote --allow 10.0.0.0/24
 #
-# Then point nodes at it: LLM_BACKEND=ollama, LLM_URL=https://<name>:<port>,
-# LLM_CA_CERT=the fleet CA (Windows installer: answer "fleet").
+# On the orchestrator (local and issue), the script also writes the model
+# defaults that enrollment gives every node (/etc/agentic-fleet/node-model.env):
+# LLM_BACKEND=ollama, LLM_URL=https://<name>:<port>, LLM_CA_CERT=fleet and the
+# model name. Node installers offer them; an operator can still change them.
 #
 # Options:
 #   --port N        proxy port (default 11443)
@@ -38,13 +40,17 @@
 #                   script's directory)
 #   --ollama URL    upstream Ollama (default http://127.0.0.1:11434)
 #   --days N        certificate validity (default 1095)
+#   --model NAME    local, issue: the model nodes use (default: the SIEM AI
+#                   investigator's LLM_MODEL when it uses Ollama)
 #
 #   check --url https://host:11443 --ca ca.crt   test the proxy from any host
 set -euo pipefail
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 PORT=11443; DAYS=1095; OUT=""; BUNDLE=""; UPSTREAM="http://127.0.0.1:11434"; URL=""; CHECK_CA=""
-ALLOW=(); NAMES=(); IPS=()
+ALLOW=(); NAMES=(); IPS=(); MODEL=""
+NODE_MODEL="${FLEET_NODE_MODEL:-/etc/agentic-fleet/node-model.env}"
+INVESTIGATOR_ENV="${INVESTIGATOR_DIR:-/opt/siem_ai_investigator}/.env"
 CA_DIR="${FLEET_CA_DIR:-/etc/agentic-fleet/ca}"
 ORCH_CRT="${FLEET_ORCH_CRT:-/etc/agentic-fleet/mcp-tls/orchestrator.crt}"
 SETTINGS="${FLEET_SETTINGS:-/etc/agentic-fleet/orchestrator.env}"
@@ -69,6 +75,7 @@ while [ $# -gt 0 ]; do
     --days)   DAYS="${2:?}"; shift 2 ;;
     --url)    URL="${2:?}"; shift 2 ;;
     --ca)     CHECK_CA="${2:?}"; shift 2 ;;
+    --model)  MODEL="${2:?}"; shift 2 ;;
     -h|--help) usage 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
@@ -216,11 +223,31 @@ test_proxy() {
   fi
 }
 
+# The model defaults enrollment gives nodes. No secrets: readable by the
+# registration service.
+write_node_model() {
+  local url="$1" m="$MODEL"
+  if [ -z "$m" ] && $SUDO test -f "$INVESTIGATOR_ENV" \
+     && [ "$($SUDO sed -n 's/^LLM_BACKEND=//p' "$INVESTIGATOR_ENV" | tail -1 | tr -d "\"'")" = ollama ]; then
+    m="$($SUDO sed -n 's/^LLM_MODEL=//p' "$INVESTIGATOR_ENV" | tail -1 | tr -d "\"'" || true)"
+  fi
+  [[ -z "$m" || "$m" =~ ^[A-Za-z0-9._:/-]{1,200}$ ]] || die "not a model name: $m"
+  printf '%s\n' "# Model defaults that enrollment gives security nodes (deploy/setup-ollama-tls.sh)." \
+    "# Node installers offer them. No secrets here; edit for another endpoint." \
+    "LLM_BACKEND=ollama" "LLM_URL=$url" "LLM_MODEL=$m" "LLM_CA_CERT=fleet" \
+    | $SUDO tee "$NODE_MODEL.new" >/dev/null
+  $SUDO chmod 644 "$NODE_MODEL.new"; $SUDO mv "$NODE_MODEL.new" "$NODE_MODEL"
+  info "node model defaults: $url${m:+, model $m} -> $NODE_MODEL (offered to nodes at enrollment)"
+  [ -n "$m" ] || warn "no model name known: nodes will be asked for one. Re-run with --model <name> to set it."
+}
+
 summary() {
   local host="$1"
   cat <<EOF
 
-Point nodes at it:
+Nodes enrolled from now on are offered these settings (node-model.env on the
+orchestrator). Nodes enrolled earlier: re-run their installer and answer No to
+keeping the settings, or set them by hand:
     LLM_BACKEND = ollama
     LLM_URL     = https://$host:$PORT
     LLM_MODEL   = the model pulled on that server (ollama list), e.g. gemma4:31b
@@ -244,7 +271,7 @@ case "$CMD" in
     fi
     if [ ${#ALLOW[@]} -eq 0 ]; then
       s="$($SUDO sed -n 's/^FLEET_SUBNET_CIDR=//p' "$SETTINGS" 2>/dev/null | tail -1 | tr -d '"' || true)"
-      [ -n "$s" ] && ALLOW=("$s")
+      [ -n "$s" ] && IFS=', ' read -r -a ALLOW <<<"$s"   # every fleet network (comma-separated)
     fi
     [ ${#ALLOW[@]} -gt 0 ] || die "no fleet subnet saved in $SETTINGS: pass --allow <fleet subnet CIDR>"
     log "Proxy certificate for: ${NAMES[*]+${NAMES[*]}} ${IPS[*]+${IPS[*]}}"
@@ -255,6 +282,7 @@ case "$CMD" in
     check_ollama_bind
     host="${NAMES[0]:-${IPS[0]}}"
     test_proxy "https://$host:$PORT" "$CA_DIR/ca.crt"
+    write_node_model "https://$host:$PORT"
     summary "$host"
     ;;
   issue)
@@ -269,6 +297,7 @@ case "$CMD" in
     (umask 077; tar -czf "$OUT" -C "$work" "ollama-tls-$label")
     chmod 600 "$OUT"
     log "Wrote $OUT (private key inside: mode 600)"
+    write_node_model "https://$label:$PORT"
     cat <<EOF
     Copy it to the GPU server over a trusted channel and delete it here afterwards, e.g.:
       scp $OUT <admin>@$label:

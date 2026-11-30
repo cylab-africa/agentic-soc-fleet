@@ -2,10 +2,10 @@
 <#
 .SYNOPSIS
   Hand an orchestrator-minted remediation request to the local executor
-  service (port of transport/node-exec/exec-client.js). Holds no key.
+  service (port of transport/node/exec-client.js). Holds no key.
 
 .EXAMPLE
-  .\Send-FleetExecRequest.ps1 -Request .\request.json
+  .\exec-client.ps1 -Request .\request.json
   # request.json = {"intent":{...},"approval":"<hex>"} from mint-approval.js
 
 .NOTES

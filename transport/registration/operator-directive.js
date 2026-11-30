@@ -4,9 +4,13 @@
 // analyst's request. Reads one JSON request on stdin and prints one JSON
 // result, so nothing the analyst typed passes through a shell or argv:
 //
-//   {"hostname": "web01", "analyst": "jdoe", "objective": "...",
+//   {"node": "node-0123abcd4567", "analyst": "jdoe", "objective": "...",
 //    "ttl_hours": 24, "dry_run": true|false,
 //    "case": {"id", "title", "host", "excerpt"} | null}
+//
+// node: the node ID (the Fleet tab and the case view send it). A name is
+// still accepted ("hostname", or a "node" that is not a node ID) and resolved
+// against every name the node has had; an ambiguous name is refused.
 //
 // dry_run: returns the exact directive text and target without queueing it
 // (the assistant's preview). Otherwise the directive is queued under task ID
@@ -22,7 +26,7 @@
 
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { openState, findBindingByHostname, enqueueDirective, queueDepth, ledgerAppend,
+import { openState, resolveNode, enqueueDirective, queueDepth, ledgerAppend,
          ensureCaseTables, exportCaseTasks } from '../common/state.js';
 
 const out = (o, code = 0) => { process.stdout.write(JSON.stringify(o) + '\n'); process.exit(code); };
@@ -31,21 +35,27 @@ const one = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0,
 let req;
 try { req = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { out({ ok: false, error: 'invalid request' }, 2); }
 
-const hostname = one(req.hostname, 253);
+const target = one(req.node || req.hostname, 253);
 const analyst = one(req.analyst, 128).replace(/[^\w.@-]/g, '?');
 const objective = String(req.objective ?? '').replace(/\r/g, '').trim();
 const ttl = Number(req.ttl_hours ?? 24);
 const kase = req.case && typeof req.case === 'object' ? req.case : null;
-if (!hostname || !analyst) out({ ok: false, error: 'hostname and analyst are required' }, 1);
+if (!target || !analyst) out({ ok: false, error: 'node and analyst are required' }, 1);
 if (objective.length < 10 || objective.length > 4000)
   out({ ok: false, error: 'Describe what the node should investigate (10 to 4,000 characters).' }, 1);
 if (!(ttl >= 1 && ttl <= 168)) out({ ok: false, error: 'The expiry must be 1 to 168 hours.' }, 1);
 if (kase && !/^[A-Za-z0-9_-]{1,64}$/.test(String(kase.id || ''))) out({ ok: false, error: 'invalid case id' }, 1);
 
 const db = openState();
-const uid = findBindingByHostname(db, hostname);
-if (!uid) out({ ok: false, error: `${hostname} is not an enrolled node.` }, 1);
-const node = db.prepare('SELECT hostname, last_seen FROM bindings WHERE node_uid = ?').get(uid);
+let uid = db.prepare('SELECT node_uid FROM bindings WHERE node_uid = ?').get(target)?.node_uid;
+if (!uid) {
+  const r = resolveNode(db, { names: [target] });
+  if (r.error) out({ ok: false, error: `${target}: ${r.error}.` }, 1);
+  uid = r.uid;
+}
+const row = db.prepare('SELECT hostname, current_hostname, last_seen FROM bindings WHERE node_uid = ?').get(uid);
+// The name the host has now; the task ID and messages use it
+const node = { hostname: row.current_hostname || row.hostname, last_seen: row.last_seen };
 
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 const taskId = `op-${node.hostname}-${stamp}-${randomBytes(2).toString('hex')}`.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 128);

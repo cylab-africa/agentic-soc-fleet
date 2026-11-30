@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "_comment": "What the fleet's own installers create, per platform: the deployment context given to the AI (siem-investigator/siem_common.py on the orchestrator, investigate-node.js and investigate-node.ps1 on nodes), so the fleet's own services are recognized as expected rather than flagged as unexplained persistence. Keep it in step with deploy/install-node-*.sh, deploy/install-node-windows.ps1 and deploy/lib/fleet.sh. Installed with the node code and as /etc/agentic-fleet/fleet-footprint.json on the orchestrator.",
+  "ports": {
+    "report_sink": 8770,
+    "registration": 8772,
+    "poll": 8773
+  },
+  "orchestrator": [
+    "systemd services agentic-fleet-report-sink (tcp 8770), agentic-fleet-registration (tcp 8772) and agentic-fleet-poll (tcp 8773), running node from the service account's ~/agentic-fleet and ~/agentic-fleet-report-sink",
+    "systemd timers agentic-fleet-case-dispatch (every few minutes: reads AI cases from Kibana and queues directives) and agentic-fleet-audit (daily ledger check)",
+    "systemd path unit agentic-fleet-exec-keys (root, runs /opt/agentic-fleet-mint/import-exec-keys.sh when a node enrolls)",
+    "files under /etc/agentic-fleet (fleet CA, certificates, settings), /var/lib/agentic-fleet (queue, ledger, report spool) and /opt/agentic-fleet-mint",
+    "inbound connections from enrolled nodes to tcp 8770, 8772 and 8773; outbound HTTPS to Kibana from the case dispatcher and the report sink"
+  ],
+  "nodes": {
+    "linux": [
+      "systemd service agentic-fleet-poll-client (root): node /opt/agentic-fleet/poll-client.js, polling the orchestrator",
+      "systemd socket and service agentic-fleet-exec (root): node /opt/agentic-fleet/exec-service.js on the Unix socket /run/agentic-fleet-exec.sock (remediation executor, dry-run unless installed live)",
+      "unit files /etc/systemd/system/agentic-fleet-poll-client.service, agentic-fleet-exec.service and agentic-fleet-exec.socket",
+      "code in /opt/agentic-fleet (root-owned); settings, certificates and secrets in /etc/agentic-fleet; directives and reports in /var/lib/agentic-fleet/spool; approval log in /var/lib/agentic-fleet-exec",
+      "when the installer installed Node.js: the nodejs package from NodeSource, with /etc/apt/sources.list.d/nodesource.sources, /etc/apt/keyrings/nodesource.gpg, /etc/apt/preferences.d/agentic-fleet-nodesource and /etc/apt/apt.conf.d/52agentic-fleet-nodesource",
+      "per directive: node /opt/agentic-fleet/investigate-node.js, whose read-only collection commands (such as systemctl, journalctl, who, dpkg, rpm, getcap, resolvectl and reads under /proc, /etc and /var/log) run as its child processes",
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
+    ],
+    "macos": [
+      "LaunchDaemon agentic-fleet.poll-client (/Library/LaunchDaemons/agentic-fleet.poll-client.plist, root): the Node.js runtime in /opt/agentic-fleet/runtime running /opt/agentic-fleet/poll-client.js",
+      "LaunchDaemon agentic-fleet.exec (/Library/LaunchDaemons/agentic-fleet.exec.plist, root): exec-service.js on the Unix socket /var/run/agentic-fleet/exec.sock (remediation executor, dry-run unless installed live)",
+      "code and the Node.js runtime (from nodejs.org) in /opt/agentic-fleet; settings, certificates and secrets in /etc/agentic-fleet; directives and reports in /var/db/agentic-fleet/spool; approval log in /var/db/agentic-fleet-exec; logs in /Library/Logs/agentic-fleet",
+      "the pf anchor com.apple/agentic-fleet (empty unless an approved block_ip action ran)",
+      "per directive: investigate-node.js, whose read-only collection commands (such as ps, lsof, log, dscl, codesign, plutil and xattr) run as its child processes",
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
+    ],
+    "windows": [
+      "scheduled task 'Agentic Fleet Poll' (SYSTEM, at startup): powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:\\Program Files\\agentic-fleet\\poll-client.ps1\"",
+      "scheduled task 'Agentic Fleet Exec' (SYSTEM, at startup): the same powershell.exe command line with exec-service.ps1, listening on 127.0.0.1:8774 only (remediation executor, dry-run unless installed live)",
+      "code in C:\\Program Files\\agentic-fleet; settings (node.json), certificates, secrets, spool, logs and the approval log in C:\\ProgramData\\agentic-fleet (SYSTEM and Administrators only)",
+      "per directive: powershell.exe running investigate-node.ps1 as a child of the poll task, using read-only cmdlets and queries (such as Get-CimInstance, Get-WinEvent, Get-Process, Get-NetTCPConnection, Get-FileHash and registry reads)",
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
+    ]
+  }
+}

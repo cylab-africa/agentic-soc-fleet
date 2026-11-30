@@ -164,6 +164,7 @@ fleet_detect() {
     [ -n "$DET_HOSTNAME" ] || DET_HOSTNAME="$(printf '%s' "$san" | grep -oE 'DNS:[^, ]+' | head -n1 | cut -d: -f2 || true)"
     [ -n "$DET_IP" ] || DET_IP="$(printf '%s' "$san" | grep -oE 'IP Address:[0-9.]+' | head -n1 | cut -d: -f2 || true)"
   fi
+  DET_EXTRA="$(file_kv "$FLEET_SETTINGS" ORCHESTRATOR_EXTRA_NAMES)"
   DET_SUBNET="$(file_kv "$FLEET_SETTINGS" FLEET_SUBNET_CIDR)"
   if [ -z "$DET_SUBNET" ] && command -v ufw >/dev/null 2>&1; then
     DET_SUBNET="$(sudo ufw status 2>/dev/null | awk '$1 == "8770/tcp" && $2 == "ALLOW" {print $3; exit}' || true)"
@@ -205,6 +206,27 @@ fleet_use_detected_elastic() {
 # (prompt() does not ask for a value that is already set).
 fleet_forget_elastic() { unset ELASTIC_URL KIBANA_URL KIBANA_SPACE; ELASTIC_CA_CERT=""; ELASTIC_TLS_INSECURE=0; }
 
+# Validates and normalizes a comma-separated list of networks (CIDR) with the
+# bundle's agentic-fleet-firewall; dies with its message when one is invalid.
+fleet_check_subnets() {
+  local out
+  out="$(bash "$REPO_ROOT/deploy/agentic-fleet-firewall" check "$1" 2>&1)" || die "fleet networks: ${out#\[x\] }"
+  printf '%s' "${out#valid: }"
+}
+
+# Installs agentic-fleet-firewall (root-owned) and makes the ufw rules on the
+# fleet ports match FLEET_SUBNET_CIDR. It warns, and does not enable ufw, when
+# ufw is off.
+fleet_firewall() {
+  log "Firewall: fleet ports tcp 8770, 8772-8773 from $FLEET_SUBNET_CIDR"
+  sudo install -o root -g root -m 755 "$REPO_ROOT/deploy/agentic-fleet-firewall" /usr/local/sbin/agentic-fleet-firewall
+  sudo /usr/local/sbin/agentic-fleet-firewall set "$FLEET_SUBNET_CIDR" | sed 's/^/    /' \
+    || warn "the fleet firewall rules were not applied; run: sudo agentic-fleet-firewall set $FLEET_SUBNET_CIDR"
+}
+
+# True when ufw is installed and active (rules are enforced).
+ufw_enforcing() { command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | head -n1 | grep -q 'Status: active'; }
+
 # Records the answers of a full install for the next run. Written once the
 # review is confirmed, so an interrupted run's answers are offered again.
 fleet_save_settings() {
@@ -215,6 +237,7 @@ fleet_save_settings() {
 # The services do not read this file. No secrets.
 ORCHESTRATOR_HOSTNAME=$ORCHESTRATOR_HOSTNAME
 ORCHESTRATOR_IP=$ORCHESTRATOR_IP
+ORCHESTRATOR_EXTRA_NAMES=${ORCHESTRATOR_EXTRA_NAMES:-}
 FLEET_SUBNET_CIDR=$FLEET_SUBNET_CIDR
 FLEET_KIBANA_USER=$FLEET_KIBANA_USER
 CASE_REPORTER=$CASE_REPORTER
@@ -321,13 +344,17 @@ fleet_install_code() {
   cp "$T/common/"{launcher,state,mcp-pin}.js "$V02_DIR/common/"
   cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check}.js "$V02_DIR/registration/"
   cp "$T/case-dispatch/"{case-dispatch,elastic-setup}.js "$V02_DIR/case-dispatch/"
-  cp "$T/node-exec/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
+  cp "$T/node/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
   cat > "$V02_DIR/package.json" <<'JSON'
 { "name": "agentic-fleet-orchestrator", "private": true, "type": "module",
   "dependencies": { "express": "^4.19.0" } }
 JSON
   ( cd "$V02_DIR" && npm install --omit=dev >/dev/null )
   [ -f "$REPO_ROOT/VERSION" ] && cp "$REPO_ROOT/VERSION" "$V02_DIR/VERSION"
+  # What the fleet creates on the orchestrator and on each node: the AI
+  # investigator and the SIEM AI Assistant read it for the deployment context
+  sudo install -d -m 755 -o root -g root /etc/agentic-fleet
+  sudo install -m 644 -o root -g root "$T/node/fleet-footprint.json" /etc/agentic-fleet/fleet-footprint.json
   return 0
 }
 
@@ -449,6 +476,9 @@ Environment=REG_ENROLLMENT_SECRET_FILE=/etc/agentic-fleet/enrollment.secret
 Environment=REG_TLS_DIR=/etc/agentic-fleet/mcp-tls
 Environment=REG_CA_CERT=/etc/agentic-fleet/ca/ca.crt
 Environment=REG_CA_KEY=/etc/agentic-fleet/ca/ca.key
+Environment=REG_REPORT_TOKEN_FILE=/etc/agentic-fleet/mcp-tls/report-ingest.token
+Environment=REG_EXEC_KEY_INCOMING=/var/lib/agentic-fleet/exec-keys-incoming
+Environment=REG_NODE_MODEL_FILE=/etc/agentic-fleet/node-model.env
 ExecStart=$NODE_BIN $V02_DIR/registration/registration-server.js
 Restart=on-failure
 [Install]
@@ -563,11 +593,37 @@ fleet_pin_once() {
 fleet_install_mint() {
   log "Installing the root-owned approval-minting tool (/opt/agentic-fleet-mint)"
   sudo install -d -o root -g root -m 755 /opt/agentic-fleet-mint
-  sudo install -o root -g root -m 644 "$T/node-exec/"{intent,approvals,mint-approval}.js /opt/agentic-fleet-mint/
+  sudo install -o root -g root -m 644 "$T/node/"{intent,approvals,mint-approval}.js /opt/agentic-fleet-mint/
   printf '{ "name": "agentic-fleet-mint", "private": true, "type": "module" }\n' | sudo tee /opt/agentic-fleet-mint/package.json >/dev/null
   sudo install -d -o root -g root -m 700 /etc/agentic-fleet/exec-keys
   [ "$(stat -c %U "$(readlink -f "$NODE_BIN")")" = root ] \
     || warn "$NODE_BIN is not root-owned; minting runs it as root, so use a system-wide Node.js (e.g. /usr/bin/node)."
+
+  # Nodes generate their remediation key at enrollment and send it to the
+  # registration server, which drops it here; a root-owned path unit moves it
+  # into /etc/agentic-fleet/exec-keys (the service account cannot write there).
+  log "Installing the remediation key importer (agentic-fleet-exec-keys.path)"
+  sudo install -o root -g root -m 755 "$T/registration/import-exec-keys.sh" /opt/agentic-fleet-mint/import-exec-keys.sh
+  sudo install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 700 /var/lib/agentic-fleet/exec-keys-incoming
+  sudo tee /etc/systemd/system/agentic-fleet-exec-keys.service >/dev/null <<'EOF'
+[Unit]
+Description=Agentic Fleet: import node remediation keys received at enrollment
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/agentic-fleet-mint/import-exec-keys.sh
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-exec-keys.path >/dev/null <<'EOF'
+[Unit]
+Description=Agentic Fleet: watch for node remediation keys received at enrollment
+[Path]
+PathChanged=/var/lib/agentic-fleet/exec-keys-incoming
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now agentic-fleet-exec-keys.path >/dev/null
+  sudo systemctl start agentic-fleet-exec-keys.service || warn "the key importer failed; see: journalctl -u agentic-fleet-exec-keys -n 20"
 }
 
 fleet_restart_services() {

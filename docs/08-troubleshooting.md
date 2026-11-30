@@ -28,22 +28,54 @@ Install Node.js from NodeSource ([03-orchestrator-setup.md](03-orchestrator-setu
 
 ## Enrolling
 
-**Enrollment stops before sending the secret.** The orchestrator's certificate
-did not match the CA file or fingerprint you gave. Check that you copied the
-current `ca.crt` or the fingerprint the orchestrator installer printed (it
-changes if a new orchestrator certificate was issued), and that the
-orchestrator name you entered is one its certificate lists.
+**"The server did not prove it knows the enrollment secret."** The secret you
+typed is not the one in `/etc/agentic-fleet/enrollment.secret` on the
+orchestrator, or something between the node and the orchestrator answered in
+its place. Nothing was sent. Copy the secret again; if it is right, check that
+the address you entered really is the orchestrator.
 
-**Enrollment refused.** The enrollment secret is wrong, or the node cannot
-reach port 8772 (fleet subnet firewall on the orchestrator:
-`sudo ufw status`).
+**"The orchestrator certificate does not list '<name>'."** Enter a name or
+address the orchestrator certificate lists; the error shows them, and so does
+the orchestrator installer's "Next" list.
+
+**"Unknown or expired enrollment session."** More than five minutes passed
+between the two enrollment steps, or the registration service restarted in
+between. Run the installer again.
+
+**Enrollment cannot connect.** The node cannot reach port 8772. On the
+orchestrator, `sudo agentic-fleet-firewall show` lists the networks allowed
+through the firewall; the node's network, or for a remote node the proxy's
+address as the orchestrator sees it, must be one of them
+([03-orchestrator-setup.md](03-orchestrator-setup.md), sections 9 and 10).
+
+**A remote node gets a certificate error from the orchestrator.** The
+orchestrator certificate does not list the name the node connects to (the
+proxy's name), or the proxy terminates TLS instead of passing it through. See
+[03-orchestrator-setup.md](03-orchestrator-setup.md), section 10.
+
+**"No remediation key on this node."** A node enrolled before enrollment
+generated remediation keys. Re-run its installer with `--reenroll`
+(`-Reenroll`).
 
 ## Dispatch and polling
 
-**A case is "unroutable".** The case's `host:<name>` does not equal any
-enrolled node's host name. Re-install the node with the exact `host.name` the
-SIEM reports, or map the name with `HOST_NODE_OVERRIDES` in
-`/etc/agentic-fleet/siem/case-dispatch.env`.
+**A case is "unroutable".** The dispatcher's log line gives the reason:
+
+- *not an enrolled node*: no node has the alerts' `host.id`, and none has had
+  the case's host name. Enroll the host, or send its cases to a node with
+  `HOST_NODE_OVERRIDES=host=node-0123abcd4567` in
+  `/etc/agentic-fleet/siem/case-dispatch.env`.
+- *the name matches node X, but the alerts' host.id ... is not that node's
+  machine ID*: another machine now uses that name. Check which host raised the
+  alerts. If it really is node X (its machine ID changed, for example after a
+  reinstall), re-enroll X.
+- *host.id ... is reported by 2 nodes*: cloned machine ID. Regenerate it on the
+  clones (`/etc/machine-id` on Linux, Sysprep on Windows) and re-enroll them.
+- *the alerts carry N different host.id values*: the case mixes hosts; look at
+  the case.
+
+Compare a node's machine ID in the Fleet tab with an alert's `host.id` in
+Kibana: they should be the same value (case and dashes aside).
 
 **The node never picks up directives.** Check its poll log for TLS or
 connection errors, and on the orchestrator that it shows a recent last poll
@@ -74,7 +106,7 @@ event logs a tool needs are enabled (for example the firewall log).
 
 ## The executor
 
-`exec-client.js` and `Send-FleetExecRequest.ps1` return the executor's code:
+`exec-client.js` and `exec-client.ps1` return the executor's code:
 
 | Code | Meaning | What to do |
 |---|---|---|

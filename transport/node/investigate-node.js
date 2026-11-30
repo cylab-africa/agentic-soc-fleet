@@ -1,6 +1,6 @@
 // Bounded, read-only investigation of one directive on a Linux or macOS node.
 //
-// Started by the poll client (transport/registration/poll-client.js), one
+// Started by the poll client (transport/node/poll-client.js), one
 // process per directive. Replaces the OpenClaw agent: the model chooses from
 // a closed set of typed, read-only collection tools (tools-linux.js or
 // tools-macos.js); this script runs them with a timeout, records each result
@@ -9,7 +9,7 @@
 // returned data. The model never gets a shell.
 //
 // Same behavior and report format as the Windows loop
-// (transport/windows/Invoke-FleetInvestigation.ps1); both read their
+// (transport/windows/investigate-node.ps1); both read their
 // instructions and control tools from loop-spec.json.
 //
 // Usage: node investigate-node.js --job <job.json>
@@ -18,6 +18,7 @@
 // the path), then the environment. Secrets: /etc/agentic-fleet/secrets
 // (FLEET_SECRETS_DIR). Writes the status file first, then the report.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,7 +109,30 @@ const platformName = platform === 'darwin' ? `macOS ${os.release()}` : (() => {
 
 // One pass, so text inserted for one placeholder is never expanded again.
 const fill = (tpl, values) => tpl.replace(/\{(\w+)\}/g, (m, k) => (k in values ? String(values[k]) : m));
-const system = fill(spec.system_prompt.join('\n'), { host: hostName, platform: platformName, calls_per_step: perStep });
+// What this host's own fleet software is, from the footprint list installed
+// with this code and this node's settings and certificate, so the model does
+// not report the fleet's own services as unexplained persistence.
+function selfContext() {
+  let orchestrator = 'at an unknown address', enrolledAt = 'an unknown time', items = [];
+  try {
+    const u = new URL(cfg.POLL_URL || process.env.POLL_URL || '');
+    orchestrator = `${u.hostname} (poll on tcp ${u.port || 443})`;
+  } catch { /* settings without a poll URL */ }
+  try {
+    const tls = cfg.MCP_TLS_DIR || process.env.MCP_TLS_DIR || '/etc/agentic-fleet/mcp-tls';
+    const cert = new crypto.X509Certificate(fs.readFileSync(path.join(tls, 'node.crt')));
+    enrolledAt = new Date(cert.validFrom).toISOString().replace(/\.\d+Z$/, 'Z');
+  } catch { /* not enrolled yet, or the certificate is unreadable */ }
+  try {
+    const fp = JSON.parse(fs.readFileSync(path.join(HERE, 'fleet-footprint.json'), 'utf8'));
+    items = (fp.nodes || {})[platform === 'darwin' ? 'macos' : 'linux'] || [];
+  } catch { /* an older bundle without the footprint list */ }
+  const footprint = items.length ? items.map(x => `- ${x}`).join('\n')
+    : `- its code in ${HERE}, its settings in /etc/agentic-fleet, and its poll client service`;
+  return fill((spec.self_context || ['{footprint}']).join('\n'), { orchestrator, enrolled_at: enrolledAt, footprint });
+}
+const system = fill(spec.system_prompt.join('\n'), { host: hostName, platform: platformName, calls_per_step: perStep,
+                                                     self_context: selfContext() });
 
 // ------------------------------------------------------------------ tool running
 

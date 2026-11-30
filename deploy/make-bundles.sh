@@ -50,7 +50,7 @@ command -v npm >/dev/null 2>&1 || { echo "npm is required on the build host (SOC
 ( cd "$WORK/assistant/web" && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null )
 I="$WORK/orchestrator-install"
 mkdir -p "$I/deploy" "$I/assistant/web"
-cp "$DP/install-orchestrator.sh" "$DP/setup-ollama-tls.sh" "$I/deploy/"
+cp "$DP/install-orchestrator.sh" "$DP/setup-ollama-tls.sh" "$DP/agentic-fleet-firewall" "$I/deploy/"
 cp -r "$DP/lib" "$I/deploy/lib"
 cp -r "$T" "$I/transport"
 cp -r "$WORK/siem-investigator" "$I/siem-investigator"
@@ -58,19 +58,17 @@ cp -r "$WORK/assistant/backend" "$WORK/assistant/deploy" "$WORK/assistant/README
 cp -r "$WORK/assistant/web/dist" "$I/assistant/web/dist"
 echo "v0.2-$SHA" > "$I/VERSION"
 find "$I" -name node_modules -prune -exec rm -rf {} + 2>/dev/null || true
-chmod 755 "$I/deploy/"*.sh "$I/siem-investigator/install.sh"
+chmod 755 "$I/deploy/"*.sh "$I/deploy/agentic-fleet-firewall" "$I/siem-investigator/install.sh"
 mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
 
 # --- Ubuntu (Linux) node ---
-# Node.js poll client, report client and the bounded investigation loop
-# (transport/node-loop/, which replaced OpenClaw in v0.2). tools-macos.js is
-# included so the same tree serves macOS nodes.
+# Every Node.js file a Linux or macOS node runs, from transport/node/, flat
+# (as the Windows files are). mint-approval.js runs on the orchestrator only.
+# tools-macos.js is included so the same tree serves macOS nodes.
 U="$WORK/ubuntu"
-mkdir -p "$U/agentic-fleet/registration" "$U/agentic-fleet/node-mcp" "$U/agentic-fleet/node-loop" "$U/agentic-fleet/node-exec" "$U/deploy"
-cp "$T/registration/"{register-node,poll-client}.js "$U/agentic-fleet/registration/"
-cp "$T/node-mcp/report-client.js" "$U/agentic-fleet/node-mcp/"
-cp "$T/node-loop/"{investigate-node,check-model,model,tools-common,tools-linux,tools-macos}.js "$T/node-loop/loop-spec.json" "$U/agentic-fleet/node-loop/"
-cp "$T/node-exec/"{intent,gate,approvals,executor,exec-core,exec-service,exec-client}.js "$T/node-exec/policy.json" "$U/agentic-fleet/node-exec/"
+mkdir -p "$U/agentic-fleet" "$U/deploy"
+cp "$T/node/"{host-id,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client}.js \
+   "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$U/agentic-fleet/"
 mkdir -p "$U/deploy/lib"
 cp "$DP/install-node-linux.sh" "$U/deploy/"; cp "$DP/lib/node.sh" "$U/deploy/lib/"
 chmod 755 "$U/deploy/"*.sh
@@ -82,7 +80,7 @@ mktgz "$DEST/ubuntu-node.tgz" -C "$U" .
 M="$WORK/macos"
 mkdir -p "$M/deploy/lib"
 cp -R "$U/agentic-fleet" "$U/VERSION" "$M/"
-cp "$T/node-exec/pf-anchor.conf" "$M/agentic-fleet/node-exec/"   # pf rules for block_ip on macOS
+cp "$T/node/pf-anchor.conf" "$M/agentic-fleet/"   # pf rules for block_ip on macOS
 cp "$DP/install-node-macos.sh" "$M/deploy/"; cp "$DP/lib/node.sh" "$M/deploy/lib/"; chmod 755 "$M/deploy/"*.sh
 mktgz "$DEST/macos-node.tgz" -C "$M" .
 
@@ -92,7 +90,7 @@ mktgz "$DEST/macos-node.tgz" -C "$M" .
 N="$WORK/windows"
 mkdir -p "$N/agentic-fleet" "$N/deploy"
 cp "$T/windows/"*.ps1 "$T/windows/"*.psm1 "$N/agentic-fleet/"
-cp "$T/node-loop/loop-spec.json" "$T/node-exec/policy.json" "$N/agentic-fleet/"
+cp "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$N/agentic-fleet/"
 cp "$DP/install-node-windows.ps1" "$N/deploy/"
 echo "v0.2-$SHA" > "$N/VERSION"
 # Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI

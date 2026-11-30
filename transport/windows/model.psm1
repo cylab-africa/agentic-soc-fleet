@@ -1,4 +1,4 @@
-# FleetModel.psm1 - model backends with tool calling for the Windows node loop.
+# model.psm1 - model backends with tool calling for the Windows node loop.
 #
 # A PowerShell port of the tool-calling adapters in the SIEM AI investigator
 # (siem-investigator/siem_common.py): one request per step (system prompt +

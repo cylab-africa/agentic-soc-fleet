@@ -32,8 +32,8 @@ comments on them. See [`docs/01-introduction.md`](docs/01-introduction.md).
 siem-investigator/  The SIEM AI investigator (correlate.py, investigate.py) the orchestrator installs
 assistant/          The SIEM AI Assistant web UI (orchestrator)
 transport/          Orchestrator services (report-sink/, registration/, case-dispatch/, common/)
-                    and node code: node-loop/ (Linux, macOS), windows/ (PowerShell),
-                    node-exec/ (remediation executor), node-mcp/report-client.js
+                    and node code: node/ (Linux, macOS), windows/ (PowerShell),
+                    node/ (remediation executor), node/report-client.js
 deploy/             Installers, deploy/make-bundles.sh, deploy/setup-ollama-tls.sh
 workspace/          Markdown-as-policy files for the OpenClaw pentest agent
 docs/               Setup and operations guide
@@ -83,8 +83,10 @@ nodes enroll again.
 No password is stored anywhere. The Elastic superuser password the
 orchestrator installer asks for is kept in memory for that run only. The
 enrollment secret, report-ingest token, per-node remediation keys and the
-fleet CA key stay on the orchestrator in root-only files, and reach a node only
-through its installer's hidden prompts. Never commit keys, tokens, `.env`
+fleet CA key stay on the orchestrator in root-only files. A node installer
+asks only for the orchestrator's address and the enrollment secret (hidden
+prompt); enrollment brings the rest over TLS checked against the fleet CA,
+and the secret itself is never sent. Never commit keys, tokens, `.env`
 files, real host names or addresses (see [`.gitignore`](.gitignore)).
 
 ## Safety model

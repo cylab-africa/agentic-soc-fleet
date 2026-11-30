@@ -52,6 +52,8 @@ from siem_common import (
     fmt_ts, KibanaError, kibana, kibana_app_url, load_json, log, waiting,
     INTEGRATION_IGNORE_RULES, ignored_name,
     STANDING_NOTE_RULES, render_standing_notes, shown_standing_notes, standing_notes_for,
+    DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, deployment_role, render_deployment_context,
+    usable_ip,
     FLEET_HOST_CONTEXT, HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, TI_LOG_MAPPING,
     TI_RULES, fleet_agents, host_context, host_context_doc, render_host_context,
     render_ti, ti_block_ips, ti_block_names, ti_enabled, ti_log, ti_log_position, ti_lookup,
@@ -1487,6 +1489,7 @@ def fetch_alerts(ids=None, host=None, since=None, until=None):
 
 
 _NOTE_IDS = {}   # host -> IDs of the standing notes given to the model
+_ROLES = {}      # host -> its role in the SOC's deployment context, if any
 
 
 def build_seed(report, alerts):
@@ -1541,6 +1544,11 @@ def build_seed(report, alerts):
     _NOTE_IDS[report["host"]] = [n["id"] for n in shown_standing_notes(standing)]
     if standing:
         seed["standing_notes"] = render_standing_notes(standing)
+    if DEPLOYMENT_CONTEXT:
+        ips = report.get("host_ips") or ()
+        seed["deployment_context"] = render_deployment_context(report["host"], ips,
+                                                               (hctx or {}).get("os"))
+        _ROLES[report["host"]] = deployment_role(report["host"], ips)[0]
     return seed
 
 
@@ -1611,10 +1619,13 @@ cite a missing closure as a reason for or against any verdict.
        "Do not investigate alerts that match them; tool results leave them out.\n"
        "Their presence or absence is not evidence either way.\n\n")
       if INTEGRATION_IGNORE_RULES else "") + """Standing notes: seed.standing_notes, present only when there are any.
-""" + STANDING_NOTE_RULES + """
+""" + STANDING_NOTE_RULES + ("""
+
+Deployment context: seed.deployment_context.
+""" + DEPLOYMENT_CONTEXT_RULES if DEPLOYMENT_CONTEXT else "") + ("""
 
 Host context: seed.host_context, and get_host_context for other hosts.
-""" + HOST_CONTEXT_RULES + ("""
+""" + HOST_CONTEXT_RULES if FLEET_HOST_CONTEXT else "") + ("""
 
 Reputation: lookup_indicator. """ + TI_RULES if ti_enabled() else "") + """
 
@@ -1934,6 +1945,14 @@ def render_markdown(ctx, final, status):
             lines += ["Standing notes given to the model:", ctx.seed["standing_notes"]]
         lines += [final.get("analyst_note_assessment")
                   or "_The model did not relate this activity to the analyst's context._", ""]
+    role = _ROLES.get(ctx.host)
+    if role:
+        what = {"orchestrator": "the SOC orchestrator",
+                "node": "an enrolled fleet node",
+                "component": "a SOC component listed in SOC_COMPONENTS"}[role]
+        lines += ["### Deployment context",
+                  f"This host is {what}. The model was told which of the SOC's own "
+                  "services, files and connections to expect on it.", ""]
     # Sections keep this order, so each case reads the same whatever model
     # wrote the findings
     lines += ["### Recommended actions"]
@@ -2991,6 +3010,9 @@ def main():
     group.add_argument("--host", help="investigate a host without a correlation report")
     group.add_argument("--host-context", metavar="NAME",
                        help="print the Fleet host context for a host name or IP and exit")
+    group.add_argument("--deployment-context", metavar="HOST", nargs="?", const="",
+                       help="print the deployment context the models are given (for HOST, "
+                            "a host name or IP, when given) and exit")
     parser.add_argument("--since", help="with --host: alert window start (ISO 8601 UTC)")
     add_output_flags(parser)
     args = parser.parse_args()
@@ -3004,6 +3026,10 @@ def main():
         if os.getenv("INVESTIGATE_API_KEY"):
             # A key that can also write Kibana cases (see the setup guide)
             set_api_key(os.getenv("INVESTIGATE_API_KEY"))
+        if args.deployment_context is not None:
+            h = args.deployment_context.strip()
+            print(render_deployment_context(h or None, [h] if usable_ip(h) else ()))
+            return
         if args.host_context:
             hctx = host_context(args.host_context)
             print(render_host_context(hctx))

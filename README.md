@@ -8,9 +8,9 @@ Mellon University Africa as both an operational capability and a teaching
 artifact for the 04-722 Cybersecurity Operations course.
 
 This repository contains everything needed to replicate the deployment: the orchestrator and
-node code, the installers, and step-by-step documentation. The paper describes
-v0.1 (OpenClaw agents on every host); this branch is v0.2, in which only the
-pentest agent uses OpenClaw.
+node code, the installers, and step-by-step documentation. This branch,
+`v0.2-dev` (the default), is v0.2, in which only the pentest agent uses
+OpenClaw; `main` holds v0.1, which ran OpenClaw agents on every host.
 
 
 ---
@@ -32,8 +32,8 @@ comments on them. See [`docs/01-introduction.md`](docs/01-introduction.md).
 siem-investigator/  The SIEM AI investigator (correlate.py, investigate.py) the orchestrator installs
 assistant/          The SIEM AI Assistant web UI (orchestrator)
 transport/          Orchestrator services (report-sink/, registration/, case-dispatch/, common/)
-                    and node code: node/ (Linux, macOS), windows/ (PowerShell),
-                    node/ (remediation executor), node/report-client.js
+                    and node code: node/ (Linux and macOS, Node.js), windows/ (PowerShell),
+                    each with the poll client, investigation loop and remediation executor
 deploy/             Installers, deploy/make-bundles.sh, deploy/setup-ollama-tls.sh
 workspace/          Markdown-as-policy files for the OpenClaw pentest agent
 docs/               Setup and operations guide
@@ -41,10 +41,12 @@ docs/               Setup and operations guide
 
 ## Quick start
 
-1. **Build the bundles** on a machine with the repository, Node.js and npm.
-   The orchestrator and nodes need no git:
+1. **Build the bundles** on a machine with git, Node.js and npm. The
+   orchestrator and nodes need no git:
 
    ```bash
+   git clone --branch v0.2-dev https://github.com/cylab-africa/agentic-soc-fleet.git
+   cd agentic-soc-fleet
    deploy/make-bundles.sh origin/v0.2-dev dist
    ```
 

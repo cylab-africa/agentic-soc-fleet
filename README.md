@@ -5,7 +5,7 @@ agents across hosts: an orchestrator that investigates SIEM alerts and opens
 cases, security nodes that investigate on the affected hosts, and a pentest
 agent that measures detection coverage. Deployed in the Upanzi Network at Carnegie
 Mellon University Africa as both an operational capability and a teaching
-artifact for the 04-722 Cybersecurity Operations course.
+artifact for the [04-722 Cybersecurity Operations](https://www.africa.engineering.cmu.edu/academics/courses/04-722.html) course.
 
 This repository contains everything needed to replicate the deployment: the orchestrator and
 node code, the installers, and step-by-step documentation. This branch,

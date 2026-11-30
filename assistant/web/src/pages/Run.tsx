@@ -15,10 +15,15 @@ const JOBS: { id: RunJob; title: string; command: string; effect: string }[] = [
     effect: 'Both stages in order, exactly as the hourly job runs them.' },
 ];
 const ACTIVE = (r: RunStatus) => r.state === 'queued' || r.state === 'running';
-// "report" runs start from a triage report (Investigate this report), not from this page
+// "report" runs start from a triage report (Investigate this report) and "case"
+// runs from an investigation (Open case), not from this page
 const jobTitle = (j: string, r?: RunStatus) =>
   j === 'report' ? `Investigate one report${r?.report_host ? ` (${r.report_host})` : ''}`
-                 : JOBS.find((x) => x.id === j)?.title ?? j;
+  : j === 'case' ? `Open a case${r?.report_host ? ` (${r.report_host})` : ''}`
+  : JOBS.find((x) => x.id === j)?.title ?? j;
+const sourceLink = (r: RunStatus) =>
+  r.job === 'report' ? `#/siem/triage/${encodeURIComponent(r.report_id || '')}`
+  : `#/siem/investigations/${encodeURIComponent(r.report_id || '')}`;
 
 export default function RunPage({ runId }: { runId?: string }) {
   return runId ? <RunView id={runId} /> : <RunHome />;
@@ -91,8 +96,8 @@ function RunHome() {
               {data.runs.map((r) => (
                 <tr key={r.id}>
                   <td><a href={`#/run/${encodeURIComponent(r.id)}`}><Time value={r.requested_at} /></a></td>
-                  <td>{r.job === 'report' && r.report_id
-                    ? <a href={`#/siem/triage/${encodeURIComponent(r.report_id)}`}>{jobTitle(r.job, r)}</a>
+                  <td>{(r.job === 'report' || r.job === 'case') && r.report_id
+                    ? <a href={sourceLink(r)}>{jobTitle(r.job, r)}</a>
                     : jobTitle(r.job, r)}</td><td>{r.requested_by}</td>
                   <td><Badge value={r.state} kind="status" /></td><td><Time value={r.finished_at} /></td>
                 </tr>
@@ -148,8 +153,8 @@ function RunView({ id }: { id: string }) {
       {back}
       <Section title={`${jobTitle(run.job, run)} run`}>
         <dl className="facts">
-          {run.job === 'report' && run.report_id && <><dt>Triage report</dt><dd>
-            <a href={`#/siem/triage/${encodeURIComponent(run.report_id)}`} className="mono">{run.report_id}</a></dd></>}
+          {(run.job === 'report' || run.job === 'case') && run.report_id && <><dt>{run.job === 'case' ? 'Investigation' : 'Triage report'}</dt><dd>
+            <a href={sourceLink(run)} className="mono">{run.report_id}</a></dd></>}
           <dt>State</dt><dd><Badge value={run.state} kind="status" />{run.note && <span className="muted"> — {run.note}</span>}</dd>
           <dt>Requested</dt><dd><Time value={run.requested_at} /> by {run.requested_by}</dd>
           <dt>Started</dt><dd><Time value={run.started_at} /></dd>

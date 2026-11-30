@@ -12,12 +12,17 @@ same commands as the hourly cron job, with -v:
                  runs whatever the first returned)
     report       investigate.py -v --report <id>: one correlation report,
                  whatever its verdict, confidence or the checkpoint
+    case         investigate.py -v --open-case <id> --requested-by <user>: a
+                 Kibana case for a saved investigation that opened none (for
+                 example one held back by a recent analyst closure)
 
 Output goes to PIPELINE_RUNS_DIR/<id>.log; progress and exit codes to
 <id>.json, which the assistant reads. The request file is the only input, and
 only its job name chooses what runs, from the fixed list above; nothing in it
-is passed to a shell. The one value passed to a script is a report job's
-report ID, as its own argument, after checking it against REPORT_ID_RE. If a scheduled run holds the investigator's
+is passed to a shell. The values passed to a script are a report or case
+job's document ID, as its own argument, after checking it against
+REPORT_ID_RE, and for a case job the requester's name (word characters, '.',
+'@' and '-' only). If a scheduled run holds the investigator's
 lock, the script exits at once and the run is marked skipped.
 
 Standard library only. Settings from the environment:
@@ -41,7 +46,8 @@ PY = os.environ.get("RUN_PYTHON", "/usr/bin/python3")
 KEEP = int(os.environ.get("RUN_KEEP", "50"))
 TIMEOUT = int(os.environ.get("RUN_TIMEOUT_MIN", "240")) * 60
 JOBS = {"triage": ["correlate.py"], "investigate": ["investigate.py"],
-        "both": ["correlate.py", "investigate.py"], "report": ["investigate.py"]}
+        "both": ["correlate.py", "investigate.py"], "report": ["investigate.py"],
+        "case": ["investigate.py"]}
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an Elasticsearch document _id
 LOCKED = "Previous run still in progress"
@@ -75,11 +81,13 @@ def run_one(req_path):
     user = re.sub(r"[^\w.@-]", "?", str(req.get("requested_by", "")))[:128]
     report_id = str(req.get("report_id") or "")
     if (not RUN_ID_RE.match(rid) or os.path.basename(req_path) != f"{rid}.json" or job not in JOBS
-            or (job == "report" and not REPORT_ID_RE.match(report_id))):
+            or (job in ("report", "case") and not REPORT_ID_RE.match(report_id))
+            or (job == "case" and not user)):
         say(f"ignoring invalid request {os.path.basename(req_path)}")
         os.unlink(req_path)
         return
-    extra_args = ["--report", report_id] if job == "report" else []
+    extra_args = (["--report", report_id] if job == "report"
+                  else ["--open-case", report_id, "--requested-by", user] if job == "case" else [])
     st = {"id": rid, "job": job, "requested_by": user, "requested_at": req.get("requested_at"),
           "state": "running", "started_at": now(), "finished_at": None, "note": None,
           "report_id": report_id or None, "report_host": str(req.get("report_host") or "")[:253] or None,

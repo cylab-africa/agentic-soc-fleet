@@ -285,15 +285,22 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
 $valid = @{}
 foreach ($e in $evidence) { if (-not $e.error) { $valid[$e.id] = $true } }
 $warnings = New-Object System.Collections.ArrayList
+# Query IDs (Q1, Q2, ...) cited in a field. Models sometimes write prose there
+# ("Q3: logons from ..."), so only the IDs are taken; the rest of the text is
+# ignored. An ID that did not run or failed is removed and reported.
 function Get-Cited($ids, [string]$where) {
-  $good = @(); $bad = @()
+  $good = @(); $bad = @(); $text = $false
   foreach ($i in @($ids)) {
-    foreach ($s in ([string]$i).ToUpperInvariant() -split '[\s,;\[\]]+') {
-      if (-not $s) { continue }
-      if ($valid.ContainsKey($s)) { if ($good -notcontains $s) { $good += $s } } else { $bad += $s }
+    $str = [string]$i
+    if ($str.Trim()) { $text = $true }
+    foreach ($m in [regex]::Matches($str.ToUpperInvariant(), '\bQ(\d{1,4})\b')) {
+      $s = 'Q' + [int]$m.Groups[1].Value
+      if ($valid.ContainsKey($s)) { if ($good -notcontains $s) { $good += $s } }
+      elseif ($bad -notcontains $s) { $bad += $s }
     }
   }
   if ($bad.Count) { [void]$warnings.Add("$where cited $($bad -join ', '), which did not run or failed; removed.") }
+  elseif ($text -and -not $good.Count) { [void]$warnings.Add("$where cites no query by its ID.") }
   return $good
 }
 function Get-Field($h, [string]$k) { if ($h -and $h.Contains($k) -and $null -ne $h[$k]) { return $h[$k] } }

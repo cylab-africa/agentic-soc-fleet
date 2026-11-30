@@ -186,9 +186,17 @@ each node, and its installer offers them. For another endpoint, edit the file
   names on their own (Enter keeps each).
 - **SIEM AI Assistant only:** `./deploy/install-orchestrator.sh --update-assistant`
   updates it from the bundle; `--remove-assistant` removes it.
+- **Open browser tabs** keep running the previous web UI until reloaded (see
+  below).
 - **A fleet installed before the v0.2 rename** (`openclaw-*` services,
   `/etc/openclaw`) is not upgraded: the installer offers to remove it and
   installs fresh, and every node enrolls again.
+
+**After an upgrade, reload the SIEM AI Assistant in each open browser tab.**
+The web UI is a single-page app: a tab opened before the upgrade keeps running
+the old version, because moving between its pages never reloads it, so new
+buttons and pages do not appear. A normal reload (F5, or Cmd+R on macOS) loads
+the new version; the server already tells browsers not to cache the page.
 
 ## 8. Check it
 

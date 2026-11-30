@@ -26,6 +26,13 @@ the network path to nodejs.org (a proxy that rewrites downloads) and re-run.
 **Orchestrator: "Node.js ... is too old; v22.5 or later is required".**
 Install Node.js from NodeSource ([03-orchestrator-setup.md](03-orchestrator-setup.md), step 1).
 
+**SIEM AI Assistant: a new button or page is missing after an upgrade.** The
+browser tab was opened before the upgrade and still runs the previous web UI:
+it is a single-page app, so moving between its pages never reloads it. Reload
+the tab (F5, or Cmd+R on macOS). The server sends `index.html` with
+`Cache-Control: no-store` and the scripts under content-hashed names, so a
+reload always gets the installed version; no cache clearing is needed.
+
 ## Enrolling
 
 **"The server did not prove it knows the enrollment secret."** The secret you

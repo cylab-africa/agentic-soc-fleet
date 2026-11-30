@@ -250,15 +250,22 @@ while (step < maxSteps || mode === 'finish') {
 
 const valid = new Set(evidence.filter(e => !e.error).map(e => e.id));
 const warnings = [];
+// Query IDs (Q1, Q2, ...) cited in a field. Models sometimes write prose there
+// ("Q3: logons from ..."), so only the IDs are taken; the rest of the text is
+// ignored. An ID that did not run or failed is removed and reported.
 function cited(ids, where) {
   const good = [], bad = [];
+  let text = false;
   for (const i of Array.isArray(ids) ? ids : [ids]) {
-    for (const s of String(i ?? '').toUpperCase().split(/[\s,;[\]]+/)) {
-      if (!s) continue;
-      if (valid.has(s)) { if (!good.includes(s)) good.push(s); } else bad.push(s);
+    const str = String(i ?? '');
+    if (str.trim()) text = true;
+    for (const m of str.toUpperCase().matchAll(/\bQ(\d{1,4})\b/g)) {
+      const s = `Q${Number(m[1])}`;
+      if (valid.has(s)) { if (!good.includes(s)) good.push(s); } else if (!bad.includes(s)) bad.push(s);
     }
   }
   if (bad.length) warnings.push(`${where} cited ${bad.join(', ')}, which did not run or failed; removed.`);
+  else if (text && !good.length) warnings.push(`${where} cites no query by its ID.`);
   return good;
 }
 const arr = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]);

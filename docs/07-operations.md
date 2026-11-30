@@ -62,6 +62,22 @@ A triage report that the hourly run skipped (for example a `malicious` report
 below `INVESTIGATE_MIN_CONFIDENCE`) can be investigated at once with
 **Investigate this report**.
 
+**Closure hold.** When an analyst closes an AI case, later investigations that
+repeat it do not reopen it: for `ANALYST_NOTE_DAYS` (default 7), an
+investigation that shares a detection rule (by name) or a verified indicator
+with the closed case opens a new case only if its verdict is
+`likely_malicious` or `confirmed_malicious`. Other activity on the same host
+is not held back, and neither is an on-demand run (**Investigate this report**,
+`investigate.py --report` or `--host`): the analyst asked for it. The host's own
+name and addresses never count as a shared indicator. A held-back report says
+so ("No case opened") and names the closed case and what it shares.
+
+An investigation that opened no case can get one with **Open case…** on the
+investigation report. **Open case…** has the investigator open
+the case with its own account, with the alerts attached, recorded under your
+name, so the case dispatcher sends it to the host's node like any other AI case.
+If the host already has an open AI case, the report is added to it instead.
+
 The assistant also offers **Run analysis** (start the investigator now),
 **Chat** (questions answered with read-only SIEM queries that run with your own
 Elastic privileges), **Memory** (the investigator's notes and standing notes),

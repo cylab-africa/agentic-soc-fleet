@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "_comment": "What the fleet's own installers create, per platform: the deployment context given to the AI (siem-investigator/siem_common.py on the orchestrator, investigate-node.js and investigate-node.ps1 on nodes), so the fleet's own services are recognized as expected rather than flagged as unexplained persistence. Keep it in step with deploy/install-node-*.sh, deploy/install-node-windows.ps1 and deploy/lib/fleet.sh. Installed with the node code and as /etc/agentic-fleet/fleet-footprint.json on the orchestrator.",
   "ports": {
     "report_sink": 8770,
@@ -15,6 +15,7 @@
   ],
   "nodes": {
     "linux": [
+      "the install: an administrator runs the installer in an interactive or remote session (console, RDP or SSH) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized",
       "systemd service agentic-fleet-poll-client (root): node /opt/agentic-fleet/poll-client.js, polling the orchestrator",
       "systemd socket and service agentic-fleet-exec (root): node /opt/agentic-fleet/exec-service.js on the Unix socket /run/agentic-fleet-exec.sock (remediation executor, dry-run unless installed live)",
       "unit files /etc/systemd/system/agentic-fleet-poll-client.service, agentic-fleet-exec.service and agentic-fleet-exec.socket",
@@ -24,6 +25,7 @@
       "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
     ],
     "macos": [
+      "the install: an administrator runs the installer in an interactive or remote session (console, RDP or SSH) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized",
       "LaunchDaemon agentic-fleet.poll-client (/Library/LaunchDaemons/agentic-fleet.poll-client.plist, root): the Node.js runtime in /opt/agentic-fleet/runtime running /opt/agentic-fleet/poll-client.js",
       "LaunchDaemon agentic-fleet.exec (/Library/LaunchDaemons/agentic-fleet.exec.plist, root): exec-service.js on the Unix socket /var/run/agentic-fleet/exec.sock (remediation executor, dry-run unless installed live)",
       "code and the Node.js runtime (from nodejs.org) in /opt/agentic-fleet; settings, certificates and secrets in /etc/agentic-fleet; directives and reports in /var/db/agentic-fleet/spool; approval log in /var/db/agentic-fleet-exec; logs in /Library/Logs/agentic-fleet",
@@ -32,11 +34,14 @@
       "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
     ],
     "windows": [
+      "the install: an administrator runs the installer in an interactive or remote session (console or RDP) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized; it runs install-node-windows.ps1 with -ExecutionPolicy Bypass",
       "scheduled task 'Agentic Fleet Poll' (SYSTEM, at startup): powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:\\Program Files\\agentic-fleet\\poll-client.ps1\"",
       "scheduled task 'Agentic Fleet Exec' (SYSTEM, at startup): the same powershell.exe command line with exec-service.ps1, listening on 127.0.0.1:8774 only (remediation executor, dry-run unless installed live)",
       "code in C:\\Program Files\\agentic-fleet; settings (node.json), certificates, secrets, spool, logs and the approval log in C:\\ProgramData\\agentic-fleet (SYSTEM and Administrators only)",
       "per directive: powershell.exe running investigate-node.ps1 as a child of the poll task, using read-only cmdlets and queries (such as Get-CimInstance, Get-WinEvent, Get-Process, Get-NetTCPConnection, Get-FileHash and registry reads)",
-      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint",
+      "PowerShell Add-Type compiling the fleet's C# helper (AgenticFleet.psm1) when the installer, the poll task or a directive starts: csc.exe and cvtres.exe run as children of powershell.exe and write a temporary DLL under the user's Temp directory or C:\\Windows\\SystemTemp, deleted afterwards",
+      "Windows automatic root certificate update: the first time the node reaches its model endpoint over HTTPS, svchost (CryptSvc) may add that endpoint's public root certificate to the LocalMachine AuthRoot store; the fleet CA itself is never added to a Windows certificate store"
     ]
   }
 }

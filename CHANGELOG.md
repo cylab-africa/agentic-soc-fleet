@@ -581,6 +581,42 @@ DHCP-index correlation and MAC or IP routing.
   (see Added).
 
 ### Fixed
+- **Node reports dropped valid citations** (2026-12-01). When the model wrote
+  prose in a citation field ("Q3: logons from ..."), the check split it into
+  words, did not recognize "Q3:" and removed the citation, listing every word
+  as a query that did not run. Both node loops now take only the query IDs
+  from the text; an ID that did not run is removed and reported, and a field
+  that cites no ID at all is noted.
+- **Fleet footprint: install session, Add-Type compiles, root updates**
+  (2026-12-01). Investigations of a new Windows node flagged three things the
+  fleet causes: the administrator's logons just before enrollment (one node
+  even argued they could not be the install because they came before
+  enrollment), csc.exe and cvtres.exe compiling a temporary DLL (PowerShell
+  Add-Type for the fleet's C# helper), and svchost adding a public root to the
+  AuthRoot store (Windows automatic root update on the first HTTPS call to the
+  model endpoint). `fleet-footprint.json` (version 2) now describes all three,
+  and says the list does not establish whether the installing administrator
+  was authorized.
+- **Closure hold narrowed** (2026-12-01). After an analyst closed any of a
+  host's AI cases, for `ANALYST_NOTE_DAYS` an inconclusive verdict opened no
+  case for that host, even for unrelated activity and for runs an analyst asked
+  for. Now the hold applies only when the investigation shares a detection rule
+  or a verified indicator with the closed case (the host's own name and
+  addresses excluded), and never to on-demand runs (`--report`, `--host`,
+  **Investigate this report**). The closure records
+  (`.analyst_notes.json`) gain the closed case's rule names and verified
+  indicators; records written before this have neither, so they hold nothing
+  back until the next run rebuilds them.
+- **A held-back case is visible, and can be opened on request** (2026-12-01).
+  A report held back by the closure hold said nothing about it, and nothing
+  reached the host's node.
+  The report now says "No case opened", naming the closed case; the SIEM AI
+  Assistant shows why on the investigation page and offers **Open case…**, a run
+  of the new `investigate.py --open-case <id> --requested-by <analyst>`. The
+  investigator opens the case with its own key (the case dispatcher only sends
+  the investigator's cases), with the alerts attached and tags
+  `investigation:<id>` and `requested-by:<analyst>`, so the fleet dispatches
+  it; a host with an open AI case gets the report as a comment instead.
 - **Windows node installer stopped after enrollment** (2026-11-30) when the
   orchestrator offered no model defaults (no `/etc/agentic-fleet/node-model.env`,
   as with a cloud model): reading the empty offer failed under strict mode

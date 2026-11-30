@@ -347,7 +347,7 @@ def login(username, password, ip):
 
 # ------------------------------------------------------------------ on-demand investigator runs
 
-RUN_JOBS = ("triage", "investigate", "both", "report")
+RUN_JOBS = ("triage", "investigate", "both", "report", "case")
 REPORT_DOC_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")    # a correlation report's Elasticsearch _id
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 RUN_STALE = timedelta(hours=12)     # a "running" status this old is treated as abandoned
@@ -429,7 +429,11 @@ def start_run(s, job, ip, report_id=None):
     """Write a run request. Returns (record, None) or (None, (status, message)).
     job "report": investigate the one correlation report report_id, as
     investigate.py --report does (whatever its verdict, confidence or the
-    investigator's checkpoint)."""
+    investigator's checkpoint).
+    job "case": have the investigator open a Kibana case for the saved
+    investigation report_id, which opened none (investigate.py --open-case).
+    The investigator opens it with its own key, so the case dispatcher sends
+    it to the host's node; a case the analyst opened would not be dispatched."""
     ok, why = runs_enabled()
     if not ok:
         return None, (503, why)
@@ -447,6 +451,17 @@ def start_run(s, job, ip, report_id=None):
         doc = get_report_doc(s.key, CFG.correlation_index, report_id)
         if not doc:
             return None, (404, "No such triage report.")
+        host = doc.get("host") or {}
+        extra = {"report_id": report_id,
+                 "report_host": str((host.get("name") if isinstance(host, dict) else host) or "")[:253]}
+    elif job == "case":
+        if not isinstance(report_id, str) or not REPORT_DOC_RE.match(report_id):
+            return None, (400, "Invalid investigation.")
+        doc = get_report_doc(s.key, CFG.investigation_index, report_id)
+        if not doc:
+            return None, (404, "No such investigation.")
+        if (doc.get("case") or {}).get("id") or investigation_case(s.key, report_id):
+            return None, (409, "This investigation already has a case.")
         host = doc.get("host") or {}
         extra = {"report_id": report_id,
                  "report_host": str((host.get("name") if isinstance(host, dict) else host) or "")[:253]}
@@ -1211,6 +1226,18 @@ def search_reports(key, index, host=None, verdict=None, size=10, start=0):
             "total": total, "from": start, "size": size, "max_from": MAX_RESULT_WINDOW - size}
 
 
+def investigation_case(key, doc_id):
+    """The case the investigator opened on request for this investigation
+    (tag investigation:<id>), as {"id", "status"}, or None."""
+    try:
+        r = kibana("GET", "/api/cases/_find", key, query={
+            "owner": "securitySolution", "tags": f"investigation:{doc_id}", "perPage": 1})
+    except Upstream:
+        return None
+    c = (r.get("cases") or [None])[0]
+    return {"id": c.get("id"), "status": c.get("status")} if c else None
+
+
 def get_report_doc(key, index, doc_id):
     r = es("POST", f"/{urllib.parse.quote(index)}/_search", key, body={
         "size": 1, "query": {"ids": {"values": [doc_id]}}})
@@ -1556,6 +1583,9 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 index = CFG.correlation_index if m.group(1) == "correlations" else CFG.investigation_index
                 d = get_report_doc(s.key, index, m.group(2))
+                if d and m.group(1) == "investigations" and not (d.get("case") or {}).get("id"):
+                    # A case opened later, on request (Open case)
+                    d["requested_case"] = investigation_case(s.key, m.group(2))
                 return self.send_json(200, d) if d else self.error(404, "Not found.")
             if path == "/api/settings":
                 return self.send_json(200, settings_view(s))

@@ -552,7 +552,7 @@
    "category": "memory",
    "type": "int",
    "default": "7",
-   "description": "Days a closed AI case counts as an analyst decision.",
+   "description": "Days a closed AI case counts as an analyst decision. During that time an investigation that shares a detection rule or verified indicator with it opens a new case only when likely or confirmed malicious (never for on-demand runs).",
    "min": 0
   },
   {

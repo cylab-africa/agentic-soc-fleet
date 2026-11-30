@@ -1915,7 +1915,21 @@ def case_title(title, verdict, host):
     return f"{label} {title}{suffix}"
 
 
-def render_markdown(ctx, final, status):
+def held_case_note(ctx):
+    """Why no case was opened although the verdict qualifies: it repeats
+    activity in an AI case an analyst closed within ANALYST_NOTE_DAYS."""
+    which = "; ".join(f"\"{one_line(n.get('title'), 120)}\", closed "
+                      f"{str(n.get('closed_at') or '')[:10]}, shares "
+                      f"{one_line(', '.join(shared[:4]), 300)}"
+                      for n, shared in closure_matches(ctx)[:3])
+    return ("**No case opened:** this repeats activity in an AI case an analyst closed "
+            f"within the last {ANALYST_NOTE_DAYS} days ({which}). For repeated activity "
+            "only a likely malicious or confirmed malicious verdict opens a new case "
+            "(ANALYST_NOTE_DAYS). If this report needs a case, open one from it in the "
+            "SIEM AI Assistant (Open case); the fleet then dispatches it to the host's node.")
+
+
+def render_markdown(ctx, final, status, held=False):
     c = ctx.case
     lines = [f"## {final['title']}", "",
              f"**Verdict:** {final['verdict'].replace('_', ' ')} | "
@@ -1925,6 +1939,8 @@ def render_markdown(ctx, final, status):
     if final["verdict"] == "inconclusive":
         lines += ["**Analyst review needed:** the available data was not enough for a "
                   "verdict. See Investigation questions and Recommended actions.", ""]
+    if held:
+        lines += [held_case_note(ctx), ""]
     lines += ["### Summary", final["summary"], ""]
     failed = ctx.failed()
     cited = [q for q in dict.fromkeys(re.findall(r"\bQ\d+\b", final["summary"]))
@@ -2154,13 +2170,44 @@ def escalate_case(case, final, title):
 _LOOKUP = object()
 
 
+# Set by main() for --report and --host: an analyst asked for this run, so its
+# result is never held back by an earlier closure
+ON_DEMAND = False
+
+
+def _norm(v):
+    return str(v or "").strip().lower()
+
+
+def closure_matches(ctx):
+    """The host's analyst-closed AI cases (within ANALYST_NOTE_DAYS) that this
+    investigation repeats: they share a detection rule (by name) or a verified
+    indicator with it. [(note, [shared items])], newest closure first. A closed
+    case about other activity on the host does not count."""
+    rules = {_norm(r) for r in getattr(ctx, "hold_rules", ()) if _norm(r)}
+    own = {_norm(x) for x in getattr(ctx, "hold_self", ())} | {_norm(ctx.host)}
+    inds = {_norm(i.get("value")) for i in (getattr(ctx, "case", None) or {}).get("indicators", [])
+            if i.get("verified") and _norm(i.get("value"))} - own
+    out = []
+    for n in analyst_notes_for(ctx.host):
+        shared = ([f"rule {r}" for r in n.get("rules") or [] if _norm(r) in rules]
+                  + [f"indicator {i}" for i in n.get("indicators") or [] if _norm(i) in inds])
+        if shared:
+            out.append((n, list(dict.fromkeys(shared))))
+    return out
+
+
 def held_by_closure(ctx, final):
-    """A verdict that would open a case, held back because an analyst
-    closed one of the host's AI cases within ANALYST_NOTE_DAYS. Only
-    likely_malicious and malicious verdicts open a case then."""
-    return (VERDICTS.index(final["verdict"]) >= VERDICTS.index(CASE_MIN_VERDICT)
+    """A verdict that would open a case, held back because it repeats activity
+    an analyst closed: one of the host's AI cases closed within
+    ANALYST_NOTE_DAYS shares a detection rule or a verified indicator with this
+    investigation (closure_matches). Only likely_malicious and
+    confirmed_malicious verdicts open a case then. Never for on-demand runs
+    (--report, --host): the analyst asked for them."""
+    return (not ON_DEMAND
+            and VERDICTS.index(final["verdict"]) >= VERDICTS.index(CASE_MIN_VERDICT)
             and VERDICTS.index(final["verdict"]) < VERDICTS.index("likely_malicious")
-            and bool(analyst_notes_for(ctx.host)))
+            and bool(closure_matches(ctx)))
 
 
 def new_case_qualifies(ctx, final):
@@ -2176,9 +2223,10 @@ def publish_case(ctx, final, markdown, alerts, status="complete", open_case=_LOO
     verdict, so the analyst working it sees every later finding; a more
     serious verdict also raises its title, severity and verdict tag.
     Otherwise a qualifying verdict (CASE_MIN_VERDICT or worse) opens a new
-    case, except that after an analyst closed one of the host's AI cases
-    within ANALYST_NOTE_DAYS, only a likely_malicious or malicious verdict
-    does. `open_case` is the result of find_recent_case when the caller has
+    case, except that when the investigation repeats a host's AI case an
+    analyst closed within ANALYST_NOTE_DAYS (a shared rule or verified
+    indicator; never for on-demand runs), only a likely_malicious or confirmed_malicious
+    verdict does. `open_case` is the result of find_recent_case when the caller has
     already looked it up."""
     if not CASES_ENABLED:
         return {"action": "disabled"}
@@ -2204,7 +2252,7 @@ def publish_case(ctx, final, markdown, alerts, status="complete", open_case=_LOO
         elif held_by_closure(ctx, final):
             # An analyst closed this host's activity recently. Only a malicious
             # verdict opens a new case; the rest is recorded in the index
-            log.info("%s: no new case: verdict %s after an analyst closure (ANALYST_NOTE_DAYS)",
+            log.info("%s: no new case: verdict %s repeats an analyst-closed case (ANALYST_NOTE_DAYS)",
                      ctx.host, final["verdict"])
             return {"action": "held_by_analyst_closure"}
         elif qualifies:
@@ -2322,6 +2370,14 @@ def alert_note(alerts, copies, report):
 
 def save_investigation(ctx, final, status, alerts, report=None):
     copies = alert_copies(ctx, alerts, report)
+    # Detection rules this investigation covers, matched against closed cases
+    ctx.hold_rules = ({a.get("rule_name") or a.get("kibana.alert.rule.name") or a.get("rule.name")
+                       for a in alerts + copies}
+                      | set(n.split(": ", 1)[-1] for n in (report or {}).get("rule_names") or []))
+    # The host's own name and addresses appear in every report about it, so
+    # they never count as a shared indicator
+    ctx.hold_self = ({ctx.host} | set((report or {}).get("host_ips") or [])
+                     | {ip for a in alerts for ip in as_list(a.get("host.ip"))})
     # A report for a host with an open AI case goes on that case with its
     # alerts attached. The case syncs alert status, so closing the alerts
     # here would be undone at once, leaving them open but tagged as closed.
@@ -2345,7 +2401,11 @@ def save_investigation(ctx, final, status, alerts, report=None):
     else:
         closed, close_error = close_alerts(ctx.host, alerts + copies, final["verdict"],
                                            final.get("confidence"), "Closed by AI investigation")
-    markdown = render_markdown(ctx, final, status)
+    # A qualifying verdict held back by a recent analyst closure: the report says
+    # so, and the SIEM AI Assistant can open the case from it
+    held = bool(CASES_ENABLED and status != "model_error" and not open_case and not lookup_error
+                and held_by_closure(ctx, final))
+    markdown = render_markdown(ctx, final, status, held)
     if syncs and verdict_closes(final["verdict"], final.get("confidence")):
         markdown += ("\n\n_The detection alerts were attached to this case and left open, "
                      "although this verdict would otherwise close them. The case syncs alert "
@@ -2618,6 +2678,106 @@ def add_report_to_case(case, report, reason):
              reason.rstrip("."))
 
 
+# ---------------------------------------------------------------- Case on request
+
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+REQUESTER_RE = re.compile(r"^[\w.@-]{1,128}$")
+
+
+def open_case_on_request(doc_id, requested_by):
+    """Open a Kibana case for a saved investigation that did not get one, at an
+    analyst's request (the SIEM AI Assistant's Open case, or --open-case): most
+    often a verdict held back because an analyst closed one of the host's AI
+    cases within ANALYST_NOTE_DAYS. The investigator opens it with its own key,
+    exactly as it opens its other cases, so the case dispatcher sends it to the
+    host's node. A host with an open AI case gets the report as a comment on
+    that case instead. The case is tagged investigation:<id>, so it is opened
+    once."""
+    if not CASES_ENABLED:
+        raise SystemExit("Cases are off (CASES_ENABLED=false or no KIBANA_URL).")
+    if not REQUEST_ID_RE.match(doc_id or "") or not REQUESTER_RE.match(requested_by or ""):
+        raise SystemExit("Invalid investigation ID or requester.")
+    hits = es("POST", f"/{INVESTIGATION_INDEX}/_search",
+              json={"size": 1, "query": {"ids": {"values": [doc_id]}}}).json()
+    hits = (hits.get("hits") or {}).get("hits") or []
+    if not hits:
+        raise SystemExit(f"No investigation with ID {doc_id}")
+    doc = hits[0].get("_source") or {}
+    host = ((doc.get("host") or {}).get("name") if isinstance(doc.get("host"), dict)
+            else doc.get("host")) or ""
+    if not host:
+        raise SystemExit(f"Investigation {doc_id} names no host.")
+    if (doc.get("case") or {}).get("id"):
+        raise SystemExit(f"Investigation {doc_id} already has case {doc['case']['id']}.")
+    tag = f"investigation:{doc_id}"
+    found = kibana("GET", "/api/cases/_find", params={"tags": tag, "owner": CASE_OWNER, "perPage": 1})
+    if found.get("cases"):
+        raise SystemExit(f"Investigation {doc_id} already has case {found['cases'][0]['id']}.")
+    verdict = doc.get("verdict") if doc.get("verdict") in VERDICTS else "inconclusive"
+    # The alerts the investigation started from, as the original run found them
+    report = None
+    if doc.get("correlation_report_id"):
+        try:
+            report = get_report(doc["correlation_report_id"])
+        except SystemExit:
+            report = None
+    if report:
+        alerts = fetch_alerts(ids=report["alert_ids"]) if report.get("alert_ids") else []
+    elif doc.get("window_start"):
+        alerts = fetch_alerts(host=host, since=parse_ts(doc["window_start"]),
+                              until=parse_ts(doc.get("window_end") or fmt_ts(utcnow())))
+    else:
+        alerts = []
+    alerts = alerts + alert_copies(SimpleNamespace(host=host), alerts, report)
+    head = (f"_Opened by investigate.py at the request of {requested_by} in the SIEM AI "
+            f"Assistant, from investigation {doc_id} "
+            f"({str(doc.get('@timestamp') or '')[:19]}Z), which opened no case._\n\n")
+    body = "\n".join(line for line in str(doc.get("report_markdown") or doc.get("summary") or "")
+                     .splitlines() if not line.startswith("**No case opened:**"))
+    markdown = (head + body)[:29500]
+    case = find_recent_case(host)
+    if case:
+        kibana("POST", f"/api/cases/{case['id']}/comments",
+               json={"type": "user", "owner": CASE_OWNER, "comment": markdown})
+        action = "commented"
+        try:   # tagged too, so the request is not repeated (it reads the latest version)
+            cur = kibana("GET", f"/api/cases/{case['id']}")
+            kibana("PATCH", "/api/cases", json={"cases": [{
+                "id": cur["id"], "version": cur["version"],
+                "tags": list(dict.fromkeys((cur.get("tags") or []) + [tag[:256]]))}]})
+        except RuntimeError as exc:
+            log.warning("Could not tag case %s with %s: %s", case["id"], tag, exc)
+    else:
+        case = kibana("POST", "/api/cases", json={
+            "title": f"[AI] {doc.get('title') or 'Investigation of ' + host}"[:160],
+            "description": markdown,
+            "tags": ["ai-investigation", f"host:{host}"[:256], f"verdict:{verdict}", tag[:256],
+                     f"requested-by:{requested_by}"[:256]],
+            "severity": doc.get("severity") if doc.get("severity") in (
+                "low", "medium", "high", "critical") else "medium",
+            "connector": {"id": "none", "name": "none", "type": ".none", "fields": None},
+            "settings": {"syncAlerts": True},
+            "owner": CASE_OWNER,
+        })
+        action = "created"
+    attached = 0
+    if CASES_ATTACH_ALERTS and alerts:
+        try:
+            attach_alerts(case["id"], alerts)
+            attached = len({a["_id"] for a in alerts if ".alerts-security" in (a.get("_index") or "")})
+        except RuntimeError as exc:
+            log.warning("Could not attach alerts to case %s: %s", case["id"], exc)
+    url = kibana_app_url(f"/app/security/cases/{case['id']}")
+    log.info("%s: case %s %s for investigation %s at the request of %s (%d alerts attached)",
+             host, case["id"], action, doc_id, requested_by, attached)
+    if not attached:
+        log.warning("No alert could be attached, so the case dispatcher has nothing to send "
+                    "to the node. Send a directive from the case instead (Send to node).")
+    print(json.dumps({"case_id": case["id"], "action": action, "url": url,
+                      "alerts_attached": attached}))
+    return case
+
+
 # ---------------------------------------------------------------- Analyst closures
 
 def sync_analyst_notes():
@@ -2664,6 +2824,7 @@ def sync_analyst_notes():
                     "ai_verdict": next((t[8:] for t in case.get("tags", [])
                                         if t.startswith("verdict:")), None),
                     "comments": analyst_comments(case["id"], me),
+                    **closed_case_activity(case, me),
                 })
             # Cases closed earlier were updated earlier, so stop at the cutoff
             if (len(cases) < 100 or
@@ -2678,8 +2839,9 @@ def sync_analyst_notes():
     for n in notes:
         if n["case_id"] in old:
             continue
-        log.info("%s: analyst %s closed case %s; later activity on this host opens a case "
-                 "only when likely malicious or malicious", n["host"], n["closed_by"] or "", n["case_id"])
+        log.info("%s: analyst %s closed case %s; later activity sharing its rules or "
+                 "indicators opens a case only when likely or confirmed malicious",
+                 n["host"], n["closed_by"] or "", n["case_id"])
         lines = [f"Case {n['url']} (AI verdict {n['ai_verdict'] or 'not recorded'}) was "
                  f"closed by {n['closed_by'] or 'an analyst'} at {n['closed_at']}."]
         lines += ([f"Analyst comment: {c['text']}" for c in n["comments"]]
@@ -2688,6 +2850,36 @@ def sync_analyst_notes():
     if notes:
         log.info("Analyst decisions in effect: %d closed AI cases within %d days", len(notes),
                  ANALYST_NOTE_DAYS)
+
+
+INDICATOR_ROW_RE = re.compile(r"^\|\s*[a-z_]+\s*\|\s*`([^`]{1,300})`\s*\|\s*yes\s*\|", re.M)
+
+
+def closed_case_activity(case, me, pages=3):
+    """What a closed AI case was about, for matching later investigations:
+    the names of the detection rules of its attached alerts, and the verified
+    indicators in the reports the script wrote to it (its description and its
+    own comments). Empty lists when Kibana cannot be read."""
+    rules, inds = set(), set(INDICATOR_ROW_RE.findall(case.get("description") or ""))
+    try:
+        for page in range(1, pages + 1):
+            r = kibana("GET", f"/api/cases/{case['id']}/comments/_find",
+                       params={"perPage": 100, "page": page, "sortOrder": "desc"})
+            batch = r.get("comments", [])
+            for c in batch:
+                if c.get("type") == "alert":
+                    name = (c.get("rule") or {}).get("name")
+                    if name:
+                        rules.add(name)
+                elif c.get("type") == "user" and ((c.get("created_by") or {}).get("username") == me
+                                                 or SCRIPT_MARK in (c.get("comment") or "")):
+                    inds.update(INDICATOR_ROW_RE.findall(c.get("comment") or ""))
+            if len(batch) < 100:
+                break
+    except RuntimeError as exc:
+        log.warning("Could not read what case %s was about (%s); a later investigation of the "
+                    "host is not held back by it.", case["id"], str(exc)[:200])
+    return {"rules": sorted(rules)[:200], "indicators": sorted(inds)[:200]}
 
 
 def load_analyst_notes_safe():
@@ -3013,6 +3205,11 @@ def main():
     group.add_argument("--deployment-context", metavar="HOST", nargs="?", const="",
                        help="print the deployment context the models are given (for HOST, "
                             "a host name or IP, when given) and exit")
+    group.add_argument("--open-case", metavar="INVESTIGATION_ID",
+                       help="open a Kibana case for a saved investigation that opened none "
+                            "(for example one held back by a recent analyst closure)")
+    parser.add_argument("--requested-by", metavar="USER",
+                        help="with --open-case: the analyst who asked (recorded on the case)")
     parser.add_argument("--since", help="with --host: alert window start (ISO 8601 UTC)")
     add_output_flags(parser)
     args = parser.parse_args()
@@ -3036,11 +3233,16 @@ def main():
             if hctx is not None:
                 print(json.dumps(host_context_doc(hctx), indent=2))
             return
+        if args.open_case:
+            open_case_on_request(args.open_case, args.requested_by or own_username())
+            return
         with single_instance(f"{STATE_FILE}.lock"):
             started = time.monotonic()
             if args.report or args.host:
-                # On-demand runs are investigated even when a closure covers
-                # them, but the model sees the analyst's decisions
+                # On-demand runs are investigated, and open a case, even when a
+                # closure covers them; the model still sees the analyst's decisions
+                global ON_DEMAND
+                ON_DEMAND = True
                 sync_analyst_notes()
             if args.report:
                 log_summary(started, [investigate_report(get_report(args.report))])

@@ -59,7 +59,7 @@ Tabs, in order; sign-in always opens **Investigations**.
 | Page | Source | Read with |
 |---|---|---|
 | AI cases | Kibana cases tagged `ai-investigation`, by status, with search and **Refresh** (on the list and on each case); detail with the AI report, comments (including fleet findings), attached alert count, fleet tasks and an **Open in Kibana** button | analyst's key |
-| Investigations | Two views: **Investigations** (`siem-host-investigations`) and **Triage** (`siem-host-correlations`, written by `correlate.py`), filter by host and verdict, newest first, 10 per page by default (10, 20, 50 or 100), with **Refresh** (on the list and on each report); detail with the report. A triage report has **Investigate this report** (a Run analysis run of `investigate.py -v --report <id>`) | analyst's key |
+| Investigations | Two views: **Investigations** (`siem-host-investigations`) and **Triage** (`siem-host-correlations`, written by `correlate.py`), filter by host and verdict, newest first, 10 per page by default (10, 20, 50 or 100), with **Refresh** (on the list and on each report); detail with the report. A triage report has **Investigate this report** (a Run analysis run of `investigate.py -v --report <id>`); an investigation report with no case has **Open case…** (`investigate.py -v --open-case <id>`) | analyst's key |
 | Node reports | the report-sink spool, joined to cases through `case-tasks.json`; **Open case…** escalates a report that has no case (see below) | local; the case with the analyst's key |
 | Fleet | `fleet.db`: nodes, last poll (flagged after 15 min), queue per node, case dispatches, expiries; ledger hash chain verified on each load. Fleet network access: the fleet networks (`/etc/agentic-fleet/orchestrator.env`), their firewall rules at the last `agentic-fleet-firewall` run (`firewall-status.json`) and whether ufw is on (`/etc/ufw/ufw.conf`); changing them needs `sudo agentic-fleet-firewall` on the orchestrator | local, read-only |
 | Memory | `MEMORY.md`, the rotated `memory/YYYY-MM-DD.md` files, and the analyst decisions in effect (`.analyst_notes.json`) | local, read-only |
@@ -96,6 +96,18 @@ backend first reads the report with the analyst's own key; the report ID
 (Elasticsearch `_id`, `[A-Za-z0-9_-]`) is checked on both sides and passed to
 the script as its own argument. Same permission and one-run-at-a-time rule as
 the other runs.
+
+**Open case…** (on an investigation report with no case) queues a run of job
+`case`: `investigate.py -v --open-case <id> --requested-by <analyst>`. The
+investigator opens the case with its own key, as it opens its other cases, so
+the case dispatcher sends it to the host's node (the dispatcher only sends
+cases the investigator opened; a case an analyst opened is never dispatched).
+The case gets the report, the investigation's alerts and the tags
+`investigation:<id>` and `requested-by:<analyst>`; a host with an open AI case
+gets the report as a comment instead. The investigation page then links the
+case. Typical use: a verdict held back by the closure hold
+(`ANALYST_NOTE_DAYS`). Same permission and one-run-at-a-time rule as the other
+runs.
 
 ## Open a case from a node report
 
@@ -268,6 +280,12 @@ the fleet:
 It takes every setting from the installed `assistant.env`, keeps the
 certificate and the Elastic key (no superuser needed), shows what it will do
 and asks only to proceed.
+
+**After an upgrade, reload the SIEM AI Assistant in each open browser tab.**
+The web UI is a single-page app: a tab opened before the upgrade keeps running
+the old version, because moving between its pages never reloads it, so new
+buttons and pages do not appear. A normal reload (F5, or Cmd+R on macOS) loads
+the new version; the server already tells browsers not to cache the page.
 
 Answering no to the assistant question leaves an installed assistant as it is
 (not updated). To remove it:

@@ -95,7 +95,8 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
   const back = <a href={`#/siem/${kind}`}>← {LABEL[kind]}</a>;
   if (error) return <>{back}<ErrorBox error={error} /></>;
   if (!data) return <Loading what="report" />;
-  const c = data.case as { url?: string; id?: string } | undefined;
+  const c = data.case as { url?: string; id?: string; action?: string } | undefined;
+  const requested = data.requested_case as { id?: string; status?: string } | null | undefined;
   return (
     <>
       {back}
@@ -106,8 +107,12 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
           <dt>Time</dt><dd><Time value={s(data['@timestamp'])} /></dd>
           <dt>Verdict</dt><dd><Badge value={s(data.verdict)} kind="verdict" /> {s(data.confidence)}</dd>
           {c?.id && <><dt>Case</dt><dd><a href={`#/cases/${encodeURIComponent(c.id)}`}>open case</a></dd></>}
+          {!c?.id && requested?.id && <><dt>Case</dt><dd><a href={`#/cases/${encodeURIComponent(requested.id)}`}>open case</a> <span className="muted small">(opened on request)</span></dd></>}
+          {!c?.id && !requested?.id && kind === 'investigations' && <><dt>Case</dt><dd className="muted">{c?.action === 'held_by_analyst_closure'
+            ? 'none: held back because an analyst closed an AI case for this host recently' : 'none'}</dd></>}
         </dl>
         {kind === 'triage' && <InvestigateReport id={id} hostName={host(data)} />}
+        {kind === 'investigations' && !c?.id && !requested?.id && <OpenCaseForInvestigation id={id} hostName={host(data)} />}
       </Section>
       <Section title="Report">
         <Untrusted text={s(data.report_markdown) || s(data.summary)} label="AI report (quotes SIEM data), shown as plain text" />
@@ -156,6 +161,49 @@ function InvestigateReport({ id, hostName }: { id: string; hostName: string }) {
         ) : (
           <button type="button" disabled={r.busy} onClick={() => setConfirm(true)}
                   title={r.busy ? 'A run is already queued or in progress' : undefined}>Investigate this report</button>
+        )}
+      {r.enabled && r.can_run && r.busy && !confirm && <span className="muted small"> A run is already queued or in progress.</span>}
+    </div>
+  );
+}
+
+// Have the investigator open a case for an investigation that opened none
+// (most often one held back by a recent analyst closure). The investigator
+// opens it with its own account, as it opens its other cases, so the case
+// dispatcher sends it to the host's node; a case opened with the analyst's own
+// account would not be dispatched. The run is recorded under the analyst's name.
+function OpenCaseForInvestigation({ id, hostName }: { id: string; hostName: string }) {
+  const runs = useApi<RunIndex>('/api/runs');
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<ApiError | null>(null);
+  const r = runs.data;
+  if (!r) return null;
+  const start = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const run = await post<RunStatus>('/api/runs', { job: 'case', report_id: id });
+      window.location.hash = `#/run/${encodeURIComponent(run.id)}`;
+    } catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); setConfirm(false); runs.reload(); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="report-action">
+      <ErrorBox error={err} />
+      {!r.enabled ? <p className="muted small">{r.reason}</p>
+        : !r.can_run ? <p className="muted small">Opening a case on request requires {r.required}.</p>
+        : confirm ? (
+          <div className="confirm">
+            <p className="small">Runs <span className="mono">investigate.py -v --open-case {id}</span> as the investigator's account:
+              it opens a Kibana case for {hostName} from this report, with its alerts attached (or adds the report to the host's
+              open AI case), recorded under your name. If {hostName} is an enrolled node, the case dispatcher sends it to the
+              node within a few minutes.</p>
+            <button type="button" disabled={busy} onClick={start}>{busy ? 'Starting…' : 'Open case'}</button>
+            <button type="button" className="secondary" onClick={() => setConfirm(false)}>Cancel</button>
+          </div>
+        ) : (
+          <button type="button" disabled={r.busy} onClick={() => setConfirm(true)}
+                  title={r.busy ? 'A run is already queued or in progress' : undefined}>Open case…</button>
         )}
       {r.enabled && r.can_run && r.busy && !confirm && <span className="muted small"> A run is already queued or in progress.</span>}
     </div>

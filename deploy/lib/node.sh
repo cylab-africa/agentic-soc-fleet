@@ -94,9 +94,8 @@ node_ask_settings() {
     info "existing node settings in $ENV_FILE:"
     info "  Node host name : $NODE_ID"
     info "  Orchestrator   : $ORCH"
-    info "  Model          : $LLM_BACKEND $LLM_MODEL at $LLM_URL"
     info "  Enrolled       : $enrolled"
-    confirm_yes "Keep these settings? (No asks for each one again)" && KEEP=1
+    confirm_yes "Keep this host name and orchestrator? (No asks for them again; the model is asked separately)" && KEEP=1
   fi
   if [ "$KEEP" = 0 ]; then
     ask_required NODE_ID "This node's host name, exactly as the SIEM reports it (host.name)" "${NODE_ID:-$(hostname -s)}"
@@ -104,9 +103,17 @@ node_ask_settings() {
     info "Use the orchestrator name or IP address that its certificate lists (its installer printed them)."
     ask_required ORCH "Orchestrator host name or IP address" "$ORCH"
   fi
-  # The model is asked after enrollment, which brings the orchestrator's defaults.
+  # The model is its own question, whatever was kept above: always asked when
+  # none is set, otherwise only if the operator wants to change it. Its
+  # questions come after enrollment, which brings the orchestrator's defaults.
   ASK_MODEL=0
-  { [ "$KEEP" = 0 ] || [ -z "$LLM_URL" ]; } && ASK_MODEL=1
+  if [ -z "$LLM_URL" ]; then
+    info "Model: not set yet (asked after you proceed)"
+    ASK_MODEL=1
+  else
+    info "Model: $LLM_BACKEND $LLM_MODEL at $LLM_URL"
+    confirm_no "Change the model (backend, URL, name, API key)?" && ASK_MODEL=1
+  fi
 
   DO_ENROLL=0; ENROLL_SECRET=""
   if [ "$enrolled" = no ] || [ "${REENROLL:-0}" = 1 ] || { [ "$KEEP" = 0 ] && confirm_no "Enroll this node again (new key, certificate and remediation key)?"; }; then
@@ -189,7 +196,7 @@ node_review() {
   log "Review"
   info "Node host name : $NODE_ID"
   info "Orchestrator   : https://$ORCH:8773/poll (poll), https://$ORCH:8770/mcp (reports)"
-  if [ "$ASK_MODEL" = 1 ]; then info "Model          : asked after enrollment$([ "$DO_ENROLL" = 1 ] && echo " (the orchestrator's defaults are offered)")"
+  if [ "$ASK_MODEL" = 1 ]; then info "Model          : $([ "$DO_ENROLL" = 1 ] && echo "asked after enrollment (the orchestrator's defaults are offered)" || echo "asked after you proceed")"
   else info "Model          : $LLM_BACKEND $LLM_MODEL at $LLM_URL"; fi
   info "Enroll         : $([ "$DO_ENROLL" = 1 ] && echo 'yes (CA, certificate, token and model defaults from the orchestrator)' || echo 'no (already enrolled)')"
   info "Node.js        : $NODE_BIN ($("$NODE_BIN" -v))"

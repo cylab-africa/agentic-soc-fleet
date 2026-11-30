@@ -78,16 +78,22 @@ All three installers ask the same things:
 
 | Prompt | Notes |
 |---|---|
-| Node host name | Exactly as the SIEM reports `host.name`; cases are routed by it |
+| Node host name | As the SIEM reports `host.name`. Cases are routed by the host's machine ID (`host.id`) first, and by name when alerts lack it |
 | Orchestrator host name or IP address | One the orchestrator certificate lists (its installer printed them) |
 | Enrollment secret | From the orchestrator; hidden prompt |
 | Model backend, URL, model name, model CA | Asked after enrollment, with the orchestrator's defaults filled in (press Enter to accept). Backends: `ollama`, `openai`, `litellm`, `anthropic` or `gemini`. Model CA: `fleet` for the fleet's Ollama TLS proxy, a CA file for another private CA, or blank for a public endpoint |
 | Model API key | Only for backends that need one |
 
 Before enrolling it shows a review, including whether the executor will be
-dry-run or live, and asks to proceed. After the model questions it checks that
-the model answers with a tool call; if not, it warns and investigations fail
-until the model settings are fixed.
+dry-run or live, and asks to proceed. The model questions come after you
+proceed. Then it checks that the model answers with a tool call; if not, it
+warns and investigations fail until the model settings are fixed.
+
+**Re-running the installer** shows the installed settings and asks two separate
+questions: whether to keep the host name and orchestrator, and, when a model is
+set, whether to change the model (backend, URL, name and API key). A node with
+no model yet is always asked for one. So changing only the model means Yes to
+the first and Yes to the second.
 
 ## Windows
 
@@ -235,7 +241,7 @@ the command).
 
 - **New keys:** re-run with `--reenroll` (`-Reenroll`).
 - **Another orchestrator, or a new orchestrator install** (new fleet CA):
-  re-run the installer, answer No to keeping the settings, give the new
+  re-run the installer, answer No to keeping the host name and orchestrator, give the new
   address, and enroll again with its enrollment secret.
 - **Renamed host or new address:** nothing to do. The node reports its current
   name and addresses on each poll, and cases reach it by its machine ID (the

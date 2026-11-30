@@ -572,6 +572,16 @@ from monitored endpoints, DHCP-index correlation, and hostname→MAC→IP routin
   (see Added).
 
 ### Fixed
+- **Windows node installer stopped after enrollment** (2026-11-30) when the
+  orchestrator offered no model defaults (no `/etc/agentic-fleet/node-model.env`,
+  as with a cloud model): reading the empty offer failed under strict mode
+  ("The property 'Name' cannot be found"). It now looks properties up by name.
+- **Node installers: the model is its own question** (2026-11-30). Re-running a
+  node installer asks whether to keep the host name and orchestrator, and
+  separately whether to change the model; a node with no model is always asked
+  for one. Before, changing the model meant answering every question again,
+  and the review's "asked after enrollment" read as if the model would be
+  skipped when not re-enrolling.
 - **Investigator: host context left out of the prompts when Fleet context is
   off.** With `FLEET_HOST_CONTEXT=false`, triage still sent
   `"host_context": "unavailable (Fleet could not be read)"` and both stages

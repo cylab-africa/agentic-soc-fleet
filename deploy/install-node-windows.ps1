@@ -140,10 +140,9 @@ if ($existing) {
     Node host name : $($cfg.hostname)
     Poll URL       : $($cfg.poll_url)
     Report URL     : $($cfg.report_url)
-    Model          : $($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)
     Enrolled       : $(if ($enrolled) { 'yes' } else { 'no' })
 "@ | Write-Host
-  $keepSettings = Confirm-Yes 'Keep these settings? (No asks for each one again)'
+  $keepSettings = Confirm-Yes 'Keep this host name and orchestrator? (No asks for them again; the model is asked separately)'
 }
 
 $secretsDir = $paths.Secrets
@@ -160,8 +159,16 @@ if (-not $keepSettings) {
   $cfg.poll_url = "https://${orch}:8773/poll"
   $cfg.report_url = "https://${orch}:8770/mcp"
 }
-# The model is asked after enrollment, which brings the orchestrator's defaults.
-$askModel = (-not $keepSettings) -or (-not $cfg.LLM_URL)
+# The model is its own question, whatever was kept above: always asked when
+# none is set, otherwise only if the operator wants to change it. Its questions
+# come after enrollment, which brings the orchestrator's defaults.
+if (-not $cfg.LLM_URL) {
+  Info 'Model: not set yet (asked after you proceed)'
+  $askModel = $true
+} else {
+  Info "Model: $($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)"
+  $askModel = Confirm-No 'Change the model (backend, URL, name, API key)?'
+}
 
 $doEnroll = (-not $enrolled) -or $Reenroll -or (-not $keepSettings -and (Confirm-No 'Enroll this node again (new key, certificate and remediation key)?'))
 $enrollSecret = $null
@@ -188,7 +195,7 @@ Log 'Review'
 @"
     Node host name   : $($cfg.hostname)
     Orchestrator     : $($cfg.poll_url) (poll), $($cfg.report_url) (reports)
-    Model            : $(if ($askModel) { 'asked after enrollment' + $(if ($doEnroll) { ' (the orchestrator''s defaults are offered)' } else { '' }) } else { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" })
+    Model            : $(if (-not $askModel) { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" } elseif ($doEnroll) { 'asked after enrollment (the orchestrator''s defaults are offered)' } else { 'asked after you proceed' })
     Enroll           : $(if ($doEnroll) { 'yes (CA, certificate, token and model defaults from the orchestrator)' } else { 'no (already enrolled)' })
     Executor         : $(if ($execLive) { 'LIVE (approved actions run)' } else { 'dry-run (approved actions are logged, not run)' })
     Code             : $codeDir
@@ -244,11 +251,13 @@ $offer = $null
 $offerFile = Join-Path $paths.Root 'model-defaults.json'
 if ($doEnroll -and (Test-Path -LiteralPath $offerFile)) {
   try { $offer = ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($offerFile)) } catch { $offer = $null }
-  if ($offer -and -not ($offer.PSObject.Properties.Name -contains 'LLM_URL')) { $offer = $null }
+  # Properties[name], not Properties.Name: an empty offer ({} when the orchestrator
+  # has no node-model.env) has no properties, and strict mode throws on .Name
+  if ($offer -and -not $offer.PSObject.Properties['LLM_URL']) { $offer = $null }
   if ($offer) { Info "the orchestrator offers: $($offer.LLM_BACKEND) $($offer.LLM_MODEL) at $($offer.LLM_URL)" }
 }
 function Get-Offer ($name) {
-  if ($offer -and ($offer.PSObject.Properties.Name -contains $name)) { return [string]$offer.$name }
+  if ($offer -and $offer.PSObject.Properties[$name]) { return [string]$offer.$name }
   return ''
 }
 if ($askModel) {

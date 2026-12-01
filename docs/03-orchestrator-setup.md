@@ -253,73 +253,147 @@ The Fleet tab shows the networks, whether their rules were present at the last
 ## 10. Remote nodes (proxy or VPN)
 
 Nodes only connect out, identify themselves by certificate and report their
-own addresses, so a node does not have to be on the orchestrator's LAN. A
-common layout for remote users: the node connects to a proxy in the cloud, and
-the proxy reaches the orchestrator over a VPN.
+own addresses, so a node does not have to be on the orchestrator's LAN. When
+the orchestrator has only an internal address, remote nodes reach it through a
+proxy in the cloud (any provider) that forwards TCP to the orchestrator over a
+VPN:
 
 ```
-remote node --TLS--> proxy (public name) --VPN--> orchestrator :8770 :8772 :8773
+remote node ──TLS──> fleet-proxy.example.org (public IP, nginx stream)
+                        └── VPN ──> orchestrator internal IP :8770 :8772 :8773
 ```
 
-**1. The proxy must pass TLS through.** Nodes authenticate with their client
-certificates, end to end with the orchestrator. A proxy that terminates HTTPS
-presents its own certificate instead, and every node is refused. Forward plain
-TCP (layer 4). For example, nginx with its `stream` module:
+The proxy only relays bytes. TLS runs end to end between the node and the
+orchestrator, so nodes still authenticate with their client certificates and
+the proxy never holds a fleet key.
+
+### What to enter in the installers
+
+| Installer prompt | Enter |
+|---|---|
+| Orchestrator: Orchestrator IP address | Its internal IP (local nodes and the proxy connect to it) |
+| Orchestrator: Other names | The proxy's DNS name, e.g. `fleet-proxy.example.org` |
+| Orchestrator: Fleet networks | The address the proxy's connections arrive from, as `/32` (usually its VPN tunnel address; the VPN gateway's address if it translates addresses), plus the LAN subnet of any local nodes. Not the proxy's public IP: remote nodes' own addresses never reach the orchestrator |
+| Remote node: Orchestrator host name or IP address | The proxy's DNS name, exactly as entered at "Other names". Not its public IP: cloud IPs change, and the IP is not in the certificate |
+| Local node: Orchestrator host name or IP address | The orchestrator's internal IP or name, as before |
+
+An orchestrator already installed gets the proxy's name by re-running
+`./deploy/install-orchestrator.sh`: it asks for the other names and the fleet
+networks even when you keep the other settings, and offers a new certificate
+when a name is missing. Local nodes keep working, since the name and address
+they use stay in the certificate. The fleet networks can also be changed on
+their own: `sudo agentic-fleet-firewall add <PROXY_TUNNEL_IP>/32` (section 9).
+
+### 1. Connect the proxy to the orchestrator's network
+
+The proxy must reach the orchestrator's internal IP on tcp 8770, 8772 and 8773:
+a site-to-site VPN from the cloud network (Cloud VPN on GCP, Site-to-Site VPN
+on AWS, VPN Gateway on Azure) or WireGuard between the proxy and a gateway on
+your side. Test from the proxy:
+
+```bash
+nc -vz <ORCHESTRATOR_INTERNAL_IP> 8773
+```
+
+A refusal or timeout here is the VPN or the orchestrator's firewall: the
+proxy's tunnel address must be in the fleet networks.
+
+### 2. Install nginx with the stream module
+
+On the proxy (Ubuntu or Debian; other distributions package the module
+similarly):
+
+```bash
+sudo apt-get update
+sudo apt-get install -y nginx libnginx-mod-stream
+```
+
+`stream` is a top-level nginx block, so it does not go in `sites-enabled`
+(those are inside `http`). Add an include for it once, at the end of
+`/etc/nginx/nginx.conf`, outside the `http { }` block:
+
+```bash
+sudo mkdir -p /etc/nginx/stream.d
+echo 'stream { include /etc/nginx/stream.d/*.conf; }' | sudo tee -a /etc/nginx/nginx.conf
+```
+
+### 3. Forward the fleet ports
+
+`/etc/nginx/stream.d/agentic-fleet.conf`:
 
 ```nginx
-stream {
-    server { listen 8770; proxy_pass <ORCHESTRATOR_VPN_ADDRESS>:8770; }   # reports
-    server { listen 8773; proxy_pass <ORCHESTRATOR_VPN_ADDRESS>:8773; }   # poll
-    server {                                                              # enrollment
-        listen 8772; proxy_pass <ORCHESTRATOR_VPN_ADDRESS>:8772;
-        allow <VPN_OR_ADMIN_NETWORK>; deny all;
-    }
+# Agentic SOC Fleet: TCP pass-through to the orchestrator. No "ssl" on these
+# listeners: TLS must reach the orchestrator untouched, or every node is refused.
+upstream fleet_reports { server <ORCHESTRATOR_INTERNAL_IP>:8770; }
+upstream fleet_enroll  { server <ORCHESTRATOR_INTERNAL_IP>:8772; }
+upstream fleet_poll    { server <ORCHESTRATOR_INTERNAL_IP>:8773; }
+
+server { listen 8770; proxy_pass fleet_reports; proxy_timeout 10m; }   # reports (need a node certificate)
+server { listen 8773; proxy_pass fleet_poll;    proxy_timeout 2m;  }   # poll (needs a node certificate)
+server {                                                               # enrollment (needs the enrollment secret)
+    listen 8772; proxy_pass fleet_enroll; proxy_timeout 2m;
+    allow <ADMIN_OR_VPN_RANGE>;   # where you enroll nodes from
+    deny  all;
 }
 ```
 
-HAProxy in `mode tcp` works the same way. Do not use an HTTP proxy, or a TLS
-proxy that re-encrypts.
-
-**2. Limit enrollment at the proxy.** Once the proxy is allowed through the
-orchestrator's firewall, anyone who reaches the proxy reaches the enrollment
-port. The enrollment secret still protects it, but expose 8772 only to
-VPN-authenticated users, or open it only while nodes are being enrolled. Poll
-and reports need a node certificate.
-
-**3. Allow the proxy's address on the orchestrator.** The orchestrator sees
-the proxy's address on the VPN, not the users':
-
 ```bash
-sudo agentic-fleet-firewall add <PROXY_VPN_ADDRESS>/32
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-**4. Put the proxy's name in the orchestrator certificate.** Remote nodes
-connect to the proxy's public name, and they check the certificate against
-that name. Re-run `./deploy/install-orchestrator.sh`, give the proxy's DNS name
-at "Other names" (asked even when you keep the other settings), and let it
-issue a new certificate. Local nodes keep working: the name and address they use stay in
-the certificate.
+HAProxy in `mode tcp` works the same way. Do not use an HTTP or HTTP CONNECT
+proxy (Squid, for example): the nodes do not use one. Do not use a TLS proxy
+that re-encrypts: it replaces the orchestrator's certificate.
 
-**5. Install remote nodes with the proxy's name.** At "Orchestrator host name
-or IP address", give the proxy's public DNS name.
+### 4. Open the proxy's cloud firewall
 
-**6. Give remote nodes a model.** The node loop calls its model endpoint
-directly. Either forward the model proxy's port (11443) through the same proxy
-and allow the proxy's address with `setup-ollama-tls.sh --allow`, or set a
-hosted model on remote nodes. The model proxy's certificate must list the name
-remote nodes use: with `setup-ollama-tls.sh local` it takes the orchestrator
-certificate's names (re-run it after step 4); for a GPU server, add
-`--name <PROXY_NAME>` to `issue`.
+Allow tcp 8770 and 8773 from anywhere (remote nodes can have any address), and
+tcp 8772 only from where you enroll nodes, or open 8772 only while enrolling.
+On GCP, for example:
 
-**What changes for remote nodes:**
+```bash
+gcloud compute firewall-rules create agentic-fleet-nodes \
+  --allow tcp:8770,tcp:8773 --source-ranges 0.0.0.0/0 --target-tags fleet-proxy
+gcloud compute firewall-rules create agentic-fleet-enroll \
+  --allow tcp:8772 --source-ranges <ADMIN_OR_VPN_RANGE> --target-tags fleet-proxy
+```
 
-- **Routing is by host name.** A case is sent to the node whose enrolled
-  hostname matches the alert's `host.name`, as for local nodes.
+Anyone who reaches the proxy reaches the enrollment port, which the enrollment
+secret protects; poll and reports need a node certificate. Limiting 8772 keeps
+the secret from being guessed at from the internet.
+
+### 5. Check the address the orchestrator sees
+
+On the orchestrator, while a remote node polls (every 5 minutes):
+
+```bash
+sudo ss -tn state established '( sport = :8773 or sport = :8770 )'
+```
+
+The peer address is what the fleet networks must contain. If it differs from
+what you entered: `sudo agentic-fleet-firewall set <ADDRESS>/32,<LAN_SUBNET>`.
+
+### 6. Give remote nodes a model
+
+The node loop calls its model endpoint directly. A cloud model needs nothing
+more: remote nodes reach it over the internet. For an Ollama server behind the
+fleet's TLS proxy (section 6), forward its port (11443) through nginx the same
+way, add the proxy's tunnel address with `setup-ollama-tls.sh --allow`, and make
+sure that proxy's certificate lists the name remote nodes use (with
+`setup-ollama-tls.sh local` it takes the orchestrator certificate's names, so
+re-run it after adding the proxy's name; for a GPU server, add
+`--name <PROXY_NAME>` to `issue`).
+
+### What changes for remote nodes
+
+- **Routing is unchanged.** Cases reach a node by its machine ID (the SIEM's
+  `host.id`), then by name, whatever address the node has.
 - **Addresses do not identify them.** A remote node reports home or hotel
   addresses (such as 192.168.1.10), which other nodes or LAN hosts may also
   have. The AI's deployment context uses a node's address to recognize it only
   when the address is inside a fleet network and no other host reports it; a
   remote node is recognized by its name.
 - **Logs show the proxy's address.** The orchestrator's logs, and the ledger's
-  refused enrollments, show the proxy's address, not the node's. Look at the
-  proxy's logs to find the remote side.
+  refused enrollments, show the proxy's tunnel address, not the node's. The
+  proxy's logs (`/var/log/nginx/error.log`, or add an `access_log` with a
+  `log_format` to the `stream` block) show the remote side.

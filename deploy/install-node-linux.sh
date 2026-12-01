@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # install-node-linux.sh - install, upgrade or remove the Agentic Security Fleet
-# v0.2 node on Linux (Ubuntu 24.04 first; any systemd distribution with
-# Node.js 22.5 or later).
+# v0.2 node on Linux (tested on Ubuntu 24.04, 22.04 and 20.04; any systemd
+# distribution with Node.js 22.5 or later).
 #
 # No OpenClaw: each directive runs through the bounded, read-only
 # investigation loop (transport/node/). The script:

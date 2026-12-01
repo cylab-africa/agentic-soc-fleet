@@ -26,7 +26,7 @@ cases; the fleet only adds comments.
    correlate,      |            | open AI     | comments
    investigate     |            v cases       |
  +--------------------------------------------------------------+
- | Orchestrator (Ubuntu 24.04)                                  |
+ | Orchestrator (Ubuntu 24.04 or 22.04)                         |
  |  SIEM AI investigator   case dispatcher --> directive queue  |
  |  SIEM AI Assistant      registration :8772   poll :8773      |
  |  (web UI, :8443)        report sink :8770    fleet CA        |

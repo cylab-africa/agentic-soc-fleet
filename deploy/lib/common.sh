@@ -17,9 +17,10 @@ require_ubuntu24() {
   [ -r /etc/os-release ] || die "cannot read /etc/os-release"
   . /etc/os-release
   [ "${ID:-}" = "ubuntu" ] || warn "This installer targets Ubuntu; detected ID=${ID:-unknown}."
+  # Tested on 24.04 and 22.04 (2026-12-01)
   case "${VERSION_ID:-}" in
-    24.*) : ;;
-    *) warn "Targeted at Ubuntu 24.04; detected VERSION_ID=${VERSION_ID:-unknown}. Continuing." ;;
+    24.*|22.*) : ;;
+    *) warn "Tested on Ubuntu 24.04 and 22.04; detected VERSION_ID=${VERSION_ID:-unknown}. Continuing." ;;
   esac
 }
 require_sudo() {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # install-orchestrator.sh — provision the Agentic SOC Fleet orchestrator on
-# Ubuntu 24.04 (v0.2). Two installation options:
+# Ubuntu 24.04 or 22.04 (v0.2). Two installation options:
 #
 #   investigator  The SIEM AI investigator only: correlate.py + investigate.py,
 #                 installed by siem-investigator/install.sh. They correlate and

@@ -4,8 +4,8 @@
 
 | Host | Operating system | Software the installer needs | Installed for you |
 |---|---|---|---|
-| Orchestrator | Ubuntu 24.04 LTS | Node.js 22.5 or later, Python 3 | Everything else (systemd services, nginx for the optional Ollama proxy) |
-| Linux node | Ubuntu 24.04 first; Debian-family with apt; other systemd distributions with a root-owned Node.js 22.5 or later | apt and systemd | Node.js (current LTS from the NodeSource apt repository), OpenSSL |
+| Orchestrator | Ubuntu 24.04 or 22.04 LTS (both tested) | Node.js 22.5 or later, Python 3 | Everything else (systemd services, nginx for the optional Ollama proxy) |
+| Linux node | Ubuntu 24.04, 22.04 and 20.04 (tested); other Debian-family systems with apt; other systemd distributions with a root-owned Node.js 22.5 or later | apt and systemd | Node.js (current LTS from the NodeSource apt repository), OpenSSL |
 | macOS node | A supported macOS release, Apple silicon or Intel | Nothing | Node.js (current LTS from nodejs.org, checksum and Apple signature checked, in `/opt/agentic-fleet/runtime`) |
 | Windows node | Windows 10 1803 or later, Windows 11, Windows Server 2019 or later | Windows PowerShell 5.1 and .NET Framework 4.7.2 or later (both part of these releases) | Nothing: no Node.js, OpenSSL or PowerShell 7 |
 | Pentest agent | Kali Linux 2024.x or later | OpenClaw, installed and onboarded with a model | The pentest skills and tools |

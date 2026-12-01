@@ -581,6 +581,14 @@ DHCP-index correlation and MAC or IP routing.
   (see Added).
 
 ### Fixed
+- **Tested platforms and remote-node proxy guide** (2026-12-01). The
+  orchestrator installer has run on Ubuntu 22.04 as well as 24.04 and no longer
+  warns there; the Linux node installer has run on Ubuntu 24.04, 22.04 and
+  20.04. Setup guide section 10 is now a full walk-through for remote nodes
+  behind a cloud proxy (any provider): what to enter in each installer, the
+  VPN path, nginx `stream` pass-through with a restricted enrollment port, the
+  cloud firewall (GCP example), checking the address the orchestrator sees, and
+  why an HTTP CONNECT proxy (Squid) does not work.
 - **Node reports dropped valid citations** (2026-12-01). When the model wrote
   prose in a citation field ("Q3: logons from ..."), the check split it into
   words, did not recognize "Q3:" and removed the citation, listing every word

@@ -268,7 +268,20 @@ function cited(ids, where) {
   else if (text && !good.length) warnings.push(`${where} cites no query by its ID.`);
   return good;
 }
-const arr = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]);
+// The items of a list field. Some models send an array argument as a
+// JSON-encoded string, sometimes with stray characters after it; it is
+// decoded, not printed raw (and not dropped, for lists of objects).
+const arr = (v) => {
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (t.startsWith('[')) {
+      for (const s of [t, t.slice(0, t.lastIndexOf(']') + 1)]) {
+        try { const p = JSON.parse(s); if (Array.isArray(p)) return p; } catch { /* next candidate */ }
+      }
+    }
+  }
+  return Array.isArray(v) ? v : v == null || v === '' ? [] : [v];
+};
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 
 const L = [`Node investigation report: ${hostName}`, `Task: ${taskId}`];

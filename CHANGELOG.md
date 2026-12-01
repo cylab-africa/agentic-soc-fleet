@@ -11,6 +11,23 @@ follow semantic versioning.
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
+## [Unreleased]
+
+### Fixed
+- **Windows nodes: the registry persistence check always failed** (2026-12-01).
+  `persistence_check` with category `all` or `registry` stopped with "The
+  property 'Debugger' cannot be found on this object": under strict mode,
+  reading the Debugger value of an Image File Execution Options key that has
+  none is an error, and most have none. Registry, startup-folder and WMI
+  persistence were therefore never checked on Windows. The value is now read
+  with `RegistryKey.GetValue`, and the Winlogon Shell and Userinit values the
+  same safe way.
+- **Node reports: a list sent as a JSON string printed raw** (2026-12-01).
+  When the model sent a list field (open questions, findings, timeline,
+  indicators, recommended actions) as a JSON-encoded string, the report
+  printed the string, brackets and all; on Windows a stringified list of
+  findings or timeline entries was dropped. Both node loops now decode it.
+
 ## [v0.2.2] — 2026-12-01
 
 ### Fixed

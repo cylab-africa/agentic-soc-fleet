@@ -304,6 +304,23 @@ function Get-Cited($ids, [string]$where) {
   return $good
 }
 function Get-Field($h, [string]$k) { if ($h -and $h.Contains($k) -and $null -ne $h[$k]) { return $h[$k] } }
+# The items of a list field. Some models send an array argument as a
+# JSON-encoded string, sometimes with stray characters after it; it is
+# decoded, not printed raw (and not dropped, for lists of objects).
+function Get-ListField($h, [string]$k) {
+  $v = Get-Field $h $k
+  if ($v -is [string]) {
+    $t = $v.Trim()
+    if ($t.StartsWith('[')) {
+      foreach ($cand in @($t, $t.Substring(0, $t.LastIndexOf(']') + 1))) {
+        $parsed = $null
+        try { $parsed = ConvertTo-FleetHashtable (ConvertFrom-FleetJson $cand) } catch { $parsed = $null }
+        if ($null -ne $parsed) { foreach ($x in @($parsed)) { $x }; return }
+      }
+    }
+  }
+  foreach ($x in @($v)) { if ($null -ne $x) { $x } }
+}
 
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add("Node investigation report: $hostName")
@@ -316,7 +333,7 @@ if ($final) {
   $lines.Add("Verdict: $verdict (confidence $conf)")
   $lines.Add("Status: $status")
   $lines.Add(''); $lines.Add('Summary'); $lines.Add([string](Get-Field $final 'summary'))
-  $findings = @(Get-Field $final 'findings')
+  $findings = @(Get-ListField $final 'findings')
   $lines.Add(''); $lines.Add('Findings')
   $n = 0
   foreach ($f in $findings) {
@@ -336,7 +353,7 @@ if ($final) {
              'The case file and queries below are what it collected; an analyst needs to review them.')
 }
 
-$tl = @(Get-Field $script:case 'timeline')
+$tl = @(Get-ListField $script:case 'timeline')
 if ($tl.Count) {
   $lines.Add(''); $lines.Add('Timeline (case file)')
   $i = 0
@@ -347,7 +364,7 @@ if ($tl.Count) {
     $lines.Add("- $([string](Get-Field $t 'time')) $([string](Get-Field $t 'event')) [$($cited -join ', ')]")
   }
 }
-$ind = @(Get-Field $script:case 'indicators')
+$ind = @(Get-ListField $script:case 'indicators')
 if ($ind.Count) {
   $lines.Add(''); $lines.Add('Indicators (case file)')
   $i = 0
@@ -360,7 +377,7 @@ if ($ind.Count) {
 }
 foreach ($sec in @(@('not_determined', 'Could not determine', $final), @('recommended_actions', 'Recommended actions (for the analyst; nothing was changed on this host)', $final),
                    @('open_questions', 'Open questions (case file)', $script:case))) {
-  $items = @(Get-Field $sec[2] $sec[0])
+  $items = @(Get-ListField $sec[2] $sec[0])
   if ($items.Count) { $lines.Add(''); $lines.Add($sec[1]); foreach ($x in $items) { $lines.Add("- $x") } }
 }
 $notes = [string](Get-Field $script:case 'notes')

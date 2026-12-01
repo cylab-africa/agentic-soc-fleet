@@ -438,13 +438,18 @@ function Tool-persistence_check($A) {
     $wl = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($wl) {
       foreach ($n in @('Shell', 'Userinit')) {
-        $v = [string]$wl.$n
+        # Strict mode: reading a value the key does not have would throw
+        $prop = $wl.PSObject.Properties[$n]
+        $v = if ($prop) { [string]$prop.Value } else { '' }
         $normal = if ($n -eq 'Shell') { '^explorer\.exe$' } else { '^C:\\Windows\\system32\\userinit\.exe,?$' }
         if ($ms -or $v -notmatch $normal) { [pscustomobject][ordered]@{ category = 'registry'; location = 'HKLM\...\Winlogon'; name = $n; command = $v; signature = ''; signer = ''; modified_utc = '' } }
       }
     }
+    # Most IFEO keys have no Debugger value; RegistryKey.GetValue returns
+    # $null for those, where reading .Debugger failed the whole check under
+    # strict mode ("The property 'Debugger' cannot be found on this object")
     Get-ChildItem 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue | ForEach-Object {
-      $dbg = (Get-ItemProperty -LiteralPath $_.PSPath -Name Debugger -ErrorAction SilentlyContinue).Debugger
+      $dbg = $_.GetValue('Debugger')
       if ($dbg) { [pscustomobject][ordered]@{ category = 'registry'; location = 'HKLM\...\Image File Execution Options'; name = $_.PSChildName; command = [string]$dbg; signature = ''; signer = ''; modified_utc = '' } }
     }
   }

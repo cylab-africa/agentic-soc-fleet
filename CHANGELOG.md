@@ -7,9 +7,65 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2`, 2026-11-30) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` 2026-12-01) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.1] — 2026-12-01
+
+Changes since `v0.2`, found by running v0.2 on real hosts.
+
+### Added
+- **A held-back case is visible, and can be opened on request** (2026-12-01).
+  A report held back by the closure hold said nothing about it, and nothing
+  reached the host's node.
+  The report now says "No case opened", naming the closed case; the SIEM AI
+  Assistant shows why on the investigation page and offers **Open case…**, a run
+  of the new `investigate.py --open-case <id> --requested-by <analyst>`. The
+  investigator opens the case with its own key (the case dispatcher only sends
+  the investigator's cases), with the alerts attached and tags
+  `investigation:<id>` and `requested-by:<analyst>`, so the fleet dispatches
+  it; a host with an open AI case gets the report as a comment instead.
+- **Closure hold narrowed** (2026-12-01). After an analyst closed any of a
+  host's AI cases, for `ANALYST_NOTE_DAYS` an inconclusive verdict opened no
+  case for that host, even for unrelated activity and for runs an analyst asked
+  for. Now the hold applies only when the investigation shares a detection rule
+  or a verified indicator with the closed case (the host's own name and
+  addresses excluded), and never to on-demand runs (`--report`, `--host`,
+  **Investigate this report**). The closure records
+  (`.analyst_notes.json`) gain the closed case's rule names and verified
+  indicators; records written before this have neither, so they hold nothing
+  back until the next run rebuilds them.
+
+### Fixed
+- **Node reports dropped valid citations** (2026-12-01). When the model wrote
+  prose in a citation field ("Q3: logons from ..."), the check split it into
+  words, did not recognize "Q3:" and removed the citation, listing every word
+  as a query that did not run. Both node loops now take only the query IDs
+  from the text; an ID that did not run is removed and reported, and a field
+  that cites no ID at all is noted.
+- **Fleet footprint: install session, Add-Type compiles, root updates**
+  (2026-12-01). Investigations of a new Windows node flagged three things the
+  fleet causes: the administrator's logons just before enrollment (one node
+  even argued they could not be the install because they came before
+  enrollment), csc.exe and cvtres.exe compiling a temporary DLL (PowerShell
+  Add-Type for the fleet's C# helper), and svchost adding a public root to the
+  AuthRoot store (Windows automatic root update on the first HTTPS call to the
+  model endpoint). `fleet-footprint.json` (version 2) now describes all three,
+  and says the list does not establish whether the installing administrator
+  was authorized.
+- **Bundles built from a tag are labeled with its commit** (2026-12-01).
+  `make-bundles.sh v0.2` named the build after the annotated tag object
+  (`v0.2-82adde3`) instead of the commit it points to; it now resolves the tag
+  to its commit.
+- **Tested platforms and remote-node proxy guide** (2026-12-01). The
+  orchestrator installer has run on Ubuntu 22.04 as well as 24.04 and no longer
+  warns there; the Linux node installer has run on Ubuntu 24.04, 22.04 and
+  20.04. Setup guide section 10 is now a full walk-through for remote nodes
+  behind a cloud proxy (any provider): what to enter in each installer, the
+  VPN path, nginx `stream` pass-through with a restricted enrollment port, the
+  cloud firewall (GCP example), checking the address the orchestrator sees, and
+  why an HTTP CONNECT proxy (Squid) does not work.
 
 ## [v0.2] — 2026-11-30 (node-fetch)
 
@@ -581,50 +637,6 @@ DHCP-index correlation and MAC or IP routing.
   (see Added).
 
 ### Fixed
-- **Tested platforms and remote-node proxy guide** (2026-12-01). The
-  orchestrator installer has run on Ubuntu 22.04 as well as 24.04 and no longer
-  warns there; the Linux node installer has run on Ubuntu 24.04, 22.04 and
-  20.04. Setup guide section 10 is now a full walk-through for remote nodes
-  behind a cloud proxy (any provider): what to enter in each installer, the
-  VPN path, nginx `stream` pass-through with a restricted enrollment port, the
-  cloud firewall (GCP example), checking the address the orchestrator sees, and
-  why an HTTP CONNECT proxy (Squid) does not work.
-- **Node reports dropped valid citations** (2026-12-01). When the model wrote
-  prose in a citation field ("Q3: logons from ..."), the check split it into
-  words, did not recognize "Q3:" and removed the citation, listing every word
-  as a query that did not run. Both node loops now take only the query IDs
-  from the text; an ID that did not run is removed and reported, and a field
-  that cites no ID at all is noted.
-- **Fleet footprint: install session, Add-Type compiles, root updates**
-  (2026-12-01). Investigations of a new Windows node flagged three things the
-  fleet causes: the administrator's logons just before enrollment (one node
-  even argued they could not be the install because they came before
-  enrollment), csc.exe and cvtres.exe compiling a temporary DLL (PowerShell
-  Add-Type for the fleet's C# helper), and svchost adding a public root to the
-  AuthRoot store (Windows automatic root update on the first HTTPS call to the
-  model endpoint). `fleet-footprint.json` (version 2) now describes all three,
-  and says the list does not establish whether the installing administrator
-  was authorized.
-- **Closure hold narrowed** (2026-12-01). After an analyst closed any of a
-  host's AI cases, for `ANALYST_NOTE_DAYS` an inconclusive verdict opened no
-  case for that host, even for unrelated activity and for runs an analyst asked
-  for. Now the hold applies only when the investigation shares a detection rule
-  or a verified indicator with the closed case (the host's own name and
-  addresses excluded), and never to on-demand runs (`--report`, `--host`,
-  **Investigate this report**). The closure records
-  (`.analyst_notes.json`) gain the closed case's rule names and verified
-  indicators; records written before this have neither, so they hold nothing
-  back until the next run rebuilds them.
-- **A held-back case is visible, and can be opened on request** (2026-12-01).
-  A report held back by the closure hold said nothing about it, and nothing
-  reached the host's node.
-  The report now says "No case opened", naming the closed case; the SIEM AI
-  Assistant shows why on the investigation page and offers **Open case…**, a run
-  of the new `investigate.py --open-case <id> --requested-by <analyst>`. The
-  investigator opens the case with its own key (the case dispatcher only sends
-  the investigator's cases), with the alerts attached and tags
-  `investigation:<id>` and `requested-by:<analyst>`, so the fleet dispatches
-  it; a host with an open AI case gets the report as a comment instead.
 - **Windows node installer stopped after enrollment** (2026-11-30) when the
   orchestrator offered no model defaults (no `/etc/agentic-fleet/node-model.env`,
   as with a cloud model): reading the empty offer failed under strict mode

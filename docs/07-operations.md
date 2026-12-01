@@ -69,7 +69,10 @@ with the closed case opens a new case only if its verdict is
 `likely_malicious` or `confirmed_malicious`. Other activity on the same host
 is not held back, and neither is an on-demand run (**Investigate this report**,
 `investigate.py --report` or `--host`): the analyst asked for it. The host's own
-name and addresses never count as a shared indicator. A held-back report says
+name and addresses never count as a shared indicator, and neither do the rules
+that only copy alerts into the Security alerts index ("Endpoint Security" for
+Elastic Defend, the External Alerts rules for integrations): the source
+alert's own rule name is what counts. A held-back report says
 so ("No case opened") and names the closed case and what it shares.
 
 An investigation that opened no case can get one with **Open case…** on the

@@ -506,8 +506,9 @@ def security_copies(alerts, host=None, host_ips=(), host_names=(), datasets=(),
     alerts are copied by the External Alerts rule or a vendor promotion rule;
     since integration alerts are grouped, their copies are matched by
     dataset, host name or IP address, and original event time instead.
-    Returns alert dicts with _id, _index, kibana.alert.rule.uuid and
-    rule_name, without the alerts already in .alerts-security."""
+    Returns alert dicts with _id, _index, kibana.alert.rule.uuid,
+    rule_name (the copying rule) and source_rule (the source alert's own
+    rule name), without the alerts already in .alerts-security."""
     raw_ids = [a["_id"] for a in alerts
                if a.get("_id") and ".alerts-security" not in (a.get("_index") or "")]
     should = []
@@ -544,7 +545,7 @@ def security_copies(alerts, host=None, host_ips=(), host_names=(), datasets=(),
         hits = es("POST", f"/{','.join(indices)}/_search",
                   params={"ignore_unavailable": "true", "allow_no_indices": "true"},
                   json={"size": 1000, "query": query, "track_total_hits": True, "_source": [
-                      "kibana.alert.rule.uuid", "kibana.alert.rule.name",
+                      "kibana.alert.rule.uuid", "kibana.alert.rule.name", "rule.name",
                       "kibana.alert.workflow_status", "event.dataset",
                       "kibana.alert.ancestors.id"]}).json()
     except RuntimeError as exc:
@@ -562,6 +563,11 @@ def security_copies(alerts, host=None, host_ips=(), host_names=(), datasets=(),
                                                     .get("rule", {}).get("uuid"))
         name = src.get("kibana.alert.rule.name") or (src.get("kibana", {}).get("alert", {})
                                                     .get("rule", {}).get("name"))
+        # A copy keeps its source alert's fields: rule.name is the Defend or
+        # integration rule that raised it
+        source = src.get("rule.name") or (src.get("rule") or {}).get("name")
+        if isinstance(source, list):
+            source = source[0] if source else None
         dataset = src.get("event.dataset") or src.get("event", {}).get("dataset")
         ancestors = src.get("kibana.alert.ancestors.id")
         if ancestors is None:
@@ -571,6 +577,7 @@ def security_copies(alerts, host=None, host_ips=(), host_names=(), datasets=(),
                          if isinstance(x, dict)]
         out.append({"_id": hit["_id"], "_index": hit["_index"],
                     "kibana.alert.rule.uuid": rule, "rule_name": name,
+                    "source_rule": source if promotion_rule(name) else None,
                     "event.dataset": dataset, "copy": True,
                     "ancestors": ancestors if isinstance(ancestors, list) else [ancestors]})
     return out
@@ -890,6 +897,34 @@ def alert_name_only(name):
     name = str(name)
     product, sep, rest = name.partition(": ")
     return rest if sep and rest and product.strip().lower() in INTEGRATION_LABELS else name
+
+
+# Rules that only copy alerts from another index into .alerts-security so
+# they can be closed and attached to cases: Elastic Defend's promotion rule
+# ("Endpoint Security", "Endpoint Security (Elastic Defend)") and the External
+# Alerts rules (Elastic's and the vendors', such as "... External Alerts").
+# Their names say which product raised an alert, not what it detected, so two
+# unrelated alerts copied by the same rule share the name.
+_PROMOTION_RULE_RE = re.compile(r"endpoint security(?: \(elastic defend\))?|(?:.+ )?external alerts",
+                                re.I)
+
+
+def promotion_rule(name):
+    """True when name is a rule that only copies alerts (see above)."""
+    return bool(name) and bool(_PROMOTION_RULE_RE.fullmatch(str(name).strip()))
+
+
+def detection_name(alert):
+    """The name of what an alert detected. For a Security copy made by a
+    promotion rule that is the source alert's own rule name (source_rule,
+    from rule.name), or None when the copy does not carry one; otherwise the
+    alert's rule name."""
+    name = (alert.get("rule_name") or alert.get("kibana.alert.rule.name")
+            or alert.get("rule.name"))
+    if promotion_rule(name):
+        source = alert.get("source_rule")
+        return source if source and not promotion_rule(source) else None
+    return name or None
 
 
 def ignored_name(name):

@@ -7,9 +7,27 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` 2026-12-01) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.2] — 2026-12-01
+
+### Fixed
+- **The closure hold tied unrelated activity through the rule that copies
+  alerts** (2026-12-01). A case's attached alerts were recorded under the rule
+  that copied them into the Security alerts index: "Endpoint Security" (or
+  "Endpoint Security (Elastic Defend)") for every Elastic Defend alert, and an
+  External Alerts rule for every integration alert. Any later Defend alert on
+  the host therefore "shared a rule" with any closed case that had Defend
+  alerts, and an inconclusive report about it was held back; for example, a
+  credential-dumping alert held back by a closed backup-tool case.
+  Attached alerts are now recorded under the source alert's own rule name, and
+  these copy rules never count as a shared rule, including in closure records
+  written by v0.2.1. A closed case from v0.2.1 whose alerts were all Defend or
+  integration copies now matches only on verified indicators.
+  Regression test: `siem-investigator/tests/test_closure_hold.py`
+  (`python3 -m unittest discover -s tests` from `siem-investigator/`).
 
 ## [v0.2.1] — 2026-12-01
 

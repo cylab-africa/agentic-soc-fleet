@@ -58,3 +58,11 @@ records. See
 
 Copy the five files over from the pipeline's source and record the change in
 `CHANGELOG.md`. Keep the file names: `install.sh` looks for them beside itself.
+
+## Tests
+
+`tests/` holds tests that need no SIEM, network or `.env` (Elasticsearch and
+Kibana calls are replaced). From this folder:
+
+    python3 -m unittest discover -s tests -v
+

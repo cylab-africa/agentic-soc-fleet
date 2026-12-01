@@ -50,7 +50,7 @@ from siem_common import (
     MODEL, SCRIPT_DIR, add_output_flags, call_with_tools, coalesce,
     configure_logging, elapsed, env_bool, env_int, env_list, es, esql, field_types,
     fmt_ts, KibanaError, kibana, kibana_app_url, load_json, log, waiting,
-    INTEGRATION_IGNORE_RULES, ignored_name,
+    INTEGRATION_IGNORE_RULES, ignored_name, detection_name, promotion_rule,
     STANDING_NOTE_RULES, render_standing_notes, shown_standing_notes, standing_notes_for,
     DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, deployment_role, render_deployment_context,
     usable_ip,
@@ -1462,7 +1462,10 @@ def fetch_alerts_by_id(ids):
             v = fields.get(f)
             if v:
                 row[f] = v[0] if len(v) == 1 else v
-        row["rule_name"] = row.pop("kibana.alert.rule.name", None) or row.get("rule.name")
+        copier = row.pop("kibana.alert.rule.name", None)
+        row["rule_name"] = copier or row.get("rule.name")
+        if promotion_rule(copier) and row.get("rule.name"):
+            row["source_rule"] = row["rule.name"]
         row.pop("rule.name", None)
         rows.append(row)
     return rows
@@ -1482,11 +1485,20 @@ def fetch_alerts(ids=None, host=None, since=None, until=None):
              'AND event.kind IN ("alert", "signal")')
     for cond in alert_filters(types):
         where += f" AND {cond}"
+    # Copies made by a promotion rule keep the source alert's rule in rule.name
+    source = (f"| EVAL source_rule = CASE({PROMOTION_RULE_ESQL}, rule.name, null) "
+              if len(rules) == 2 else "")
     return esql(f"FROM {', '.join(ALERT_INDICES)} METADATA _id, _index "
-                f"| WHERE {where} | EVAL rule_name = {coalesce(rules)} "
-                f"| KEEP @timestamp, _id, _index, rule_name, {', '.join(keep)} "
+                f"| WHERE {where} | EVAL rule_name = {coalesce(rules)} {source}"
+                f"| KEEP @timestamp, _id, _index, rule_name, "
+                f"{'source_rule, ' if source else ''}{', '.join(keep)} "
                 "| SORT @timestamp ASC | LIMIT 500", p.items)
 
+
+# ES|QL form of siem_common.promotion_rule, on kibana.alert.rule.name
+PROMOTION_RULE_ESQL = ('TO_LOWER(kibana.alert.rule.name) IN ("endpoint security", '
+                       '"endpoint security (elastic defend)") OR '
+                       'ENDS_WITH(TO_LOWER(kibana.alert.rule.name), "external alerts")')
 
 _NOTE_IDS = {}   # host -> IDs of the standing notes given to the model
 _ROLES = {}      # host -> its role in the SOC's deployment context, if any
@@ -2184,7 +2196,11 @@ def closure_matches(ctx):
     investigation repeats: they share a detection rule (by name) or a verified
     indicator with it. [(note, [shared items])], newest closure first. A closed
     case about other activity on the host does not count."""
-    rules = {_norm(r) for r in getattr(ctx, "hold_rules", ()) if _norm(r)}
+    # A promotion rule's name ("Endpoint Security", "External Alerts") is shared
+    # by every alert it copies, so it never counts, including in closure
+    # records written before v0.2.2
+    rules = {_norm(r) for r in getattr(ctx, "hold_rules", ())
+             if _norm(r) and not promotion_rule(r)}
     own = {_norm(x) for x in getattr(ctx, "hold_self", ())} | {_norm(ctx.host)}
     inds = {_norm(i.get("value")) for i in (getattr(ctx, "case", None) or {}).get("indicators", [])
             if i.get("verified") and _norm(i.get("value"))} - own
@@ -2306,7 +2322,10 @@ def attach_alerts(case_id, alerts):
         wanted += 1
         if wanted > room:
             continue
-        key = (alert["kibana.alert.rule.uuid"], alert.get("rule_name") or "")
+        # Name the comment after what the alert detected, not the rule that
+        # copied it, so a closed case records its real detection rules
+        key = (alert["kibana.alert.rule.uuid"],
+               detection_name(alert) or alert.get("rule_name") or "")
         by_rule.setdefault(key, []).append(alert)
     if wanted > room:
         log.warning("Case %s holds %d alerts; %d more do not fit Kibana's limit of %d per "
@@ -2368,12 +2387,20 @@ def alert_note(alerts, copies, report):
     return note
 
 
+def investigation_rules(alerts, copies, report):
+    """The detection rules an investigation covers, matched against closed
+    cases (closure_matches): each alert's detection name and the correlation
+    report's rule names. Promotion rules are left out: every Defend alert's
+    copy is made by "Endpoint Security" and every integration alert's by an
+    External Alerts rule, so their names would tie unrelated activity."""
+    names = {detection_name(a) for a in list(alerts) + list(copies)}
+    names |= {n.split(": ", 1)[-1] for n in (report or {}).get("rule_names") or []}
+    return {n for n in names if n and not promotion_rule(n)}
+
+
 def save_investigation(ctx, final, status, alerts, report=None):
     copies = alert_copies(ctx, alerts, report)
-    # Detection rules this investigation covers, matched against closed cases
-    ctx.hold_rules = ({a.get("rule_name") or a.get("kibana.alert.rule.name") or a.get("rule.name")
-                       for a in alerts + copies}
-                      | set(n.split(": ", 1)[-1] for n in (report or {}).get("rule_names") or []))
+    ctx.hold_rules = investigation_rules(alerts, copies, report)
     # The host's own name and addresses appear in every report about it, so
     # they never count as a shared indicator
     ctx.hold_self = ({ctx.host} | set((report or {}).get("host_ips") or [])
@@ -2868,8 +2895,11 @@ def closed_case_activity(case, me, pages=3):
             batch = r.get("comments", [])
             for c in batch:
                 if c.get("type") == "alert":
+                    # Comments written before v0.2.2 name the promotion rule
+                    # for Defend and integration alerts; it says nothing
+                    # about the activity
                     name = (c.get("rule") or {}).get("name")
-                    if name:
+                    if name and not promotion_rule(name):
                         rules.add(name)
                 elif c.get("type") == "user" and ((c.get("created_by") or {}).get("username") == me
                                                  or SCRIPT_MARK in (c.get("comment") or "")):

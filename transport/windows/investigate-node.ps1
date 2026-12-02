@@ -378,15 +378,26 @@ if ($final) {
              'The case file and queries below are what it collected; an analyst needs to review them.')
 }
 
-$tl = @(Get-ListField $script:case 'timeline')
+# An entry that cites no query says so, as findings do, instead of printing [].
+function Get-CiteTag($cited) { if (@($cited).Count) { " [$(@($cited) -join ', ')]" } else { ' [no query cited]' } }
+# Timeline in time order: entries whose time does not parse go last, in the
+# order the model gave them.
+$tlRows = New-Object System.Collections.Generic.List[object]
+foreach ($t in @(Get-ListField $script:case 'timeline')) {
+  if (-not ($t -is [System.Collections.IDictionary])) { continue }
+  $at = [datetime]::MinValue
+  $ok = [datetime]::TryParse([string](Get-Field $t 'time'), [Globalization.CultureInfo]::InvariantCulture,
+                             [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$at)
+  $tlRows.Add([pscustomobject]@{ Entry = $t; Unparsed = [int](-not $ok); At = $at; Order = $tlRows.Count })
+}
+$tl = @($tlRows | Sort-Object Unparsed, At, Order | ForEach-Object { $_.Entry })
 if ($tl.Count) {
   $lines.Add(''); $lines.Add('Timeline (case file)')
   $i = 0
   foreach ($t in $tl) {
-    if (-not ($t -is [System.Collections.IDictionary])) { continue }
     $i++
     $cited = @(Get-Cited (Get-Field $t 'evidence') "Timeline entry $i")
-    $lines.Add("- $([string](Get-Field $t 'time')) $([string](Get-Field $t 'event')) [$($cited -join ', ')]")
+    $lines.Add("- $([string](Get-Field $t 'time')) $([string](Get-Field $t 'event'))$(Get-CiteTag $cited)")
   }
 }
 $ind = @(Get-ListField $script:case 'indicators')
@@ -397,7 +408,7 @@ if ($ind.Count) {
     if (-not ($t -is [System.Collections.IDictionary])) { continue }
     $i++
     $cited = @(Get-Cited (Get-Field $t 'evidence') "Indicator $i")
-    $lines.Add("- $([string](Get-Field $t 'type')): $([string](Get-Field $t 'value')) [$($cited -join ', ')]")
+    $lines.Add("- $([string](Get-Field $t 'type')): $([string](Get-Field $t 'value'))$(Get-CiteTag $cited)")
   }
 }
 foreach ($sec in @(@('not_determined', 'Could not determine', $final), @('recommended_actions', 'Recommended actions (for the analyst; nothing was changed on this host)', $final),

@@ -18,6 +18,7 @@
 // the path), then the environment. Secrets: /etc/agentic-fleet/secrets
 // (FLEET_SECRETS_DIR). Writes the status file first, then the report.
 
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -102,7 +103,14 @@ const FAILED_HINT = 'A failed query is not evidence of absence. Retry it narrowe
 
 const collectDecl = Object.entries(T.TOOLS).map(([name, t]) => ({ name, description: t.description, parameters: t.parameters }));
 const controlDecl = spec.control_tools;
-const platformName = platform === 'darwin' ? `macOS ${os.release()}` : (() => {
+// os.release() on macOS is the Darwin kernel version (25.6.0 on macOS 26.x),
+// so the product version comes from sw_vers.
+const platformName = platform === 'darwin' ? (() => {
+  try {
+    const v = execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 5000 }).trim();
+    return `macOS ${v} (Darwin ${os.release()})`;
+  } catch { return `macOS (Darwin ${os.release()})`; }
+})() : (() => {
   const m = /^PRETTY_NAME="?([^"\n]*)/m.exec((() => { try { return fs.readFileSync('/etc/os-release', 'utf8'); } catch { return ''; } })());
   return m ? m[1] : `Linux ${os.release()}`;
 })();
@@ -327,10 +335,15 @@ if (final) {
          `The node investigation ended because ${endReason}, before the model gave a final assessment. ` +
          'The case file and queries below are what it collected; an analyst needs to review them.');
 }
-const tl = arr(caseFile.timeline).filter(isObj);
-if (tl.length) { L.push('', 'Timeline (case file)'); tl.forEach((t, i) => L.push(`- ${t.time ?? ''} ${t.event ?? ''} [${cited(t.evidence, `Timeline entry ${i + 1}`).join(', ')}]`)); }
+// An entry that cites no query says so, as findings do, instead of printing [].
+const citeTag = (c) => (c.length ? ` [${c.join(', ')}]` : ' [no query cited]');
+// Timeline in time order: entries whose time does not parse go last, in the
+// order the model gave them.
+const tl = arr(caseFile.timeline).filter(isObj).map((t, i) => ({ t, i, ms: Date.parse(t.time) }))
+  .sort((a, b) => (Number.isNaN(a.ms) - Number.isNaN(b.ms)) || (a.ms - b.ms) || (a.i - b.i)).map(x => x.t);
+if (tl.length) { L.push('', 'Timeline (case file)'); tl.forEach((t, i) => L.push(`- ${t.time ?? ''} ${t.event ?? ''}${citeTag(cited(t.evidence, `Timeline entry ${i + 1}`))}`)); }
 const ind = arr(caseFile.indicators).filter(isObj);
-if (ind.length) { L.push('', 'Indicators (case file)'); ind.forEach((t, i) => L.push(`- ${t.type ?? ''}: ${t.value ?? ''} [${cited(t.evidence, `Indicator ${i + 1}`).join(', ')}]`)); }
+if (ind.length) { L.push('', 'Indicators (case file)'); ind.forEach((t, i) => L.push(`- ${t.type ?? ''}: ${t.value ?? ''}${citeTag(cited(t.evidence, `Indicator ${i + 1}`))}`)); }
 for (const [items, title] of [[final && final.not_determined, 'Could not determine'],
                               [final && final.recommended_actions, 'Recommended actions (for the analyst; nothing was changed on this host)'],
                               [caseFile.open_questions, 'Open questions (case file)']]) {

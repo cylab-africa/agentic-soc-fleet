@@ -59,6 +59,29 @@ follow semantic versioning.
   It now lists the three commands (`add`, `remove`, `set`) with example
   addresses from the documentation ranges and what each does, and the
   backend's description of the setting says the same.
+- **Pentest installer: missing tools were never installed** (2026-12-02). All
+  missing tools went to one `apt-get install`, which apt refuses entirely when
+  any name is unknown, and `jwt-tool` and `kiterunner` are not Kali packages,
+  so nothing was installed. The installer now installs only the package behind
+  each missing tool (`ripgrep` for `rg`, `kubernetes-client` for `kubectl`,
+  and so on; no metapackages, which had pulled in 131 packages on a host that
+  had every core tool), checks each name against the host's package lists
+  first, and retries one package at a time if the combined install fails. It
+  checks `httpx-toolkit`, the command Kali gives ProjectDiscovery's httpx (the
+  `httpx` command is an unrelated Python client). For the eight tools Kali
+  does not package (`jwt_tool`, `graphw00f`, `kr`, `kubeaudit`, `rakkess`,
+  `kube-hunter`, `kdigger`, `amicontained`) it prints the upstream install
+  command, and `TOOLS.md` gives the full commands, with wrappers for the two
+  Python tools. It links any tool under the user's home directory that the
+  OpenClaw gateway service's PATH does not include into `/usr/local/bin`, and
+  reports which tools it linked and which the gateway already sees.
+- **Node reports: macOS version, timeline order, uncited entries**
+  (2026-12-02). The engine line on macOS showed the Darwin kernel version
+  ("macOS 25.6.0" on macOS 26.7.3); it now shows the product version from
+  `sw_vers` with the Darwin version after it. Timeline entries are sorted by
+  time (unparseable times last), and a timeline or indicator entry that cites
+  no query says `[no query cited]` instead of printing `[]`, on Linux, macOS
+  and Windows nodes.
 
 ## [v0.2.3] — 2026-12-02
 

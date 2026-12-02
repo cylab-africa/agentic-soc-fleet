@@ -7,9 +7,46 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3` 2026-12-02) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3` and `v0.2.4` 2026-12-02) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.4] — 2026-12-02
+
+### Added
+- **More cloud model providers** (2026-12-02). `LLM_BACKEND` now also accepts
+  `xai` (alias `grok`), `deepseek`, `moonshot` (alias `kimi`), `mistral`,
+  `qwen`, `groq`, `openrouter`, `together`, `fireworks`, and `bedrock` (Amazon
+  Bedrock, including Amazon Ergo), for the SIEM AI investigator, the SIEM AI
+  Assistant, and Linux, macOS and Windows nodes. All of them use the
+  provider's OpenAI-compatible Chat Completions endpoint through one shared
+  adapter. Each has a built-in base URL except `bedrock`, which is
+  region-scoped and needs `LLM_URL`
+  (`https://bedrock-runtime.<region>.amazonaws.com/openai/v1`; for Ergo,
+  `LLM_MODEL` is `us.amazon.ergo-1.0` or `global.amazon.ergo-1.0`). None has a
+  default model: set `LLM_MODEL`. When a model rejects a forced tool call (for
+  example DeepSeek and Kimi models in thinking mode), the request is repeated
+  with `tool_choice` `auto`; when one rejects JSON mode, correlation asks for
+  JSON in the prompt instead. The investigator installer keeps an `LLM_URL`
+  set by hand on later runs.
+- **Pentest agent: Greenbone (GVM/OpenVAS) Full and fast scans** (2026-12-02).
+  `pentest-vuln-scan` bundles `scripts/gvm_scan.py` (standard library only),
+  which drives `gvm-cli` over the gvmd socket: one function per GMP step
+  (port list, target, task with the built-in Full and fast config and OpenVAS
+  scanner, start, poll with backoff, report) behind one `scan` call, reusing
+  port lists and targets with the same definition. Responses are parsed with
+  ElementTree and every non-2xx status is an error. Before scanning it checks
+  the socket (a permission error names the `_gvm` group fix, never escalates),
+  the GMP login, feed sync, and the Full and fast config, and refuses while a
+  feed is syncing. Scans are limited to `allowed_targets` from its config
+  (`~/.config/agentic-pentest/gvm-scan.json`, seeded by the installer; the
+  password comes from `$GVM_PASSWORD` and reaches gvm-cli in a private
+  temporary config file, never on its command line or in a log), every call
+  has a timeout, and a scan over `max_scan_minutes` is reported and stopped.
+  Findings go to `evidence/scanning/gvm/` as JSON and Markdown on the
+  `pentest-report` severity scale. The installer now copies a skill's
+  `scripts/` and checks for `gvm-cli`; tests use canned GMP XML and a
+  stand-in for gvm-cli.
 
 ## [v0.2.3] — 2026-12-02
 

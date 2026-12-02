@@ -72,6 +72,18 @@ docs/               Setup and operations guide
    `./deploy/install-pentest-agent.sh`. See
    [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
 
+   **Optional: Greenbone (GVM/OpenVAS) scans.** The `pentest-vuln-scan` skill
+   can run a Greenbone Full and fast scan through `gvm-cli`. On the Kali host,
+   set up GVM (`sudo apt install gvm gvm-tools && sudo gvm-setup`), let the
+   feeds finish syncing, and add the agent's user to the `_gvm` group
+   (`sudo usermod -aG _gvm <user>`, then log in again). Copy
+   `workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm-scan.example.json`
+   to `~/.config/agentic-pentest/gvm-scan.json` (the installer does this), list
+   the in-scope hosts in `allowed_targets`, and export the GMP password as
+   `GVM_PASSWORD`. Then `gvm_scan.py check` and `gvm_scan.py scan --host <host>
+   --ports "T:22,80,443,U:53,161"`. Details:
+   [Greenbone scans](docs/05-pentest-agent-setup.md#greenbone-gvm--openvas-scans).
+
 Then verify ([`docs/06-verification.md`](docs/06-verification.md)) and operate
 ([`docs/07-operations.md`](docs/07-operations.md)). Troubleshooting, security
 considerations and the Kibana report dashboards are in chapters 08 to 10.

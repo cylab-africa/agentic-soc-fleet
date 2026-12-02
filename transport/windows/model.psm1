@@ -11,13 +11,39 @@ Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1')
 
 $script:Backends = @{
-  # backend = default URL, needs an API key, default model
-  ollama    = @('http://localhost:11434', $false, 'gemma4:31b')
-  litellm   = @('', $true, '')
-  anthropic = @('https://api.anthropic.com', $true, '')
-  openai    = @('https://api.openai.com/v1', $true, '')
-  gemini    = @('https://generativelanguage.googleapis.com/v1beta', $true, '')
+  # backend = default URL, needs an API key, default model, API dialect
+  # The 'openai-compat' dialect posts to {LLM_URL}/chat/completions with a
+  # Bearer key and max_tokens - the wire format every cloud below accepts.
+  # Cloud providers have no safe default model: set LLM_MODEL. Override LLM_URL
+  # for a region or a China/global endpoint (Qwen, Moonshot), or for Bedrock.
+  ollama     = @('http://localhost:11434', $false, 'gemma4:31b', 'ollama')
+  litellm    = @('', $true, '', 'litellm')
+  anthropic  = @('https://api.anthropic.com', $true, '', 'anthropic')
+  openai     = @('https://api.openai.com/v1', $true, '', 'openai')
+  gemini     = @('https://generativelanguage.googleapis.com/v1beta', $true, '', 'gemini')
+  # OpenAI-compatible clouds.
+  xai        = @('https://api.x.ai/v1', $true, '', 'openai-compat')
+  grok       = @('https://api.x.ai/v1', $true, '', 'openai-compat')          # alias of xai
+  deepseek   = @('https://api.deepseek.com/v1', $true, '', 'openai-compat')
+  moonshot   = @('https://api.moonshot.ai/v1', $true, '', 'openai-compat')
+  kimi       = @('https://api.moonshot.ai/v1', $true, '', 'openai-compat')   # alias of moonshot
+  mistral    = @('https://api.mistral.ai/v1', $true, '', 'openai-compat')
+  qwen       = @('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', $true, '', 'openai-compat')
+  groq       = @('https://api.groq.com/openai/v1', $true, '', 'openai-compat')
+  openrouter = @('https://openrouter.ai/api/v1', $true, '', 'openai-compat')
+  together   = @('https://api.together.xyz/v1', $true, '', 'openai-compat')
+  fireworks  = @('https://api.fireworks.ai/inference/v1', $true, '', 'openai-compat')
+  # Amazon Bedrock's OpenAI-compatible endpoint (Bedrock API key as Bearer),
+  # for Amazon Ergo and the other Bedrock models. Region-scoped, so LLM_URL is
+  # required, e.g. https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1.
+  # Ergo is served only through cross-Region inference profiles: set
+  # LLM_MODEL to us.amazon.ergo-1.0 or global.amazon.ergo-1.0.
+  bedrock    = @('', $true, '', 'openai-compat')
 }
+
+# Set once an OpenAI-compatible provider has rejected a forced tool call, so
+# later steps do not spend a failing request on it.
+$script:ForcedChoiceRejected = $false
 
 function Get-FleetModelSettings {
   # Resolves the per-node model settings and checks them. The API key is read
@@ -45,7 +71,7 @@ function Get-FleetModelSettings {
   $ca = ([string]$Config.LLM_CA_CERT).Trim()
   if ($ca -and -not (Test-Path -LiteralPath $ca)) { throw "LLM_CA_CERT file not found: $ca" }
   [pscustomobject]@{
-    backend = $backend; url = $url; model = $model; key = $key; timeout = $timeout; ca = $ca
+    backend = $backend; api = [string]$def[3]; url = $url; model = $model; key = $key; timeout = $timeout; ca = $ca
     max_tokens = [int]$Config.LLM_MAX_TOKENS; num_ctx = [int]$Config.OLLAMA_NUM_CTX
   }
 }
@@ -184,14 +210,31 @@ function Invoke-FleetModel {
         [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][object[]]$Tools, [bool]$Force = $true)
   $S = $Settings
   $calls = @(); $text = ''; $tokens = 0
-  switch ($S.backend) {
-    { $_ -eq 'openai' -or $_ -eq 'litellm' } {
-      $url = if ($S.backend -eq 'openai') { "$($S.url)/chat/completions" } else { "$($S.url)/v1/chat/completions" }
+  switch ($S.api) {
+    { $_ -eq 'openai' -or $_ -eq 'litellm' -or $_ -eq 'openai-compat' } {
+      # Official OpenAI takes max_completion_tokens; LiteLLM and the
+      # OpenAI-compatible clouds take max_tokens. LiteLLM's base URL omits the
+      # version, so its path adds /v1; the clouds' base URLs already carry it.
+      $url = if ($S.api -eq 'litellm') { "$($S.url)/v1/chat/completions" } else { "$($S.url)/chat/completions" }
+      # Some OpenAI-compatible models reject tool_choice "required" (for example
+      # DeepSeek and Kimi models in thinking mode return 400): ask again with
+      # "auto", which the loop handles like an Ollama reply without calls.
+      $compat = $S.api -eq 'openai-compat'
+      $forced = $Force -and -not ($compat -and $script:ForcedChoiceRejected)
       $body = [ordered]@{ model = $S.model
         messages = @([ordered]@{ role = 'system'; content = $System }, [ordered]@{ role = 'user'; content = $User })
-        tools = @(Get-OpenAiTools $Tools); tool_choice = $(if ($Force) { 'required' } else { 'auto' }) }
-      if ($S.backend -eq 'openai') { $body.max_completion_tokens = $S.max_tokens } else { $body.max_tokens = $S.max_tokens }
-      $d = Invoke-ModelPost $S $url @{ Authorization = "Bearer $($S.key)" } $body
+        tools = @(Get-OpenAiTools $Tools); tool_choice = $(if ($forced) { 'required' } else { 'auto' }) }
+      if ($S.api -eq 'openai') { $body.max_completion_tokens = $S.max_tokens } else { $body.max_tokens = $S.max_tokens }
+      $headers = @{ Authorization = "Bearer $($S.key)" }
+      try {
+        $d = Invoke-ModelPost $S $url $headers $body
+      } catch {
+        $msg = [string]$_.Exception.Message
+        if (-not ($compat -and $forced -and $msg -match 'HTTP 400' -and $msg -match 'tool_choice|thinking')) { throw }
+        $body.tool_choice = 'auto'
+        $d = Invoke-ModelPost $S $url $headers $body
+        $script:ForcedChoiceRejected = $true
+      }
       $m = $d.choices[0].message
       if ($m.PSObject.Properties['tool_calls'] -and $m.tool_calls) {
         foreach ($c in $m.tool_calls) { $calls += ,([ordered]@{ name = [string]$c.function.name; args = (ConvertTo-FleetArgs $c.function.arguments) }) }

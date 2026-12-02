@@ -1902,25 +1902,50 @@ reputation that no lookup returned."""
 
 # ---------------------------------------------------------------- Model backends
 #
-# LLM_BACKEND selects one of: ollama (local, the default), litellm,
-# anthropic, openai or gemini. Every backend except ollama sends host
+# LLM_BACKEND selects the provider. The local default is ollama; litellm is a
+# gateway; anthropic, openai and gemini use their native APIs. The remaining
+# providers below are reached through their OpenAI-compatible Chat Completions
+# endpoint and so share one adapter. Every backend except ollama sends host
 # data off this server.
 
 LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama").strip().lower()
 
 # LLM_BACKEND picks the provider. LLM_MODEL, LLM_API_KEY and LLM_URL then
-# apply to that provider, whichever it is.
-#   backend:   (default URL, needs an API key, default model)
+# apply to that provider, whichever it is. For every cloud provider LLM_MODEL
+# must be set to a model that provider serves (there is no safe default), and
+# LLM_URL overrides the base URL when a provider has regional or China/global
+# endpoints (Qwen, Moonshot) or is region-scoped (Bedrock).
+#   backend:   (default URL, needs an API key, default model, API dialect)
+# The "openai-compat" dialect posts to {LLM_URL}/chat/completions with a
+# Bearer key and max_tokens — the wire format every provider below accepts.
 BACKENDS = {
-    "ollama": ("http://localhost:11434", False, "gemma4:31b"),
-    "litellm": (None, True, None),
-    "anthropic": ("https://api.anthropic.com", True, None),
-    "openai": ("https://api.openai.com/v1", True, None),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta", True, None),
+    "ollama":     ("http://localhost:11434", False, "gemma4:31b", "ollama"),
+    "litellm":    (None, True, None, "litellm"),
+    "anthropic":  ("https://api.anthropic.com", True, None, "anthropic"),
+    "openai":     ("https://api.openai.com/v1", True, None, "openai"),
+    "gemini":     ("https://generativelanguage.googleapis.com/v1beta", True, None, "gemini"),
+    # OpenAI-compatible clouds (set LLM_MODEL; override LLM_URL as needed).
+    "xai":        ("https://api.x.ai/v1", True, None, "openai-compat"),
+    "grok":       ("https://api.x.ai/v1", True, None, "openai-compat"),            # alias of xai
+    "deepseek":   ("https://api.deepseek.com/v1", True, None, "openai-compat"),
+    "moonshot":   ("https://api.moonshot.ai/v1", True, None, "openai-compat"),
+    "kimi":       ("https://api.moonshot.ai/v1", True, None, "openai-compat"),     # alias of moonshot
+    "mistral":    ("https://api.mistral.ai/v1", True, None, "openai-compat"),
+    "qwen":       ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", True, None, "openai-compat"),
+    "groq":       ("https://api.groq.com/openai/v1", True, None, "openai-compat"),
+    "openrouter": ("https://openrouter.ai/api/v1", True, None, "openai-compat"),
+    "together":   ("https://api.together.xyz/v1", True, None, "openai-compat"),
+    "fireworks":  ("https://api.fireworks.ai/inference/v1", True, None, "openai-compat"),
+    # Amazon Bedrock's OpenAI-compatible endpoint (Bedrock API key as Bearer),
+    # for Amazon Ergo and the other Bedrock models. Region-scoped, so LLM_URL is
+    # required, e.g. https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1.
+    # Ergo is served only through cross-Region inference profiles: set
+    # LLM_MODEL to us.amazon.ergo-1.0 or global.amazon.ergo-1.0.
+    "bedrock":    (None, True, None, "openai-compat"),
 }
 if LLM_BACKEND not in BACKENDS:
     raise SystemExit(f"Unknown LLM_BACKEND {LLM_BACKEND!r}: use " + ", ".join(BACKENDS))
-_default_url, _needs_key, _default_model = BACKENDS[LLM_BACKEND]
+_default_url, _needs_key, _default_model, LLM_API = BACKENDS[LLM_BACKEND]
 
 
 def _llm_setting(name, default=None):
@@ -2022,6 +2047,53 @@ def _ask_openai(prompt):
     return data["choices"][0]["message"]["content"]
 
 
+def _is_400(err, pattern):
+    """True when an HTTP error from post_llm is a 400 whose body matches pattern."""
+    resp = getattr(err, "response", None)
+    status = getattr(resp, "status_code", None)
+    if status is None:
+        status = 400 if str(err).startswith("400 ") else None
+    return status == 400 and re.search(pattern, str(err), re.I) is not None
+
+
+# Set once an OpenAI-compatible provider has rejected JSON mode, so later
+# requests do not spend a failing call on it.
+_JSON_MODE_REJECTED = False
+
+
+def _ask_openai_compat(prompt):
+    # OpenAI-compatible clouds (xAI, DeepSeek, Mistral, Qwen, Moonshot, Groq,
+    # Bedrock, etc.): base URL already includes the version, and they take
+    # max_tokens rather than OpenAI's max_completion_tokens. JSON mode is not
+    # accepted by every provider or model: on a 400 that names it, ask again
+    # without it (the prompt asks for JSON and parse_json extracts it).
+    global _JSON_MODE_REJECTED
+    url, headers = f"{LLM_BASE}/chat/completions", {"Authorization": f"Bearer {LLM_KEY}"}
+
+    def send(json_mode):
+        body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": LLM_MAX_TOKENS}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        else:
+            body["messages"].insert(0, {"role": "system", "content":
+                                        "Reply with a single JSON object and nothing else."})
+        return post_llm(url, headers, body, LLM_TIMEOUT)
+
+    if _JSON_MODE_REJECTED:
+        data = send(False)
+    else:
+        try:
+            data = send(True)
+        except requests.HTTPError as err:
+            if not _is_400(err, r"response_format|json_object|json mode"):
+                raise
+            data = send(False)
+            _JSON_MODE_REJECTED = True
+            log.info("The model endpoint rejected JSON mode; asking for JSON in the prompt instead.")
+    return data["choices"][0]["message"]["content"]
+
+
 def _ask_anthropic(prompt):
     # The Messages API has no JSON mode. The prompt asks for JSON, and
     # parse_json strips any code fence or text around the object.
@@ -2052,11 +2124,12 @@ def _ask_gemini(prompt):
 
 
 ASK = {"ollama": _ask_ollama, "litellm": _ask_litellm, "openai": _ask_openai,
-       "anthropic": _ask_anthropic, "gemini": _ask_gemini}
+       "anthropic": _ask_anthropic, "gemini": _ask_gemini,
+       "openai-compat": _ask_openai_compat}
 
 
 def ask_json(prompt):
-    return ASK[LLM_BACKEND](prompt)
+    return ASK[LLM_API](prompt)
 
 
 # --- Vendor-neutral tool calling (used by investigate.py)
@@ -2139,6 +2212,36 @@ def _tools_litellm(system, user, tools, force):
                          {"max_tokens": LLM_MAX_TOKENS})
 
 
+# Set once an OpenAI-compatible provider has rejected a forced tool call, so
+# later steps do not spend a failing request on it.
+_FORCED_CHOICE_REJECTED = False
+
+
+def _tools_openai_compat(system, user, tools, force):
+    # OpenAI-compatible clouds: base URL already carries the version, so the
+    # path is {base}/chat/completions, and they take max_tokens. Some models
+    # reject tool_choice "required" (for example DeepSeek and Kimi models in
+    # thinking mode return 400); then ask again with "auto", which the caller
+    # handles like an Ollama reply without calls.
+    global _FORCED_CHOICE_REJECTED
+    def send(forced):
+        return _openai_style(f"{LLM_BASE}/chat/completions",
+                             {"Authorization": f"Bearer {LLM_KEY}"}, MODEL,
+                             system, user, tools, forced, LLM_TIMEOUT,
+                             {"max_tokens": LLM_MAX_TOKENS})
+    if not force or _FORCED_CHOICE_REJECTED:
+        return send(False)
+    try:
+        return send(True)
+    except requests.HTTPError as err:
+        if not _is_400(err, r"tool_choice|thinking"):
+            raise
+        reply = send(False)
+        _FORCED_CHOICE_REJECTED = True
+        log.info("The model rejected a forced tool call; continuing with tool_choice auto.")
+        return reply
+
+
 def _tools_anthropic(system, user, tools, force):
     data = post_llm(
         f"{LLM_BASE}/v1/messages",
@@ -2207,7 +2310,7 @@ def _tools_ollama(system, user, tools, force):
 
 TOOL_ADAPTERS = {"ollama": _tools_ollama, "litellm": _tools_litellm,
                  "openai": _tools_openai, "anthropic": _tools_anthropic,
-                 "gemini": _tools_gemini}
+                 "gemini": _tools_gemini, "openai-compat": _tools_openai_compat}
 
 
 def _match_name(name, known):
@@ -2246,7 +2349,7 @@ def _calls_from_text(text, known):
 
 
 def call_with_tools(system, user, tools, force=True):
-    reply = TOOL_ADAPTERS[LLM_BACKEND](system, user, tools, force)
+    reply = TOOL_ADAPTERS[LLM_API](system, user, tools, force)
     known = [t["name"] for t in tools]
     for call in reply.calls:
         call["name"] = _match_name(call["name"], known)

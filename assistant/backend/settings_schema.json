@@ -114,13 +114,25 @@
    "category": "model",
    "type": "choice",
    "default": "ollama",
-   "description": "Model provider.",
+   "description": "Model provider. The cloud providers after gemini use their OpenAI-compatible endpoint; set LLM_MODEL to a model that provider serves.",
    "choices": [
     "ollama",
     "litellm",
     "anthropic",
     "openai",
-    "gemini"
+    "gemini",
+    "xai",
+    "grok",
+    "deepseek",
+    "moonshot",
+    "kimi",
+    "mistral",
+    "qwen",
+    "groq",
+    "openrouter",
+    "together",
+    "fireworks",
+    "bedrock"
    ]
   },
   {

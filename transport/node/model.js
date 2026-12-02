@@ -12,13 +12,39 @@ import http from 'node:http';
 import https from 'node:https';
 
 const BACKENDS = {
-  // backend: [default URL, needs an API key, default model]
-  ollama: ['http://localhost:11434', false, 'gemma4:31b'],
-  litellm: ['', true, ''],
-  anthropic: ['https://api.anthropic.com', true, ''],
-  openai: ['https://api.openai.com/v1', true, ''],
-  gemini: ['https://generativelanguage.googleapis.com/v1beta', true, ''],
+  // backend: [default URL, needs an API key, default model, API dialect]
+  // The 'openai-compat' dialect posts to {LLM_URL}/chat/completions with a
+  // Bearer key and max_tokens — the wire format every cloud below accepts.
+  // Cloud providers have no safe default model: set LLM_MODEL. Override LLM_URL
+  // for a region or a China/global endpoint (Qwen, Moonshot), or for Bedrock.
+  ollama: ['http://localhost:11434', false, 'gemma4:31b', 'ollama'],
+  litellm: ['', true, '', 'litellm'],
+  anthropic: ['https://api.anthropic.com', true, '', 'anthropic'],
+  openai: ['https://api.openai.com/v1', true, '', 'openai'],
+  gemini: ['https://generativelanguage.googleapis.com/v1beta', true, '', 'gemini'],
+  // OpenAI-compatible clouds.
+  xai: ['https://api.x.ai/v1', true, '', 'openai-compat'],
+  grok: ['https://api.x.ai/v1', true, '', 'openai-compat'],          // alias of xai
+  deepseek: ['https://api.deepseek.com/v1', true, '', 'openai-compat'],
+  moonshot: ['https://api.moonshot.ai/v1', true, '', 'openai-compat'],
+  kimi: ['https://api.moonshot.ai/v1', true, '', 'openai-compat'],   // alias of moonshot
+  mistral: ['https://api.mistral.ai/v1', true, '', 'openai-compat'],
+  qwen: ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', true, '', 'openai-compat'],
+  groq: ['https://api.groq.com/openai/v1', true, '', 'openai-compat'],
+  openrouter: ['https://openrouter.ai/api/v1', true, '', 'openai-compat'],
+  together: ['https://api.together.xyz/v1', true, '', 'openai-compat'],
+  fireworks: ['https://api.fireworks.ai/inference/v1', true, '', 'openai-compat'],
+  // Amazon Bedrock's OpenAI-compatible endpoint (Bedrock API key as Bearer),
+  // for Amazon Ergo and the other Bedrock models. Region-scoped, so LLM_URL is
+  // required, e.g. https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1.
+  // Ergo is served only through cross-Region inference profiles: set
+  // LLM_MODEL to us.amazon.ergo-1.0 or global.amazon.ergo-1.0.
+  bedrock: ['', true, '', 'openai-compat'],
 };
+
+// Set once an OpenAI-compatible provider has rejected a forced tool call, so
+// later steps do not spend a failing request on it.
+let forcedChoiceRejected = false;
 
 // The investigator's rule: https:// unless the endpoint is this machine.
 export function assertUrl(name, url, what = 'data') {
@@ -35,7 +61,7 @@ export function assertUrl(name, url, what = 'data') {
 export function modelSettings(cfg, readSecret) {
   const backend = String(cfg.LLM_BACKEND || 'ollama').trim().toLowerCase();
   if (!BACKENDS[backend]) throw new Error(`Unknown LLM_BACKEND '${backend}': use ${Object.keys(BACKENDS).sort().join(', ')}`);
-  const [defUrl, needsKey, defModel] = BACKENDS[backend];
+  const [defUrl, needsKey, defModel, api] = BACKENDS[backend];
   const url = (String(cfg.LLM_URL || '').trim() || defUrl).replace(/\/+$/, '');
   const model = String(cfg.LLM_MODEL || '').trim() || defModel;
   const key = readSecret('llm-api.key');
@@ -49,7 +75,7 @@ export function modelSettings(cfg, readSecret) {
   if (timeout <= 0) timeout = backend === 'ollama' ? 900 : 300;
   const ca = String(cfg.LLM_CA_CERT || '').trim();
   if (ca && !fs.existsSync(ca)) throw new Error(`LLM_CA_CERT file not found: ${ca}`);
-  return { backend, url, model, key, timeout, ca, max_tokens: Number(cfg.LLM_MAX_TOKENS) || 16000,
+  return { backend, api, url, model, key, timeout, ca, max_tokens: Number(cfg.LLM_MAX_TOKENS) || 16000,
            num_ctx: Number(cfg.OLLAMA_NUM_CTX) || 0 };
 }
 
@@ -146,17 +172,34 @@ const openaiTools = (tools) => tools.map(t => ({ type: 'function', function: {
 // One tool-calling request. Returns { calls: [{name, args}], text, tokens }.
 export async function callModel(S, system, user, tools, force = true) {
   let calls = [], text = '', tokens = 0;
-  if (S.backend === 'openai' || S.backend === 'litellm') {
+  if (S.api === 'openai' || S.api === 'litellm' || S.api === 'openai-compat') {
+    // Official OpenAI takes max_completion_tokens; LiteLLM and the
+    // OpenAI-compatible clouds take max_tokens. LiteLLM's base URL omits the
+    // version, so its path adds /v1; the clouds' base URLs already carry it.
+    // Some OpenAI-compatible models reject tool_choice "required" (for example
+    // DeepSeek and Kimi models in thinking mode return 400): ask again with
+    // "auto", which the loop handles like an Ollama reply without calls.
+    const compat = S.api === 'openai-compat';
+    const forced = force && !(compat && forcedChoiceRejected);
     const body = { model: S.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-                   tools: openaiTools(tools), tool_choice: force ? 'required' : 'auto' };
-    if (S.backend === 'openai') body.max_completion_tokens = S.max_tokens; else body.max_tokens = S.max_tokens;
-    const d = await post(S, S.backend === 'openai' ? `${S.url}/chat/completions` : `${S.url}/v1/chat/completions`,
-                         { Authorization: `Bearer ${S.key}` }, body);
+                   tools: openaiTools(tools), tool_choice: forced ? 'required' : 'auto' };
+    if (S.api === 'openai') body.max_completion_tokens = S.max_tokens; else body.max_tokens = S.max_tokens;
+    const path = S.api === 'litellm' ? `${S.url}/v1/chat/completions` : `${S.url}/chat/completions`;
+    const headers = { Authorization: `Bearer ${S.key}` };
+    let d;
+    try {
+      d = await post(S, path, headers, body);
+    } catch (e) {
+      if (!(compat && forced && /HTTP 400/.test(e.message) && /tool_choice|thinking/i.test(e.message))) throw e;
+      body.tool_choice = 'auto';
+      d = await post(S, path, headers, body);
+      forcedChoiceRejected = true;
+    }
     const m = d.choices?.[0]?.message || {};
     calls = (m.tool_calls || []).map(c => ({ name: c.function?.name, args: toArgs(c.function?.arguments) }));
     text = m.content || '';
     tokens = (d.usage?.prompt_tokens || 0) + (d.usage?.completion_tokens || 0);
-  } else if (S.backend === 'anthropic') {
+  } else if (S.api === 'anthropic') {
     const d = await post(S, `${S.url}/v1/messages`, { 'x-api-key': S.key, 'anthropic-version': '2023-06-01' }, {
       model: S.model, max_tokens: S.max_tokens, system, messages: [{ role: 'user', content: user }],
       tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: cleanSchema(t.parameters) })),
@@ -167,7 +210,7 @@ export async function callModel(S, system, user, tools, force = true) {
     }
     if (d.stop_reason === 'max_tokens' && !calls.length) throw new Error('reply cut off at LLM_MAX_TOKENS');
     tokens = (d.usage?.input_tokens || 0) + (d.usage?.output_tokens || 0);
-  } else if (S.backend === 'gemini') {
+  } else if (S.api === 'gemini') {
     const d = await post(S, `${S.url}/models/${S.model}:generateContent`, { 'x-goog-api-key': S.key }, {
       systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: user }] }],
       tools: [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.parameters) })) }],

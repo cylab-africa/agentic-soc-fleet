@@ -266,9 +266,12 @@ if ($askModel) {
   Write-Host '    so the URL must be https:// unless the model runs on this machine.'
   $offerBackend = Get-Offer 'LLM_BACKEND'; if ($offer -and -not $offerBackend) { $offerBackend = 'ollama' }
   $backendDefault = if ($offerBackend) { $offerBackend } elseif ($cfg.LLM_BACKEND) { $cfg.LLM_BACKEND } else { 'ollama' }
-  $backend = (Ask 'Model backend (ollama, openai, anthropic, litellm, gemini)' $backendDefault).ToLowerInvariant()
-  while (@('ollama', 'openai', 'anthropic', 'litellm', 'gemini') -notcontains $backend) { Warn 'Unknown backend.'; $backend = (Ask 'Model backend' 'ollama').ToLowerInvariant() }
-  $urlDefaults = @{ ollama = 'http://localhost:11434'; openai = 'https://api.openai.com/v1'; anthropic = 'https://api.anthropic.com'; litellm = ''; gemini = 'https://generativelanguage.googleapis.com/v1beta' }
+  $backends = @('ollama', 'litellm', 'anthropic', 'openai', 'gemini', 'xai', 'grok', 'deepseek', 'moonshot', 'kimi', 'mistral', 'qwen', 'groq', 'openrouter', 'together', 'fireworks', 'bedrock')
+  $backend = (Ask 'Model backend (ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)' $backendDefault).ToLowerInvariant()
+  while ($backends -notcontains $backend) { Warn 'Unknown backend.'; $backend = (Ask 'Model backend' 'ollama').ToLowerInvariant() }
+  # Cloud providers using their OpenAI-compatible endpoint prefill a default base
+  # URL; litellm and bedrock (region-scoped) have none and must be entered.
+  $urlDefaults = @{ ollama = 'http://localhost:11434'; openai = 'https://api.openai.com/v1'; anthropic = 'https://api.anthropic.com'; litellm = ''; gemini = 'https://generativelanguage.googleapis.com/v1beta'; xai = 'https://api.x.ai/v1'; grok = 'https://api.x.ai/v1'; deepseek = 'https://api.deepseek.com/v1'; moonshot = 'https://api.moonshot.ai/v1'; kimi = 'https://api.moonshot.ai/v1'; mistral = 'https://api.mistral.ai/v1'; qwen = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'; groq = 'https://api.groq.com/openai/v1'; openrouter = 'https://openrouter.ai/api/v1'; together = 'https://api.together.xyz/v1'; fireworks = 'https://api.fireworks.ai/inference/v1'; bedrock = '' }
   $urlDefault = $urlDefaults[$backend]
   $modelDefault = if ($backend -eq 'ollama') { 'gemma4:31b' } else { '' }
   if ($offer -and $backend -eq $offerBackend) {
@@ -299,7 +302,7 @@ if ($askModel) {
   } else { $cfg.LLM_CA_CERT = '' }
   Save-NodeConfig
 }
-$needKey = @('openai', 'anthropic', 'litellm', 'gemini') -contains $cfg.LLM_BACKEND
+$needKey = $cfg.LLM_BACKEND -and $cfg.LLM_BACKEND -ne 'ollama'  # every backend except ollama needs an API key
 $haveKey = Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')
 if ($needKey -and (-not $haveKey -or $askModel)) {
   $prompt = if ($haveKey) { 'Model API key (blank keeps the current one)' } else { 'Model API key' }

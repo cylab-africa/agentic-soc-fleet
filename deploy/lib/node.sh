@@ -145,16 +145,30 @@ node_ask_model() {
     info "Model for investigations on this node. Prompts carry command lines, user names and"
     info "addresses, so the URL must be https:// unless the model runs on this machine."
     while :; do
-      ask LLM_BACKEND "Model backend (ollama, openai, anthropic, litellm, gemini)" "${d_backend:-${LLM_BACKEND:-ollama}}"
+      ask LLM_BACKEND "Model backend (ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)" "${d_backend:-${LLM_BACKEND:-ollama}}"
       LLM_BACKEND="$(lower "$LLM_BACKEND")"
-      case "$LLM_BACKEND" in ollama|openai|anthropic|litellm|gemini) break ;; *) warn "Unknown backend." ;; esac
+      case "$LLM_BACKEND" in
+        ollama|litellm|anthropic|openai|gemini|xai|grok|deepseek|moonshot|kimi|mistral|qwen|groq|openrouter|together|fireworks|bedrock) break ;;
+        *) warn "Unknown backend." ;;
+      esac
     done
     local def_url="" def_model=""
+    # Cloud providers using their OpenAI-compatible endpoint prefill a default
+    # base URL; bedrock is region-scoped, so it has none and must be entered.
     case "$LLM_BACKEND" in
       ollama) def_url=http://localhost:11434; def_model=gemma4:31b ;;
       openai) def_url=https://api.openai.com/v1 ;;
       anthropic) def_url=https://api.anthropic.com ;;
       gemini) def_url=https://generativelanguage.googleapis.com/v1beta ;;
+      xai|grok) def_url=https://api.x.ai/v1 ;;
+      deepseek) def_url=https://api.deepseek.com/v1 ;;
+      moonshot|kimi) def_url=https://api.moonshot.ai/v1 ;;
+      mistral) def_url=https://api.mistral.ai/v1 ;;
+      qwen) def_url=https://dashscope-intl.aliyuncs.com/compatible-mode/v1 ;;
+      groq) def_url=https://api.groq.com/openai/v1 ;;
+      openrouter) def_url=https://openrouter.ai/api/v1 ;;
+      together) def_url=https://api.together.xyz/v1 ;;
+      fireworks) def_url=https://api.fireworks.ai/inference/v1 ;;
     esac
     if [ -n "$d_url" ] && [ "$LLM_BACKEND" = "${d_backend:-ollama}" ]; then
       def_url="$d_url"; [ -n "$d_model" ] && def_model="$d_model"
@@ -180,14 +194,17 @@ node_ask_model() {
   fi
 
   NEW_API_KEY=""
-  case "$LLM_BACKEND" in openai|anthropic|litellm|gemini)
-    if ! as_root test -s "$SECRETS_DIR/llm-api.key" || [ "$ASK_MODEL" = 1 ]; then
-      while :; do
-        ask_secret NEW_API_KEY "Model API key$(as_root test -s "$SECRETS_DIR/llm-api.key" && echo ' (blank keeps the current one)')"
-        [ -n "$NEW_API_KEY" ] || as_root test -s "$SECRETS_DIR/llm-api.key" && break
-        warn "The $LLM_BACKEND backend needs an API key."
-      done
-    fi ;;
+  # Every backend except ollama needs an API key.
+  case "$LLM_BACKEND" in
+    ollama) ;;
+    *)
+      if ! as_root test -s "$SECRETS_DIR/llm-api.key" || [ "$ASK_MODEL" = 1 ]; then
+        while :; do
+          ask_secret NEW_API_KEY "Model API key$(as_root test -s "$SECRETS_DIR/llm-api.key" && echo ' (blank keeps the current one)')"
+          [ -n "$NEW_API_KEY" ] || as_root test -s "$SECRETS_DIR/llm-api.key" && break
+          warn "The $LLM_BACKEND backend needs an API key."
+        done
+      fi ;;
   esac
 }
 

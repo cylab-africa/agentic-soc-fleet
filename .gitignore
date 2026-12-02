@@ -11,6 +11,9 @@
 # Runtime state
 **/state/*.json
 
+# Pentest agent GVM helper: the real config (the example is committed)
+**/gvm-scan.json
+
 # Node
 node_modules/
 npm-debug.log*

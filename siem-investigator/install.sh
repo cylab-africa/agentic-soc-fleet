@@ -341,25 +341,38 @@ ask INTEGRATION_IGNORE_RULES "INTEGRATION_IGNORE_RULES" "" v_rule_list
 
 log "Model backend"
 explain "LLM_BACKEND: ollama (a local Ollama server; no data leaves this network),
-anthropic, openai, gemini or litellm (an OpenAI-compatible proxy). With any
-backend other than ollama, host names, user names, IP addresses and command
-lines are sent to that provider."
-ask LLM_BACKEND "LLM_BACKEND (ollama/anthropic/openai/gemini/litellm)" "ollama" \
-  v_choice ollama anthropic openai gemini litellm
+litellm (an OpenAI-compatible proxy), or a cloud provider — anthropic, openai,
+gemini, xai (grok), deepseek, moonshot (kimi), mistral, qwen, groq, openrouter,
+together, fireworks, or bedrock (Amazon Bedrock's OpenAI-compatible endpoint,
+for Amazon Ergo and the other Bedrock models). The cloud providers each have a
+built-in default URL, so the installer does not ask for one; to use another
+endpoint (for example a region or a China/global endpoint), set LLM_URL in .env
+afterwards, and the installer keeps it on later runs. bedrock is region-scoped,
+so the installer asks for its URL. With any backend other than ollama, host
+names, user names, IP addresses and command lines are sent to that provider."
+ask LLM_BACKEND "LLM_BACKEND (ollama/litellm/anthropic/openai/gemini/xai/deepseek/moonshot/mistral/qwen/groq/openrouter/together/fireworks/bedrock)" "ollama" \
+  v_choice ollama litellm anthropic openai gemini xai grok deepseek moonshot kimi mistral qwen groq openrouter together fireworks bedrock
 case "$LLM_BACKEND" in
   ollama)  URL_DEF="http://localhost:11434"; MODEL_DEF="gemma4:31b" ;;
-  litellm) URL_DEF="";                       MODEL_DEF="" ;;
   *)       URL_DEF="";                       MODEL_DEF="" ;;
 esac
 [ "${OLD[LLM_BACKEND]:-}" = "$LLM_BACKEND" ] || { unset 'OLD[LLM_MODEL]' 'OLD[LLM_API_KEY]' 'OLD[LLM_URL]'; }
 LLM_URL="${LLM_URL:-}"
-if [ "$LLM_BACKEND" = ollama ] || [ "$LLM_BACKEND" = litellm ]; then
-  explain "LLM_URL: the base URL of the $LLM_BACKEND server$([ "$LLM_BACKEND" = litellm ] && echo ', without /v1 (the script adds it)')."
+if [ "$LLM_BACKEND" = ollama ] || [ "$LLM_BACKEND" = litellm ] || [ "$LLM_BACKEND" = bedrock ]; then
+  case "$LLM_BACKEND" in
+    litellm) explain "LLM_URL: the base URL of the litellm server, without /v1 (the script adds it)." ;;
+    bedrock) explain "LLM_URL: the Bedrock OpenAI-compatible base URL for your region, including /openai/v1, for example https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1." ;;
+    *)       explain "LLM_URL: the base URL of the $LLM_BACKEND server." ;;
+  esac
   ask LLM_URL "LLM_URL" "$URL_DEF" v_llm_url
   LLM_URL="${LLM_URL%/}"
   if [ "$LLM_BACKEND" = litellm ] && [[ "$LLM_URL" == */v1 ]]; then
     LLM_URL="${LLM_URL%/v1}"; info "LLM_URL set to $LLM_URL (the script adds /v1 itself)"
   fi
+else
+  # Not asked: keep an LLM_URL set by hand for this same backend (cleared above
+  # when the backend changed); otherwise the backend's built-in default applies.
+  LLM_URL="${LLM_URL:-${OLD[LLM_URL]:-}}"
 fi
 LLM_CA_CERT="${LLM_CA_CERT:-}"
 if [[ "$LLM_URL" =~ ^https:// ]]; then
@@ -388,7 +401,7 @@ account can read."
 else
   LLM_API_KEY="${LLM_API_KEY:-}"
 fi
-explain "LLM_MODEL: the model ID exactly as the provider lists it$([ "$LLM_BACKEND" = ollama ] && echo ' (ollama list shows the installed models)'). The investigation
+explain "LLM_MODEL: the model ID exactly as the provider lists it$([ "$LLM_BACKEND" = ollama ] && echo ' (ollama list shows the installed models)')$([ "$LLM_BACKEND" = bedrock ] && echo '; for Amazon Ergo use an inference profile ID, us.amazon.ergo-1.0 or global.amazon.ergo-1.0'). The investigation
 stage needs a model with native tool calling. A small local model can lose track
 over long investigations; a larger model is recommended for production."
 ask LLM_MODEL "LLM_MODEL" "$MODEL_DEF" v_nonempty

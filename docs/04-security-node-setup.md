@@ -81,7 +81,7 @@ All three installers ask the same things:
 | Node host name | As the SIEM reports `host.name`. Cases are routed by the host's machine ID (`host.id`) first, and by name when alerts lack it |
 | Orchestrator host name or IP address | One the orchestrator certificate lists (its installer printed them) |
 | Enrollment secret | From the orchestrator; hidden prompt |
-| Model backend, URL, model name, model CA | Asked after enrollment, with the orchestrator's defaults filled in (press Enter to accept). Backends: `ollama`, `openai`, `litellm`, `anthropic` or `gemini`. Model CA: `fleet` for the fleet's Ollama TLS proxy, a CA file for another private CA, or blank for a public endpoint |
+| Model backend, URL, model name, model CA | Asked after enrollment, with the orchestrator's defaults filled in (press Enter to accept). Backends: `ollama`, `litellm`, `anthropic`, `openai`, `gemini`, or an OpenAI-compatible cloud (`xai`/`grok`, `deepseek`, `moonshot`/`kimi`, `mistral`, `qwen`, `groq`, `openrouter`, `together`, `fireworks`, `bedrock`). Model CA: `fleet` for the fleet's Ollama TLS proxy, a CA file for another private CA, or blank for a public endpoint |
 | Model API key | Only for backends that need one |
 
 Before enrolling it shows a review, including whether the executor will be

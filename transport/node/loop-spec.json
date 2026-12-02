@@ -91,7 +91,8 @@
   "nudges": {
     "no_calls": "Your last reply made no tool call. Reply only with tool calls. ",
     "unknown_tool": "Your last reply called a tool that does not exist ({names}). Use only the tools offered. ",
-    "bad_args": "Some calls in your last reply had invalid arguments and did not run; see QUERY FAILED in the results. "
+    "bad_args": "Some calls in your last reply had invalid arguments and did not run; see QUERY FAILED in the results. ",
+    "repeated_query": "Some calls in your last reply repeated earlier queries with the same arguments and were not run again: {queries}. Their earlier results follow; cite the earlier query IDs. To look again, change the arguments (for example the time window or a filter).\n{results}\n"
   },
   "control_tools": [
     {

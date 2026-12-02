@@ -13,6 +13,15 @@ follow semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+- **Node loops do not run the same query twice** (2026-12-02). A call with the
+  same tool and arguments (in any key order) as an earlier query in the same
+  investigation, failed queries included, is not run again and does not count
+  against the call budget. The model is told which query it repeats and shown
+  that query's result again, so it can cite the earlier ID or change the
+  arguments; the report's Check section counts the repeats. A Windows report
+  had spent a call re-running the same connections query (Q2 and Q12).
+
 ### Fixed
 - **Windows nodes: the registry persistence check always failed** (2026-12-01).
   `persistence_check` with category `all` or `registry` stopped with "The

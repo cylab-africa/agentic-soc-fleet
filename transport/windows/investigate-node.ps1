@@ -160,6 +160,13 @@ $script:case = [ordered]@{}
 $script:toolCalls = 0
 $script:tokens = 0
 
+# A query the investigation already ran, by tool and arguments (key order
+# ignored). A repeat is not run again: it would spend a call on a result the
+# model already has (or, for a failed query, the same failure).
+$script:ran = @{}
+$script:repeats = New-Object System.Collections.ArrayList
+function Get-QueryKey([string]$tool, $toolArgs) { return "$tool $(Get-FleetCanonicalJson $toolArgs)" }
+
 function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
   $q = [ordered]@{ id = "Q$($evidence.Count + 1)"; step = $step; tool = $tool; args = (ConvertTo-FleetJson $toolArgs)
                    rows = 0; error = $null; text = '' }
@@ -193,6 +200,7 @@ function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
     $q.text = "$($q.id) $tool $($q.args) -> QUERY FAILED: $msg. $failedHint"
   }
   [void]$evidence.Add($q)
+  $script:ran[(Get-QueryKey $tool $toolArgs)] = $q
   Write-FleetLog $logName "task ${taskId}: $($q.id) $tool -> $(if ($q.error) { "failed: $($q.error)" } else { "$($q.rows) rows" })"
 }
 
@@ -254,7 +262,7 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
   $calls = @($reply.calls)
   if (-not $calls.Count) { $empty++; $nudge = $spec.nudges.no_calls; if ($mode -eq 'final') { $mode = 'finish' } elseif ($mode -eq 'finish') { break }; continue }
   $empty = 0
-  $unknown = @(); $queried = 0; $updated = $false
+  $unknown = @(); $repeated = New-Object System.Collections.ArrayList; $queried = 0; $updated = $false
   foreach ($c in $calls) {
     $n = [string]$c.name
     $offeredNames = @($offered | ForEach-Object { $_.name })
@@ -267,6 +275,14 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
       }
       'finish_investigation' { $final = $c.args }
       default {
+        $key = Get-QueryKey $n $c.args
+        if ($script:ran.ContainsKey($key)) {
+          $e = $script:ran[$key]
+          if (-not $repeated.Contains($e)) { [void]$repeated.Add($e) }
+          [void]$script:repeats.Add($e.id)
+          Write-FleetLog $logName "task ${taskId}: step ${step}: $n repeats $($e.id); not run again"
+          continue
+        }
         if ($queried -ge $perStep -or $script:toolCalls -ge $maxCalls) { continue }
         Add-Evidence $step $n $c.args
         $queried++
@@ -274,6 +290,11 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
     }
   }
   if ($unknown.Count) { $nudge = Format-Template $spec.nudges.unknown_tool @{ names = ($unknown -join ', ') } }
+  if ($repeated.Count) {
+    $nudge += Format-Template $spec.nudges.repeated_query @{
+      queries = (@($repeated | ForEach-Object { "$($_.tool) $($_.args) = $($_.id)" }) -join '; ')
+      results = (@($repeated | ForEach-Object { $_.text }) -join "`n`n") }
+  }
   if ($final) { $endReason = 'finished'; break }
   if ($mode -eq 'final' -or $mode -eq 'finish') { if ($mode -eq 'finish') { break }; $mode = 'finish'; continue }
   $mode = if ($updated -and $queried -eq 0) { 'query' } else { 'normal' }
@@ -285,6 +306,10 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
 $valid = @{}
 foreach ($e in $evidence) { if (-not $e.error) { $valid[$e.id] = $true } }
 $warnings = New-Object System.Collections.ArrayList
+if ($script:repeats.Count) {
+  $ids = @($script:repeats | Select-Object -Unique) -join ', '
+  [void]$warnings.Add("$($script:repeats.Count) repeated quer$(if ($script:repeats.Count -eq 1) { 'y was' } else { 'ies were' }) not run again (same as $ids).")
+}
 # Query IDs (Q1, Q2, ...) cited in a field. Models sometimes write prose there
 # ("Q3: logons from ..."), so only the IDs are taken; the rest of the text is
 # ignored. An ID that did not run or failed is removed and reported.

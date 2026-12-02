@@ -147,6 +147,16 @@ const evidence = [];
 let caseFile = {};
 let toolCalls = 0, tokens = 0;
 
+// A query the investigation already ran, by tool and arguments (key order
+// ignored). A repeat is not run again: it would spend a call on a result the
+// model already has (or, for a failed query, the same failure).
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`
+  : JSON.stringify(v ?? null));
+const ran = new Map();
+const repeats = [];
+const queryKey = (tool, args) => `${tool} ${canon(args ?? {})}`;
+
 async function addEvidence(step, tool, args) {
   const q = { id: `Q${evidence.length + 1}`, step, tool, args: JSON.stringify(args ?? {}), rows: 0, error: null, text: '' };
   toolCalls++;
@@ -171,6 +181,7 @@ async function addEvidence(step, tool, args) {
     q.text = `${q.id} ${tool} ${q.args} -> QUERY FAILED: ${msg}. ${FAILED_HINT}`;
   }
   evidence.push(q);
+  ran.set(queryKey(tool, args), q);
   log(`${q.id} ${tool} -> ${q.error ? `failed: ${q.error}` : `${q.rows} rows`}`);
 }
 
@@ -225,7 +236,7 @@ while (step < maxSteps || mode === 'finish') {
   }
   empty = 0;
   const offeredNames = offered.map(t => t.name);
-  const unknown = []; let queried = 0, updated = false;
+  const unknown = [], repeated = []; let queried = 0, updated = false;
   for (const c of reply.calls) {
     if (!offeredNames.includes(c.name)) { unknown.push(c.name); continue; }
     if (c.name === 'update_case_file') {
@@ -234,12 +245,21 @@ while (step < maxSteps || mode === 'finish') {
       updated = true;
     } else if (c.name === 'finish_investigation') {
       final = c.args || {};
+    } else if (ran.has(queryKey(c.name, c.args))) {
+      const e = ran.get(queryKey(c.name, c.args));
+      if (!repeated.includes(e)) repeated.push(e);
+      repeats.push(e.id);
+      log(`step ${step}: ${c.name} repeats ${e.id}; not run again`);
     } else if (queried < perStep && toolCalls < maxCalls) {
       await addEvidence(step, c.name, c.args);
       queried++;
     }
   }
   if (unknown.length) nudge = fill(spec.nudges.unknown_tool, { names: unknown.join(', ') });
+  if (repeated.length) {
+    nudge += fill(spec.nudges.repeated_query, { queries: repeated.map(e => `${e.tool} ${e.args} = ${e.id}`).join('; '),
+                                                results: repeated.map(e => e.text).join('\n\n') });
+  }
   if (final) { endReason = 'finished'; break; }
   if (mode === 'final' || mode === 'finish') { if (mode === 'finish') break; mode = 'finish'; continue; }
   mode = updated && queried === 0 ? 'query' : 'normal';
@@ -250,6 +270,9 @@ while (step < maxSteps || mode === 'finish') {
 
 const valid = new Set(evidence.filter(e => !e.error).map(e => e.id));
 const warnings = [];
+if (repeats.length) {
+  warnings.push(`${repeats.length} repeated quer${repeats.length === 1 ? 'y was' : 'ies were'} not run again (same as ${[...new Set(repeats)].join(', ')}).`);
+}
 // Query IDs (Q1, Q2, ...) cited in a field. Models sometimes write prose there
 // ("Q3: logons from ..."), so only the IDs are taken; the rest of the text is
 // ignored. An ID that did not run or failed is removed and reported.

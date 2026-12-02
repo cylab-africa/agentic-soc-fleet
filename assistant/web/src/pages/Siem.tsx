@@ -97,6 +97,7 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
   if (!data) return <Loading what="report" />;
   const c = data.case as { url?: string; id?: string; action?: string } | undefined;
   const requested = data.requested_case as { id?: string; status?: string } | null | undefined;
+  const inv = data.investigation_status as { state?: string; text?: string; investigation_id?: string | null } | undefined;
   return (
     <>
       {back}
@@ -108,6 +109,11 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
           <dt>Verdict</dt><dd><Badge value={s(data.verdict)} kind="verdict" /> {s(data.confidence)}</dd>
           {c?.id && <><dt>Case</dt><dd><a href={`#/cases/${encodeURIComponent(c.id)}`}>open case</a></dd></>}
           {!c?.id && requested?.id && <><dt>Case</dt><dd><a href={`#/cases/${encodeURIComponent(requested.id)}`}>open case</a> <span className="muted small">(opened on request)</span></dd></>}
+          {kind === 'triage' && inv?.text && <><dt>Investigation</dt><dd>
+            {inv.investigation_id
+              ? <><a href={`#/siem/investigations/${encodeURIComponent(inv.investigation_id)}`}>{inv.state === 'investigated' ? 'open investigation' : 'open record'}</a>{' '}<span className={inv.state === 'investigated' ? 'muted small' : 'small'}>{inv.text}</span></>
+              : <span className={inv.state === 'waiting' ? 'small' : 'muted small'}>{inv.text}</span>}
+          </dd></>}
           {!c?.id && !requested?.id && kind === 'investigations' && <><dt>Case</dt><dd className="muted">{c?.action === 'held_by_analyst_closure'
             ? 'none: held back because an analyst closed an AI case for this host recently' : 'none'}</dd></>}
         </dl>

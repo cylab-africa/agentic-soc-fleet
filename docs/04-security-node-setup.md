@@ -33,7 +33,9 @@ names both files; the prompts and control tools come from one shared file,
 The loop also tells the model what the node's own fleet software is (its
 services or scheduled tasks, paths, collection commands and connections, from
 `fleet-footprint.json`, with the orchestrator address and the enrollment time),
-so the node does not report its own install as unexplained persistence. See
+so the node does not report its own install as unexplained persistence
+(`NODE_DEPLOYMENT_CONTEXT=off` leaves it out, for example to measure what it
+changes; the report's engine line then says so). See
 [What the AI knows about this SOC](07-operations.md#what-the-ai-knows-about-this-soc).
 
 ![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
@@ -219,7 +221,10 @@ typed, read-only tools:
 | `host_overview`, `list_processes`, `process_detail`, `network_connections`, `dns_cache`, `query_events` (allowlisted event logs), `logon_activity`, `persistence_check`, `file_info`, `recent_files`, `firewall_log`, `defender_status`, `local_accounts` | `host_overview`, `list_processes`, `process_detail`, `network_connections`, `dns_cache`, `query_journal`, `logon_activity`, `persistence_check`, `file_info`, `recent_files`, `firewall_log`, `local_accounts`, `package_changes` | `host_overview`, `list_processes`, `process_detail`, `network_connections`, `query_unified_log`, `logon_activity`, `persistence_check`, `file_info`, `recent_files`, `local_accounts` |
 
 Each result gets a query ID (Q1, Q2, ...). The report may cite only queries
-that ran; citations to failed or missing queries are removed and flagged.
+that ran; citations to failed or missing queries are removed and flagged. A
+query the investigation already ran is not run again: the same tool and
+arguments, or the same filters with only a different `limit` after the
+earlier run returned all of its rows. The model gets the earlier result.
 
 Limits, in `node.env` (Linux, macOS) or `node.json` (Windows):
 
@@ -232,6 +237,7 @@ Limits, in `node.env` (Linux, macOS) or `node.json` (Windows):
 | `NODE_DEADLINE_MIN` | 25 | Minutes per investigation |
 | `NODE_RESULT_CHARS` | 12000 | Characters of one tool result shown to the model |
 | `NODE_MAX_ROWS` | 200 | Rows per tool result |
+| `NODE_DEPLOYMENT_CONTEXT` | on (`true` in `node.json`) | Tell the model what this node's own fleet software is; `off` (`false`) leaves it out |
 
 Re-run the installer to change the model; to check the model after editing
 settings by hand, run `check-model.js` (Linux and macOS; the installer prints

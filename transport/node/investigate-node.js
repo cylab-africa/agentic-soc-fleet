@@ -58,6 +58,7 @@ const DEFAULTS = {
   NODE_HOSTNAME: '', LLM_BACKEND: 'ollama', LLM_URL: '', LLM_MODEL: '', LLM_CA_CERT: '', LLM_TIMEOUT: 0,
   LLM_MAX_TOKENS: 16000, OLLAMA_NUM_CTX: 32768, NODE_MAX_STEPS: 8, NODE_MAX_TOOL_CALLS: 24, NODE_CALLS_PER_STEP: 4,
   NODE_TOOL_TIMEOUT: 60, NODE_DEADLINE_MIN: 25, NODE_RESULT_CHARS: 12000, NODE_RECENT_CHARS: 40000, NODE_MAX_ROWS: 200,
+  NODE_DEPLOYMENT_CONTEXT: 'on',
 };
 function readEnvFile(p) {
   const out = {};
@@ -97,6 +98,9 @@ const perStep = clamp(cfg.NODE_CALLS_PER_STEP, 1, 8);
 const toolTimeoutMs = Math.max(5, Number(cfg.NODE_TOOL_TIMEOUT) || 60) * 1000;
 const deadline = started + Math.max(2, Number(cfg.NODE_DEADLINE_MIN) || 25) * 60000;
 const resultChars = Math.max(1000, Number(cfg.NODE_RESULT_CHARS) || 12000);
+// NODE_DEPLOYMENT_CONTEXT=off leaves the description of this host's own fleet
+// software out of the prompt (for example to measure what it changes).
+const deploymentContext = !/^(0|off|false|no)$/i.test(String(cfg.NODE_DEPLOYMENT_CONTEXT ?? 'on').trim());
 const recentChars = Math.max(4000, Number(cfg.NODE_RECENT_CHARS) || 40000);
 const maxRows = clamp(cfg.NODE_MAX_ROWS || 200, 10, 1000);
 const FAILED_HINT = 'A failed query is not evidence of absence. Retry it narrower, or say the point could not be checked.';
@@ -121,6 +125,7 @@ const fill = (tpl, values) => tpl.replace(/\{(\w+)\}/g, (m, k) => (k in values ?
 // with this code and this node's settings and certificate, so the model does
 // not report the fleet's own services as unexplained persistence.
 function selfContext() {
+  if (!deploymentContext) return '';
   let orchestrator = 'at an unknown address', enrolledAt = 'an unknown time', items = [];
   try {
     const u = new URL(cfg.POLL_URL || process.env.POLL_URL || '');
@@ -164,9 +169,18 @@ const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]`
 const ran = new Map();
 const repeats = [];
 const queryKey = (tool, args) => `${tool} ${canon(args ?? {})}`;
+// The same query apart from its row limit. When an earlier run returned all
+// of its rows, a different limit is a repeat too.
+const ranComplete = new Map();
+const filterKey = (tool, args) => {
+  const { limit, ...filters } = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
+  return `${tool} ${canon(filters)}`;
+};
+const earlierRun = (tool, args) => ran.get(queryKey(tool, args)) || ranComplete.get(filterKey(tool, args));
 
 async function addEvidence(step, tool, args) {
-  const q = { id: `Q${evidence.length + 1}`, step, tool, args: JSON.stringify(args ?? {}), rows: 0, error: null, text: '' };
+  const q = { id: `Q${evidence.length + 1}`, step, tool, args: JSON.stringify(args ?? {}), rows: 0, error: null, text: '',
+              complete: false };
   toolCalls++;
   try {
     const a = checkArgs(T.TOOLS[tool], args, { maxRows, pathRe: T.PATH_RE });
@@ -181,8 +195,12 @@ async function addEvidence(step, tool, args) {
     q.rows = rows.length;
     let body = rows.length ? toCsv(rows) : '(no rows)';
     if (more) body += '\n(more rows exist: narrow the filters or the time window)';
-    if (body.length > resultChars) body = body.slice(0, resultChars) + `\n(result cut at ${resultChars} characters: narrow the filters)`;
+    const cut = body.length > resultChars;
+    if (cut) body = body.slice(0, resultChars) + `\n(result cut at ${resultChars} characters: narrow the filters)`;
     q.text = `${q.id} ${tool} ${q.args} -> ${q.rows} row${q.rows === 1 ? '' : 's'}\n${body}`;
+    // Every matching row fit and was shown, so the same filters with any
+    // other limit cannot return anything new.
+    q.complete = !more && !cut;
   } catch (e) {
     const msg = String(e && e.message ? e.message : e).replace(/\s+/g, ' ').slice(0, 300);
     q.error = msg;
@@ -190,6 +208,7 @@ async function addEvidence(step, tool, args) {
   }
   evidence.push(q);
   ran.set(queryKey(tool, args), q);
+  if (q.complete) ranComplete.set(filterKey(tool, args), q);
   log(`${q.id} ${tool} -> ${q.error ? `failed: ${q.error}` : `${q.rows} rows`}`);
 }
 
@@ -253,8 +272,8 @@ while (step < maxSteps || mode === 'finish') {
       updated = true;
     } else if (c.name === 'finish_investigation') {
       final = c.args || {};
-    } else if (ran.has(queryKey(c.name, c.args))) {
-      const e = ran.get(queryKey(c.name, c.args));
+    } else if (earlierRun(c.name, c.args)) {
+      const e = earlierRun(c.name, c.args);
       if (!repeated.includes(e)) repeated.push(e);
       repeats.push(e.id);
       log(`step ${step}: ${c.name} repeats ${e.id}; not run again`);
@@ -357,6 +376,7 @@ if (failed.length) warnings.push(`${failed.length} quer${failed.length === 1 ? '
 if (warnings.length) L.push('', 'Check', ...warnings.map(w => `- ${w}`));
 const secs = Math.round((Date.now() - started) / 1000);
 L.push('', `Engine: agentic-fleet node loop v0.2 (Node.js ${process.version}, ${platformName}, uid ${process.getuid()}); model ${model.backend}/${model.model}; ` +
+  (deploymentContext ? '' : 'deployment context off (NODE_DEPLOYMENT_CONTEXT); ') +
   `${step} step(s), ${evidence.length} quer${evidence.length === 1 ? 'y' : 'ies'}, about ${tokens} tokens, ${secs} s; ended: ${endReason}. ` +
   'Read-only collection; nothing on this host was changed.');
 

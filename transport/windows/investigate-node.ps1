@@ -77,6 +77,9 @@ $perStep = [math]::Max(1, [math]::Min(8, [int]$cfg.NODE_CALLS_PER_STEP))
 $toolTimeoutMs = [math]::Max(5, [int]$cfg.NODE_TOOL_TIMEOUT) * 1000
 $deadline = $started.AddMinutes([math]::Max(2, [double]$cfg.NODE_DEADLINE_MIN))
 $resultChars = [math]::Max(1000, [int]$cfg.NODE_RESULT_CHARS)
+# NODE_DEPLOYMENT_CONTEXT = false leaves the description of this host's own
+# fleet software out of the prompt (for example to measure what it changes).
+$deploymentContext = -not ([string]$cfg.NODE_DEPLOYMENT_CONTEXT -match '^\s*(0|off|false|no)\s*$')
 $recentChars = [math]::Max(4000, [int]$cfg.NODE_RECENT_CHARS)
 $maxRows = [math]::Max(10, [math]::Min(1000, [int]$cfg.NODE_MAX_ROWS))
 $failedHint = 'A failed query is not evidence of absence. Retry it narrower, or say the point could not be checked.'
@@ -100,6 +103,7 @@ function Format-Template([string]$template, [hashtable]$values) {
 # with this code and this node's settings and certificate, so the model does
 # not report the fleet's own scheduled tasks as unexplained persistence.
 function Get-SelfContext {
+  if (-not $deploymentContext) { return '' }
   $orchestrator = 'at an unknown address'; $enrolledAt = 'an unknown time'; $items = @()
   try {
     $u = [Uri][string]$cfg.poll_url
@@ -166,10 +170,27 @@ $script:tokens = 0
 $script:ran = @{}
 $script:repeats = New-Object System.Collections.ArrayList
 function Get-QueryKey([string]$tool, $toolArgs) { return "$tool $(Get-FleetCanonicalJson $toolArgs)" }
+# The same query apart from its row limit. When an earlier run returned all of
+# its rows, a different limit is a repeat too.
+$script:ranComplete = @{}
+function Get-FilterKey([string]$tool, $toolArgs) {
+  $f = [ordered]@{}
+  if ($toolArgs -is [System.Collections.IDictionary]) {
+    foreach ($k in $toolArgs.Keys) { if ([string]$k -ne 'limit') { $f[[string]$k] = $toolArgs[$k] } }
+  }
+  return "$tool $(Get-FleetCanonicalJson $f)"
+}
+function Get-EarlierRun([string]$tool, $toolArgs) {
+  $k = Get-QueryKey $tool $toolArgs
+  if ($script:ran.ContainsKey($k)) { return $script:ran[$k] }
+  $f = Get-FilterKey $tool $toolArgs
+  if ($script:ranComplete.ContainsKey($f)) { return $script:ranComplete[$f] }
+  return $null
+}
 
 function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
   $q = [ordered]@{ id = "Q$($evidence.Count + 1)"; step = $step; tool = $tool; args = (ConvertTo-FleetJson $toolArgs)
-                   rows = 0; error = $null; text = '' }
+                   rows = 0; error = $null; text = ''; complete = $false }
   $script:toolCalls++
   try {
     $a = Test-FleetToolArgs -Name $tool -ToolArgs $toolArgs -MaxRows $maxRows
@@ -189,10 +210,14 @@ function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
       $body = (@($clean | ConvertTo-Csv -NoTypeInformation -WarningAction SilentlyContinue) -join "`n")
       if ($more) { $body += "`n(more rows exist: narrow the filters or the time window)" }
     }
-    if ($body.Length -gt $resultChars) {
+    $cut = $body.Length -gt $resultChars
+    if ($cut) {
       $body = $body.Substring(0, $resultChars) + "`n(result cut at $resultChars characters: narrow the filters)"
     }
     $q.text = "$($q.id) $tool $($q.args) -> $($q.rows) row$(if ($q.rows -ne 1) { 's' })`n$body"
+    # Every matching row fit and was shown, so the same filters with any other
+    # limit cannot return anything new.
+    $q.complete = (-not $more) -and (-not $cut)
   } catch {
     $msg = ($_.Exception.Message -replace '\s+', ' ')
     if ($msg.Length -gt 300) { $msg = $msg.Substring(0, 300) }
@@ -201,6 +226,7 @@ function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
   }
   [void]$evidence.Add($q)
   $script:ran[(Get-QueryKey $tool $toolArgs)] = $q
+  if ($q.complete) { $script:ranComplete[(Get-FilterKey $tool $toolArgs)] = $q }
   Write-FleetLog $logName "task ${taskId}: $($q.id) $tool -> $(if ($q.error) { "failed: $($q.error)" } else { "$($q.rows) rows" })"
 }
 
@@ -275,9 +301,8 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
       }
       'finish_investigation' { $final = $c.args }
       default {
-        $key = Get-QueryKey $n $c.args
-        if ($script:ran.ContainsKey($key)) {
-          $e = $script:ran[$key]
+        $e = Get-EarlierRun $n $c.args
+        if ($null -ne $e) {
           if (-not $repeated.Contains($e)) { [void]$repeated.Add($e) }
           [void]$script:repeats.Add($e.id)
           Write-FleetLog $logName "task ${taskId}: step ${step}: $n repeats $($e.id); not run again"
@@ -427,6 +452,7 @@ if ($warnings.Count) { $lines.Add(''); $lines.Add('Check'); foreach ($w in $warn
 $secs = [int]([DateTime]::UtcNow - $started).TotalSeconds
 $lines.Add('')
 $lines.Add("Engine: agentic-fleet node loop v0.2 (Windows PowerShell $($PSVersionTable.PSVersion)); model $($model.backend)/$($model.model); " +
+           $(if ($deploymentContext) { '' } else { 'deployment context off (NODE_DEPLOYMENT_CONTEXT); ' }) +
            "$step step(s), $($evidence.Count) quer$(if ($evidence.Count -eq 1) { 'y' } else { 'ies' }), about $($script:tokens) tokens, $secs s; ended: $endReason. " +
            'Read-only collection; nothing on this host was changed.')
 

@@ -173,6 +173,17 @@ def utcnow():
 def iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+
+def parse_iso(v):
+    """An ISO 8601 timestamp as an aware UTC datetime, or None."""
+    if not v:
+        return None
+    try:
+        t = datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
 # ------------------------------------------------------------------ Elastic
 
 class Upstream(Exception):
@@ -721,11 +732,28 @@ def case_comment(s, case_id, comment):
            body={"type": "user", "comment": comment, "owner": "securitySolution"})
 
 
-def case_close(s, case_id, comment):
-    case_comment(s, case_id, comment)
+# The analyst's disposition when closing an AI case, saved as one
+# disposition:<value> tag (the evaluation's E5 convention) and stated in the
+# closing comment, which the investigator reads as an analyst decision.
+DISPOSITIONS = {
+    "true-positive": "True positive (malicious or unauthorized activity)",
+    "authorized": "Authorized (real activity, but authorized: a penetration test, admin work, a deployment)",
+    "false-positive": "False positive (the detection logic misfired)",
+    "benign": "Benign (normal activity)",
+    "undetermined": "Undetermined (could not be decided)",
+}
+
+
+def closing_comment(comment, disposition):
+    return f"{comment}\n\nDisposition: {DISPOSITIONS[disposition]}"
+
+
+def case_close(s, case_id, comment, disposition):
+    case_comment(s, case_id, closing_comment(comment, disposition))
     c = kibana("GET", f"/api/cases/{case_id}", s.key)
+    tags = [t for t in (c.get("tags") or []) if not str(t).startswith("disposition:")] + [f"disposition:{disposition}"]
     kibana("PATCH", "/api/cases", s.key, body={"cases": [{"id": case_id, "version": c.get("version"),
-                                                          "status": "closed"}]})
+                                                          "status": "closed", "tags": tags}]})
 
 # ------------------------------------------------------------------ chat
 
@@ -1240,6 +1268,116 @@ def investigation_case(key, doc_id):
     return {"id": c.get("id"), "status": c.get("status")} if c else None
 
 
+# Why a triage report was or was not investigated, in the investigator's own
+# terms: its qualifying rule (investigate.py qualify_clause), its settings as
+# last exported by the settings service (schema defaults otherwise), and the
+# investigation index, read with the analyst's key.
+INVESTIGATION_SETTINGS = ("INVESTIGATE_MIN_CONFIDENCE", "INVESTIGATE_INCONCLUSIVE", "INVESTIGATE_LOOKBACK_HOURS",
+                          "INVESTIGATE_COOLDOWN_HOURS", "INVESTIGATE_DEFER_MAX_HOURS", "MAX_INVESTIGATIONS_PER_RUN",
+                          "INVESTIGATE_RETRY_RUNS")
+
+
+def investigator_settings():
+    _, by_key = settings_mod.load_schema()
+    values = (read_json(os.path.join(CFG.settings_dir, "snapshot.json")) or {}).get("values") or {}
+    out = {}
+    for k in INVESTIGATION_SETTINGS:
+        v = values.get(k)
+        out[k] = v.strip() if isinstance(v, str) and v.strip() else str((by_key.get(k) or {}).get("default") or "")
+    return out
+
+
+def _int(v, default):
+    try:
+        return int(str(v).strip())
+    except ValueError:
+        return default
+
+
+def _latest(key, query, fields):
+    r = es("POST", f"/{urllib.parse.quote(CFG.investigation_index)}/_search", key, body={
+        "size": 1, "sort": [{"@timestamp": {"order": "desc", "unmapped_type": "date"}}],
+        "query": query, "_source": list(fields)})
+    hits = (r or {}).get("hits", {}).get("hits", [])
+    return {"_id": hits[0]["_id"], **hits[0].get("_source", {})} if hits else None
+
+
+def investigation_status(key, d):
+    """{"state", "text", "investigation_id"} for a triage (correlation) report."""
+    st = investigator_settings()
+    confidences = [c for c in re.split(r"[,\s]+", st["INVESTIGATE_MIN_CONFIDENCE"].lower()) if c]
+    inconclusive = st["INVESTIGATE_INCONCLUSIVE"].lower() in ("true", "1", "yes", "on")
+    lookback = _int(st["INVESTIGATE_LOOKBACK_HOURS"], 24)
+    cooldown = _int(st["INVESTIGATE_COOLDOWN_HOURS"], 6)
+    host = (d.get("host") or {}).get("name") if isinstance(d.get("host"), dict) else d.get("host.name") or d.get("host")
+    host = str(host or "this host")
+    rid = d.get("_id")
+    try:
+        inv = _latest(key, {"term": {"correlation_report_id": rid}},
+                      ("@timestamp", "status", "title", "summary"))
+    except Upstream as e:
+        return {"state": "unknown", "investigation_id": None,
+                "text": f"Could not read the investigation index: {str(e)[:200]}"}
+    if inv:
+        at, status = inv.get("@timestamp") or "", str(inv.get("status") or "")
+        if status in ("analyst_closed", "known_noise"):
+            return {"state": "skipped", "investigation_id": inv["_id"], "text": str(inv.get("summary") or status)}
+        if status == "model_error":
+            return {"state": "failed", "investigation_id": inv["_id"],
+                    "text": f"The investigation at {at} failed (model error). The investigator retries it in up to "
+                            f"INVESTIGATE_RETRY_RUNS ({st['INVESTIGATE_RETRY_RUNS']}) later runs."}
+        return {"state": "investigated", "investigation_id": inv["_id"],
+                "text": f"Investigated at {at}" + (f": {inv.get('title')}" if inv.get("title") else "") + "."}
+
+    verdict = str(d.get("verdict") or "").lower()
+    confidence = str(d.get("confidence") or "").lower()
+    if str(d.get("status") or "ok") != "ok":
+        return {"state": "not_qualified", "investigation_id": None,
+                "text": f"Not investigated automatically: the triage itself did not complete (status {d.get('status')})."}
+    malicious = verdict == "malicious" or (not verdict and d.get("is_correlated") is True)
+    if malicious and confidence not in confidences:
+        return {"state": "not_qualified", "investigation_id": None,
+                "text": f"Not investigated automatically: its confidence ({confidence or 'none'}) is not in "
+                        f"INVESTIGATE_MIN_CONFIDENCE ({', '.join(confidences) or 'none'})."}
+    if verdict == "inconclusive" and not inconclusive:
+        return {"state": "not_qualified", "investigation_id": None,
+                "text": "Not investigated automatically: inconclusive reports are not investigated "
+                        "(INVESTIGATE_INCONCLUSIVE is false)."}
+    if not malicious and verdict != "inconclusive":
+        return {"state": "not_qualified", "investigation_id": None,
+                "text": f"Not investigated automatically: the verdict is {verdict or 'missing'}. Only malicious reports "
+                        f"at a confidence in INVESTIGATE_MIN_CONFIDENCE ({', '.join(confidences) or 'none'})"
+                        + (" and inconclusive reports" if inconclusive else "") + " are investigated."}
+
+    # It qualifies but has no investigation record yet.
+    ts = parse_iso(d.get("@timestamp"))
+    age_h = (utcnow() - ts).total_seconds() / 3600 if ts else 0
+    if ts and age_h > lookback:
+        return {"state": "missed", "investigation_id": None,
+                "text": f"It qualified but was never investigated, and it is older than INVESTIGATE_LOOKBACK_HOURS "
+                        f"({lookback}), so the hourly runs no longer pick it up. This happens when more reports "
+                        f"qualify than MAX_INVESTIGATIONS_PER_RUN ({st['MAX_INVESTIGATIONS_PER_RUN']}) per run."}
+    if cooldown > 0:
+        try:
+            last = _latest(key, {"bool": {"filter": [{"term": {"host.name": host}}, {"term": {"status": "complete"}}]}},
+                           ("@timestamp",))
+        except Upstream:
+            last = None
+        last_ts = parse_iso((last or {}).get("@timestamp"))
+        if last_ts and (utcnow() - last_ts).total_seconds() < cooldown * 3600:
+            return {"state": "waiting", "investigation_id": None,
+                    "text": f"It qualifies, but waits: {host} was investigated at {last['@timestamp']}, within "
+                            f"INVESTIGATE_COOLDOWN_HOURS ({cooldown}). The investigator defers it until the cooldown "
+                            f"ends, for at most INVESTIGATE_DEFER_MAX_HOURS ({st['INVESTIGATE_DEFER_MAX_HOURS']})."}
+    if ts and age_h < 70 / 60:
+        return {"state": "waiting", "investigation_id": None,
+                "text": "It qualifies; the next hourly run should investigate it."}
+    return {"state": "waiting", "investigation_id": None,
+            "text": f"It qualifies but has not been investigated yet. Each hourly run takes at most "
+                    f"MAX_INVESTIGATIONS_PER_RUN ({st['MAX_INVESTIGATIONS_PER_RUN']}) reports, oldest first, so it "
+                    "may be waiting behind others."}
+
+
 def get_report_doc(key, index, doc_id):
     r = es("POST", f"/{urllib.parse.quote(index)}/_search", key, body={
         "size": 1, "query": {"ids": {"values": [doc_id]}}})
@@ -1484,9 +1622,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not 1 <= len(comment) <= 10000:
                     return self.error(400, "Write a comment of up to 10,000 characters"
                                       + (" (closing a case requires one)." if m.group(2) == "close" else "."))
-                (case_close if m.group(2) == "close" else case_comment)(s, m.group(1), comment)
-                log.info("case %s %s by %s from %s", m.group(1), "closed" if m.group(2) == "close" else "commented",
-                         s.username, ip)
+                if m.group(2) == "close":
+                    disposition = str(b.get("disposition", "")).strip()
+                    if disposition not in DISPOSITIONS:
+                        return self.error(400, "Choose a disposition to close the case: "
+                                          + ", ".join(DISPOSITIONS) + ".")
+                    case_close(s, m.group(1), comment, disposition)
+                    log.info("case %s closed (disposition %s) by %s from %s", m.group(1), disposition, s.username, ip)
+                else:
+                    case_comment(s, m.group(1), comment)
+                    log.info("case %s commented by %s from %s", m.group(1), s.username, ip)
                 res, err = {"ok": True}, None
         except Upstream as exc:
             if exc.status in (401, 403):
@@ -1588,6 +1733,8 @@ class Handler(BaseHTTPRequestHandler):
                 if d and m.group(1) == "investigations" and not (d.get("case") or {}).get("id"):
                     # A case opened later, on request (Open case)
                     d["requested_case"] = investigation_case(s.key, m.group(2))
+                if d and m.group(1) == "correlations":
+                    d["investigation_status"] = investigation_status(s.key, d)
                 return self.send_json(200, d) if d else self.error(404, "Not found.")
             if path == "/api/settings":
                 return self.send_json(200, settings_view(s))

@@ -103,6 +103,17 @@ function CaseView({ id }: { id: string }) {
   );
 }
 
+// Dispositions for closing an AI case: one disposition:<value> tag each (the
+// evaluation's E5 convention). Keep in step with DISPOSITIONS in
+// assistant/backend/soc_assistant.py, which also writes the comment line.
+const DISPOSITIONS: { value: string; label: string }[] = [
+  { value: 'true-positive', label: 'True positive (malicious or unauthorized activity)' },
+  { value: 'authorized', label: 'Authorized (real activity, but authorized: a penetration test, admin work, a deployment)' },
+  { value: 'false-positive', label: 'False positive (the detection logic misfired)' },
+  { value: 'benign', label: 'Benign (normal activity)' },
+  { value: 'undetermined', label: 'Undetermined (could not be decided)' },
+];
+
 // Comment on or close the case with the analyst's own Elastic key, after a
 // preview of exactly what is posted and what else changes.
 function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => void }) {
@@ -111,6 +122,7 @@ function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => voi
   const node = detail.directive_node;     // set only when the host is enrolled with this orchestrator
   const [mode, setMode] = useState<'comment' | 'close' | null>(null);
   const [text, setText] = useState('');
+  const [disposition, setDisposition] = useState('');
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
@@ -118,13 +130,16 @@ function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => voi
   const alerts = detail.alerts ? detail.alerts.length : c.totalAlerts;
   const closed = c.status === 'closed';
 
-  const start = (m: 'comment' | 'close') => { setMode(m); setPreview(false); setErr(null); setDone(''); };
+  const start = (m: 'comment' | 'close') => { setMode(m); setDisposition(''); setPreview(false); setErr(null); setDone(''); };
+  const dispLabel = DISPOSITIONS.find((d) => d.value === disposition)?.label;
+  const posted = mode === 'close' && dispLabel ? `${text.trim()}\n\nDisposition: ${dispLabel}` : text.trim();
   const send = async () => {
     setBusy(true); setErr(null);
     try {
-      await post(`/api/cases/${encodeURIComponent(c.id)}/${mode}`, { comment: text });
-      setDone(mode === 'close' ? 'Case closed with your comment.' : 'Comment posted.');
-      setMode(null); setText(''); setPreview(false); onDone();
+      await post(`/api/cases/${encodeURIComponent(c.id)}/${mode}`,
+                 mode === 'close' ? { comment: text, disposition } : { comment: text });
+      setDone(mode === 'close' ? 'Case closed with your comment and disposition.' : 'Comment posted.');
+      setMode(null); setText(''); setDisposition(''); setPreview(false); onDone();
     } catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); } finally { setBusy(false); }
   };
 
@@ -143,23 +158,31 @@ function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => voi
       )}
       {mode && !preview && (
         <div className="note-form">
+          {mode === 'close' && (
+            <label className="block">Disposition (required; saved as a case tag)
+              <select value={disposition} onChange={(e) => setDisposition(e.target.value)}>
+                <option value="">Choose…</option>
+                {DISPOSITIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+              </select>
+            </label>
+          )}
           <label className="block">{mode === 'close' ? 'Why are you closing this case? (required; the AI reads it)' : 'Comment'}
             <textarea rows={4} maxLength={10000} value={text} onChange={(e) => setText(e.target.value)}
                       placeholder={mode === 'close' ? 'For example: Authorized penetration test by the red team, 25 to 26 November.' : ''} />
           </label>
           <span className="actions">
             <button type="button" className="secondary" onClick={() => setMode(null)}>Cancel</button>
-            <button type="button" disabled={!text.trim()} onClick={() => setPreview(true)}>Preview</button>
+            <button type="button" disabled={!text.trim() || (mode === 'close' && !disposition)} onClick={() => setPreview(true)}>Preview</button>
           </span>
         </div>
       )}
       {mode && preview && (
         <div className="review">
           <strong>{mode === 'close' ? 'Close this case with this comment?' : 'Post this comment?'}</strong>
-          <pre className="preview">{text.trim()}</pre>
+          <pre className="preview">{posted}</pre>
           {mode === 'close' && (
             <ul className="small">
-              <li>The case status becomes closed.</li>
+              <li>The case status becomes closed and it is tagged <span className="mono">disposition:{disposition}</span>.</li>
               {c.settings?.syncAlerts
                 ? <li className="warn">Alert status sync is on: the {alerts} attached alert{alerts === 1 ? '' : 's'} will be closed too.</li>
                 : <li>Alert status sync is off: the attached alerts keep their status.</li>}

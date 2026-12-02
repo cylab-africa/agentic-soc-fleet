@@ -62,6 +62,7 @@ $script:Defaults = [ordered]@{
   NODE_RESULT_CHARS     = 12000         # per tool result
   NODE_RECENT_CHARS     = 40000         # recent results carried into a step
   NODE_MAX_ROWS         = 200
+  NODE_DEPLOYMENT_CONTEXT = $true       # false: leave this host's fleet software out of the prompt
   EXEC_LIVE             = $false
   EXEC_PORT             = 8774
 }

@@ -58,9 +58,17 @@ whatever the directive says.
 A node report with no case (a directive sent from the Fleet tab) can be
 escalated with **Open case…** on the report: the assistant previews the case,
 then opens it in Kibana under your name with the report as its description.
-A triage report that the hourly run skipped (for example a `malicious` report
-below `INVESTIGATE_MIN_CONFIDENCE`) can be investigated at once with
-**Investigate this report**.
+A triage report's page says whether it was investigated and, if not, why:
+for example a `malicious` verdict whose confidence is not in
+`INVESTIGATE_MIN_CONFIDENCE`, a host still in its `INVESTIGATE_COOLDOWN_HOURS`
+window, or a report waiting for the next hourly run. Any of them can be
+investigated at once with **Investigate this report**.
+
+When you close an AI case, the Close dialog asks for a disposition: true
+positive, authorized (a penetration test, admin work, a deployment), false
+positive, benign, or undetermined. The case is tagged
+`disposition:<choice>`, and a "Disposition:" line is added to your closing
+comment, which the investigator reads as your decision.
 
 **Closure hold.** When an analyst closes an AI case, later investigations that
 repeat it do not reopen it: for `ANALYST_NOTE_DAYS` (default 7), an

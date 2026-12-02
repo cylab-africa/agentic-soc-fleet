@@ -7,9 +7,41 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3` and `v0.2.4` 2026-12-02) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.5] — 2026-12-02
+
+### Added
+- **Triage reports say why they were not investigated** (2026-12-02). A
+  triage report's page in the SIEM AI Assistant shows whether it was
+  investigated (with a link) and, if not, why, in the investigator's own terms:
+  the triage failed, the verdict does not qualify, its confidence is not in
+  `INVESTIGATE_MIN_CONFIDENCE`, inconclusive reports are off, the host is in
+  its `INVESTIGATE_COOLDOWN_HOURS` window, it waits for the next hourly run or
+  behind `MAX_INVESTIGATIONS_PER_RUN`, it aged past
+  `INVESTIGATE_LOOKBACK_HOURS`, or the investigator skipped it (analyst
+  closure, known noise) or its investigation failed. It uses the settings as
+  last exported by the settings service and reads the investigation index with
+  the analyst's key.
+- **Disposition when closing an AI case** (2026-12-02). The Close dialog asks
+  for a disposition (true positive, authorized, false positive, benign,
+  undetermined). The case is tagged `disposition:<choice>`, replacing any
+  earlier disposition tag, and a "Disposition:" line is added to the closing
+  comment, which the investigator reads as the analyst's decision.
+- **`NODE_DEPLOYMENT_CONTEXT` node setting** (2026-12-02). `off` (`false` in
+  `node.json`) leaves the description of the node's own fleet software out of
+  the prompt, on Linux, macOS and Windows nodes, for example to measure what it
+  changes; the report's engine line then says so. Default on.
+
+### Changed
+- **Node loops: a different `limit` alone is a repeated query** (2026-12-02).
+  A query with the same tool and filters as an earlier one, differing only in
+  `limit`, is not run again when the earlier run returned all of its rows (it
+  was neither cut off at its limit nor at the result size), since no other
+  limit can return anything new. A report had re-run a 0-row logon query with
+  only `limit: 20` added.
 
 ## [v0.2.4] — 2026-12-02
 

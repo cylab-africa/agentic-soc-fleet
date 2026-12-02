@@ -47,6 +47,10 @@ follow semantic versioning.
   `pentest-report` severity scale. The installer now copies a skill's
   `scripts/` and checks for `gvm-cli`; tests use canned GMP XML and a
   stand-in for gvm-cli.
+- **Kali pentest bundle** (2026-12-02). `deploy/make-bundles.sh` also writes
+  `kali-pentest.tgz` (the pentest installer, its shared library and the
+  pentest workspace), listed in `SHA256SUMS`, so the pentest agent installs
+  from a bundle like every other component instead of needing a checkout.
 
 ## [v0.2.3] — 2026-12-02
 

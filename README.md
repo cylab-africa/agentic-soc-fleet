@@ -51,7 +51,8 @@ docs/               Setup and operations guide
    ```
 
    This writes `orchestrator-install.tgz`, `ubuntu-node.tgz`,
-   `macos-node.tgz`, `windows-node.zip` and `SHA256SUMS` to `dist/v0.2-<commit>/`.
+   `macos-node.tgz`, `windows-node.zip`, `kali-pentest.tgz` and `SHA256SUMS`
+   to `dist/v0.2-<commit>/`.
 2. **Orchestrator** (as its service account, not with `sudo`; it calls `sudo`
    itself): `./deploy/install-orchestrator.sh --mode full`.
    See [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).
@@ -68,8 +69,8 @@ docs/               Setup and operations guide
    # Windows, from windows-node.zip, in Windows PowerShell opened with "Run as administrator"
    powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
    ```
-4. **Pentest agent** (Kali, OpenClaw installed and onboarded first):
-   `./deploy/install-pentest-agent.sh`. See
+4. **Pentest agent** (Kali, OpenClaw installed and onboarded first), from
+   `kali-pentest.tgz` or a checkout: `./deploy/install-pentest-agent.sh`. See
    [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
 
    **Optional: Greenbone (GVM/OpenVAS) scans.** The `pentest-vuln-scan` skill

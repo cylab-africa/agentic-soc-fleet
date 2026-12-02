@@ -7,7 +7,8 @@
 #           uncommitted changes included, labelled <HEAD>-dirty (for testing
 #           before a commit; never deploy a dirty bundle to production)
 #   outdir  default: ./dist
-# Produces <outdir>/v0.2-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,SHA256SUMS}
+# Produces <outdir>/v0.2-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,
+#   kali-pentest.tgz,SHA256SUMS}
 # There is no upgrade from v0.1 or from a fleet installed before the rename:
 # install-orchestrator.sh installs v0.2 fresh, and a re-run upgrades v0.2-da3f643
 # or later.
@@ -102,6 +103,19 @@ fi
 rm -f "$DEST/windows-node.zip"
 ( cd "$N" && zip -qrX "$DEST/windows-node.zip" . )
 
-( cd "$DEST" && shasum -a 256 orchestrator-install.tgz ubuntu-node.tgz macos-node.tgz windows-node.zip > SHA256SUMS )
+# --- Kali pentest agent --- (standalone: no fleet enrollment or certificates)
+# The installer, its shared library, and the pentest workspace (policy files,
+# skills, and the helper scripts a skill bundles, with their tests).
+K="$WORK/kali-pentest"
+mkdir -p "$K/deploy/lib" "$K/workspace"
+cp "$DP/install-pentest-agent.sh" "$K/deploy/"; cp "$DP/lib/common.sh" "$K/deploy/lib/"
+cp -R "$W/pentest-agent" "$K/workspace/pentest-agent"
+find "$K" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} + 2>/dev/null || true
+chmod 755 "$K/deploy/install-pentest-agent.sh" "$K/workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm_scan.py"
+echo "v0.2-$SHA" > "$K/VERSION"
+mktgz "$DEST/kali-pentest.tgz" -C "$WORK" kali-pentest
+
+( cd "$DEST" && shasum -a 256 orchestrator-install.tgz ubuntu-node.tgz macos-node.tgz windows-node.zip \
+    kali-pentest.tgz > SHA256SUMS )
 echo "bundles for $REF ($SHA) in $DEST"
 cat "$DEST/SHA256SUMS"

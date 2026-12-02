@@ -7,11 +7,34 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3` 2026-12-02) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
-## [Unreleased]
+## [v0.2.3] — 2026-12-02
+
+### Added
+- **Pentest agent reconciled and generalized; five new skills** (2026-12-02).
+  The pentest agent stays general-purpose and is now customized per engagement
+  only through the Target Profile in `SOUL.md` (in-scope targets, API and
+  external hosts, a restricted segment, out-of-scope ranges, an optional mobile
+  app build, an optional compliance framework, and the authorized
+  intrusiveness) — never by baking a client or target into the agent. New
+  skills: `pentest-api` (OWASP API Security Top 10, including an in-scope mobile
+  app's backend), `pentest-data-exposure` (sensitive-data and secret discovery
+  with a masking convention), `pentest-segmentation` (trust-zone isolation and a
+  flow matrix), and `pentest-kubernetes` (RBAC, workloads, secrets, network
+  policy, and GitOps supply chain).
+- **Pentest agent: mobile static analysis** (2026-12-02). New `pentest-mobile`
+  skill for Android and iOS **static** review, mapped to OWASP MASVS: APK and
+  IPA unpacking, manifest and `Info.plist` review, exported components, network
+  security config / ATS and pinning, binary hardening flags, and embedded
+  secrets. Static only — no device, emulator, repackaging, or instrumentation;
+  the app's backend API is tested by `pentest-api`. (Dynamic mobile analysis is
+  planned for a later release.) `pentest-report` gains an optional Compliance
+  Framework Mapping section driven by the framework named in the Target Profile.
+  The installer (`deploy/install-pentest-agent.sh`) and `docs/05-pentest-agent-setup.md`
+  add the tools these skills need.
 
 ### Documentation
 - **Architecture as a diagram** (2026-12-02). The ASCII architecture sketch in

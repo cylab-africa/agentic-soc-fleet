@@ -127,10 +127,6 @@ event logs a tool needs are enabled (for example the firewall log).
 
 ## Pentest agent (OpenClaw)
 
-**"Cannot read properties of undefined (reading trim)" during `openclaw onboard`.**
-A known bug in the interactive wizard's channel step. Use the non-interactive
-onboarding in [05-pentest-agent-setup.md](05-pentest-agent-setup.md).
-
 **"store: Extra inputs are not permitted" with Bedrock-backed Claude models.**
 OpenClaw sends an OpenAI-specific `store` parameter that AWS Bedrock rejects.
 Add `"compat": {"supportsStore": false}` to the model entry in the provider

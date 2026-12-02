@@ -106,9 +106,15 @@ function NetworkSection({ net }: { net: FleetNetwork }) {
     <Section title="Fleet network access">
       <p className="muted small">
         Networks allowed to reach the fleet ports (tcp {net.ports.join(', ')}): the subnets of local nodes
-        and, for remote nodes, the address a proxy or VPN connects from.
-        Change on the orchestrator: <span className="mono">{net.change_with.replace(' (on the orchestrator)', '')}</span>
+        and, for remote nodes, the address a proxy or VPN connects from. To change them, run one of these
+        on the orchestrator (a bare address means that one host):
       </p>
+      <ul className="muted small">
+        <li><span className="mono">sudo agentic-fleet-firewall add 192.0.2.0/24</span>: allow another network</li>
+        <li><span className="mono">sudo agentic-fleet-firewall remove 192.0.2.0/24</span>: stop allowing a network</li>
+        <li><span className="mono">sudo agentic-fleet-firewall set 192.0.2.0/24,198.51.100.7</span>: replace the
+          whole list with these networks</li>
+      </ul>
       {!net.ufw_installed && <p className="bad">ufw is not installed: nothing limits who can reach the fleet ports.</p>}
       {off && <p className="bad">The firewall (ufw) is off: these rules are saved but not enforced, so any host that
         can route to the orchestrator reaches the fleet ports.</p>}

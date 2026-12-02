@@ -1020,7 +1020,9 @@ def fleet_network():
             "checked_at": status.get("checked_at") if isinstance(status, dict) else None,
             "other_rules": [str(x) for x in (status or {}).get("other_rules") or []] if isinstance(status, dict) else [],
             "open_to_anyone": [str(x) for x in (status or {}).get("open_to_anyone") or []] if isinstance(status, dict) else [],
-            "change_with": "sudo agentic-fleet-firewall set|add|remove CIDR ... (on the orchestrator)"}
+            "change_with": ("on the orchestrator: sudo agentic-fleet-firewall add CIDR [CIDR...] "
+                            "(allow more networks), remove CIDR [CIDR...] (stop allowing networks), "
+                            "or set CIDR[,CIDR...] (allow exactly these networks)")}
 
 
 TASK_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")

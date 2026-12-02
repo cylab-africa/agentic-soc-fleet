@@ -52,6 +52,14 @@ follow semantic versioning.
   pentest workspace), listed in `SHA256SUMS`, so the pentest agent installs
   from a bundle like every other component instead of needing a checkout.
 
+### Fixed
+- **SIEM AI Assistant: fleet network access text** (2026-12-02). The Fleet
+  page's note on changing the allowed networks ended in a condensed usage line
+  (`sudo agentic-fleet-firewall set|add|remove CIDR ...`) that read as cut off.
+  It now lists the three commands (`add`, `remove`, `set`) with example
+  addresses from the documentation ranges and what each does, and the
+  backend's description of the setting says the same.
+
 ## [v0.2.3] — 2026-12-02
 
 ### Added

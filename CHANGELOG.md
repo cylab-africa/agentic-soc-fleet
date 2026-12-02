@@ -13,6 +13,16 @@ follow semantic versioning.
 
 ## [Unreleased]
 
+### Documentation
+- **Architecture as a diagram** (2026-12-02). The ASCII architecture sketch in
+  `docs/01-introduction.md` is replaced by a level 0 data flow diagram in the
+  style of the other two (`docs/figures/Architecture_Data_Flow.png`, generated
+  by `make_architecture_dfd.py`). The component responsibilities figure, in the
+  repository but unused (`architecture.png`, now
+  `Component_Responsibilities_Information_Flow.png`), is in a new
+  "Responsibilities and information flow" section, linked from the pentest
+  agent chapter.
+
 ### Changed
 - **Node loops do not run the same query twice** (2026-12-02). A call with the
   same tool and arguments (in any key order) as an earlier query in the same

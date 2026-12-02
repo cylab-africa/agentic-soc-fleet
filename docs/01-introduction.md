@@ -20,27 +20,25 @@ cases; the fleet only adds comments.
 
 ## Architecture
 
-```
-                 Elastic Security (alerts, cases)
-                   ^            |             ^
-   correlate,      |            | open AI     | comments
-   investigate     |            v cases       |
- +--------------------------------------------------------------+
- | Orchestrator (Ubuntu 24.04 or 22.04)                         |
- |  SIEM AI investigator   case dispatcher --> directive queue  |
- |  SIEM AI Assistant      registration :8772   poll :8773      |
- |  (web UI, :8443)        report sink :8770    fleet CA        |
- +--------------------------------------------------------------+
-         ^ enroll (once)      ^ poll (mutual TLS)    ^ report (mutual TLS)
-         |                    |                      |
- +--------------------------------------------------------------+
- | Security node (Windows, Linux, macOS): outbound only         |
- |  poll client -> bounded read-only investigation loop -> model |
- |  remediation executor (local socket, dry-run by default)     |
- +--------------------------------------------------------------+
+![Agentic Security Fleet architecture, level 0 data flow. Orchestrator: the SIEM AI investigator (1.0) reads new alerts from Elastic Security, closes benign and false-positive alerts and opens AI cases; the case dispatcher (2.0) routes each AI case to its node by host.id and queues one directive in the fleet state (D1); the SIEM AI Assistant (3.0) serves analysts over HTTPS and acts under each analyst's own SIEM key; the registration server (4.0, TCP 8772), poll server (5.0, TCP 8773) and report sink (6.0, TCP 8770) face the nodes. Security node, outbound connections only: enrollment (7.0) once, the poll client and bounded read-only investigation loop (8.0), and the report client (9.0), whose report the sink posts to the case as a comment. The investigator, the assistant and each node call a model endpoint. The remediation executor is a separate local service that runs only operator-approved, single-use actions.](figures/Architecture_Data_Flow.png)
 
- Pentest agent (Kali, OpenClaw): standalone; generates the activity the SIEM should detect
-```
+The pentest agent (Kali, OpenClaw) is not in the diagram: it is a standalone
+host, and its authorized activity reaches the fleet only as SIEM telemetry.
+
+### Responsibilities and information flow
+
+The fleet has a defensive half and an offensive half. On the defensive side,
+the orchestrator decides what to investigate and holds no host credentials;
+the security node investigates on the monitored host, and the evidence it
+collects stays there: only its findings go back; an analyst reviews and
+authorizes. On the offensive side, the pentest agent acts only against a target
+named in a written scope and keeps an engagement record. That activity becomes
+telemetry in the SIEM, and comparing the engagement record with the detections
+that fired gives the coverage measurement ([07-operations.md](07-operations.md)).
+Boxes are responsibilities, not processes, and arrows are information, not
+protocols; numbers show sequence.
+
+![Component responsibilities and information flow. Defensive half: the orchestrator reads new alerts from the alert source (1), sends an objective and ID to the security node (2), receives findings (3), and a human operator reviews and authorizes (4); the node's local evidence stays on the host. Offensive half: the pentest node runs scoped activity against an authorized target (5) and logs its actions in the engagement record (6); that activity becomes telemetry in the alert source (7); what actually fired and what was done are compared in the coverage measurement (8).](figures/Component_Responsibilities_Information_Flow.png)
 
 ### How an alert becomes a finding
 

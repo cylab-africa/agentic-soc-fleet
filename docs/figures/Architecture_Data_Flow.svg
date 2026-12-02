@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 900" width="1300" height="900" font-family="Arial, Helvetica, sans-serif">
+<defs><marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker><marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker></defs>
+<rect width="1300" height="900" fill="#FFFFFF"/>
+<text x="650.0" y="30" font-size="19" font-weight="bold" fill="#1F3864" text-anchor="middle">Agentic Security Fleet: Architecture (Level 0 Data Flow Diagram)</text>
+<rect x="40" y="165" width="960" height="395" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
+<text x="54" y="185" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Orchestrator (Ubuntu 24.04 or 22.04)</text>
+<rect x="40" y="625" width="960" height="230" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
+<text x="54" y="800" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Security node</text>
+<text x="54" y="815.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="start">Windows, Linux, macOS:</text>
+<text x="54" y="827.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="start">outbound connections only,</text>
+<text x="54" y="840.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="start">no inbound port</text>
+<rect x="435" y="63" width="330" height="66" fill="#BFBFBF"/>
+<rect x="430" y="58" width="330" height="66" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="595.0" y="89.0" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Elastic Security</text>
+<text x="595.0" y="106.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">SIEM alerts, Kibana cases, investigation</text>
+<text x="595.0" y="118.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">and node report indices (free Basic license)</text>
+<rect x="1035" y="63" width="220" height="66" fill="#BFBFBF"/>
+<rect x="1030" y="58" width="220" height="66" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1140.0" y="89.0" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Analyst</text>
+<text x="1140.0" y="106.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Kibana and the SIEM AI Assistant;</text>
+<text x="1140.0" y="118.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">closes cases, approves remediation</text>
+<rect x="1045" y="570" width="210" height="56" fill="#BFBFBF"/>
+<rect x="1040" y="565" width="210" height="56" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1145.0" y="591.0" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Model endpoint</text>
+<text x="1145.0" y="608.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Ollama (local, TLS proxy) or a cloud API</text>
+<rect x="70" y="205" width="250" height="100" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="70" y1="227" x2="320" y2="227" stroke="#1F3864" stroke-width="1.4"/>
+<text x="195.0" y="221.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">1.0</text>
+<text x="195.0" y="260.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">SIEM AI investigator</text>
+<text x="195.0" y="283.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">hourly: correlate alerts by host;</text>
+<text x="195.0" y="295.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">investigate with read-only queries</text>
+<rect x="390" y="205" width="240" height="100" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="390" y1="227" x2="630" y2="227" stroke="#1F3864" stroke-width="1.4"/>
+<text x="510.0" y="221.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">2.0</text>
+<text x="510.0" y="260.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Case dispatcher</text>
+<text x="510.0" y="283.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">every few minutes: routes each AI</text>
+<text x="510.0" y="295.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">case to its node by host.id</text>
+<rect x="700" y="205" width="270" height="100" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="700" y1="227" x2="970" y2="227" stroke="#1F3864" stroke-width="1.4"/>
+<text x="835.0" y="221.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.0</text>
+<text x="835.0" y="260.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">SIEM AI Assistant</text>
+<text x="835.0" y="283.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">web UI on TCP 8443; acts under</text>
+<text x="835.0" y="295.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">each analyst's own SIEM key</text>
+<rect x="70" y="345" width="250" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M320,345 H70 V395 H320" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="104" y1="345" x2="104" y2="395" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="87" y="374.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D2</text>
+<text x="212.0" y="367.0" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Fleet CA and secrets</text>
+<text x="212.0" y="382.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">CA key, enrollment secret, tokens</text>
+<rect x="390" y="345" width="300" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M690,345 H390 V395 H690" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="424" y1="345" x2="424" y2="395" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="407" y="374.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D1</text>
+<text x="557.0" y="367.0" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Fleet state (fleet.db)</text>
+<text x="557.0" y="382.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">node bindings, directive queue, ledger</text>
+<rect x="70" y="440" width="250" height="92" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="70" y1="462" x2="320" y2="462" stroke="#1F3864" stroke-width="1.4"/>
+<text x="195.0" y="456.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">4.0</text>
+<text x="195.0" y="491.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Registration server</text>
+<text x="195.0" y="510.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">TCP 8772: mutual proof of the</text>
+<text x="195.0" y="522.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">enrollment secret; issues certificates</text>
+<rect x="390" y="440" width="240" height="92" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="390" y1="462" x2="630" y2="462" stroke="#1F3864" stroke-width="1.4"/>
+<text x="510.0" y="456.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">5.0</text>
+<text x="510.0" y="491.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Poll server</text>
+<text x="510.0" y="510.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">TCP 8773, mutual TLS;</text>
+<text x="510.0" y="522.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">hands out queued directives</text>
+<rect x="700" y="440" width="270" height="92" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="700" y1="462" x2="970" y2="462" stroke="#1F3864" stroke-width="1.4"/>
+<text x="835.0" y="456.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">6.0</text>
+<text x="835.0" y="491.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Report sink</text>
+<text x="835.0" y="510.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">TCP 8770, mutual TLS and bearer</text>
+<text x="835.0" y="522.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">token; stores and posts reports</text>
+<rect x="70" y="665" width="250" height="92" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="70" y1="687" x2="320" y2="687" stroke="#1F3864" stroke-width="1.4"/>
+<text x="195.0" y="681.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">7.0</text>
+<text x="195.0" y="716.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Enrollment</text>
+<text x="195.0" y="735.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">once, at install: reports the</text>
+<text x="195.0" y="747.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">machine ID and hostname</text>
+<rect x="390" y="665" width="240" height="92" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="390" y1="687" x2="630" y2="687" stroke="#1F3864" stroke-width="1.4"/>
+<text x="510.0" y="681.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">8.0</text>
+<text x="510.0" y="716.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Poll client and loop</text>
+<text x="510.0" y="735.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">bounded, read-only investigation;</text>
+<text x="510.0" y="747.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">no shell (node loop diagram)</text>
+<rect x="700" y="665" width="270" height="92" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="700" y1="687" x2="970" y2="687" stroke="#1F3864" stroke-width="1.4"/>
+<text x="835.0" y="681.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">9.0</text>
+<text x="835.0" y="716.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Report client</text>
+<text x="835.0" y="735.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">submits each finished report;</text>
+<text x="835.0" y="747.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">idempotent on the task ID</text>
+<rect x="390" y="790" width="580" height="48" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="680" y="809.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Remediation executor: a separate local service (dry-run by default). The loop has no path to it;</text>
+<text x="680" y="824.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">it runs only actions an operator approved on the orchestrator, each approval single-use.</text>
+<path d="M430,80 L290,80 L290,205" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="284" y="150.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">new alerts</text>
+<path d="M310,205 L310,106 L430,106" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="316" y="137.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">closes benign and false-positive</text>
+<text x="316" y="149.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">alerts; opens AI cases with reports</text>
+<path d="M520,124 L520,205" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="527" y="152.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">open AI cases</text>
+<text x="527" y="164.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">and their alerts</text>
+<path d="M760,106 L835,106 L835,205" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="828" y="176.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">queries and case actions</text>
+<text x="828" y="188.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">under the analyst's key</text>
+<path d="M1030,80 L760,80" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="895" y="72.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">reads and closes cases in Kibana</text>
+<path d="M1140,124 L1140,255 L970,255" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="1147" y="190.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">HTTPS, from the</text>
+<text x="1147" y="202.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">analyst subnet;</text>
+<text x="1147" y="215.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">chat, directives,</text>
+<text x="1147" y="227.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">Open case</text>
+<path d="M500,305 L500,345" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="507" y="330.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">one directive per case, by node ID</text>
+<path d="M835,305 L835,370 L690,370" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="842" y="345.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">operator directives</text>
+<path d="M195,440 L195,395" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="202" y="422.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">CA, secret</text>
+<path d="M320,470 L355,470 L355,385 L390,385" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="362" y="408.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">binding:</text>
+<text x="362" y="420.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">machine ID</text>
+<text x="362" y="433.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">pinned</text>
+<path d="M510,395 L510,440" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)" marker-start="url(#m-main-s)"/>
+<text x="517" y="422.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">queued directives; acks</text>
+<path d="M970,486 L985,486 L985,140 L760,140" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="978" y="420.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">node finding posted</text>
+<text x="978" y="432.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">as a case comment</text>
+<path d="M150,665 L150,532" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="143" y="585.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">(1) enroll once</text>
+<path d="M240,532 L240,665" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="247" y="580.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">certificate, fleet CA,</text>
+<text x="247" y="592.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">report token, model defaults</text>
+<path d="M470,665 L470,532" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="463" y="580.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">(2) poll every</text>
+<text x="463" y="592.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">5 minutes</text>
+<path d="M560,532 L560,665" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="567" y="585.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">directives</text>
+<path d="M890,665 L890,532" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="897" y="575.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">(3) report: mutual TLS</text>
+<text x="897" y="587.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">and bearer token</text>
+<path d="M780,532 L780,665" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="773" y="585.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">accepted</text>
+<path d="M630,711 L700,711" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="665" y="703.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">report</text>
+<path d="M1000,420 L1100,420 L1100,565" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="1107" y="470.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">prompts and tool calls</text>
+<text x="1107" y="482.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">from 1.0 and 3.0</text>
+<path d="M1000,711 L1145,711 L1145,621" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="1152" y="660.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">per-node model,</text>
+<text x="1152" y="672.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">from 8.0</text>
+<rect x="1030" y="750" width="220" height="132" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
+<text x="1042" y="768.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Legend</text>
+<rect x="1042" y="778" width="30" height="12" fill="#E4E4E4" stroke="#595959" stroke-width="1.2"/>
+<text x="1080" y="788.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">External entity</text>
+<rect x="1042" y="796" width="30" height="12" rx="5" fill="#DEE8F4" stroke="#1F3864" stroke-width="1.6"/>
+<text x="1080" y="806.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Process</text>
+<rect x="1042" y="814" width="30" height="12" fill="#F2F2F2"/>
+<path d="M1072,814 H1042 V826 H1072" fill="none" stroke="#2E75B6" stroke-width="1.4"/>
+<text x="1080" y="824.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data store</text>
+<path d="M1042,838 L1072,838" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="1080" y="842.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Case and directive flow</text>
+<path d="M1042,854 L1072,854" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="1080" y="858.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data flow</text>
+<line x1="1042" y1="870" x2="1072" y2="870" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="1080" y="874.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Model calls</text>
+<text x="40" y="870" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Orchestrator ports accept connections from the fleet networks only (agentic-fleet-firewall); the assistant from the analyst subnet only.</text>
+<text x="40" y="885" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Not shown: the pentest agent (Kali, OpenClaw), a standalone host whose authorized activity becomes SIEM telemetry. Detail: the SIEM AI analyst pipeline (1.0) and node investigation loop (8.0) diagrams.</text>
+</svg>

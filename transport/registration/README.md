@@ -151,7 +151,7 @@ escalated so a silent failure still surfaces rather than looping forever.
 ```bash
 # orchestrator
 node transport/registration/poll-server.js
-node transport/registration/enqueue-directive.js --hostname oc-ubuntu-server --directive "Investigate ..."
+node transport/registration/enqueue-directive.js --hostname web01 --directive "Investigate ..."
 # node
 node transport/node/poll-client.js --url https://<orchestrator>:8773/poll --tls-dir /etc/agentic-fleet/mcp-tls
 ```

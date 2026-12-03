@@ -4,16 +4,13 @@ A web UI for SOC analysts on the orchestrator (service `soc-assistant`). It
 replaces OpenClaw's operator-assistant role with a small, purpose-built
 service. It shows the AI investigator's investigations and triage reports,
 the AI cases, node reports, fleet state and the shared memory, and lets an
-authorized analyst run the investigator on demand (Run analysis). Apart from
-starting a run, it changes nothing.
+authorized analyst run the investigator on demand (Run analysis). Its other
+writes are each previewed first: chat answers questions with read-only queries,
+and an analyst can comment on and close AI cases (with their own key), add
+standing notes and change settings (through the settings service), and send
+directives to enrolled nodes (through the directive tool).
 
-```
-browser ──HTTPS (LAN)──> soc_assistant.py ──analyst's session key──> Elasticsearch / Kibana
-                              │
-                              ├── read-only ──> fleet.db, report spool, investigator memory
-                              └── run request ──> assistant-runs/requests ──> siem-ai-run.service
-                                                  (investigator's account) ──> correlate.py -v / investigate.py -v
-```
+![SIEM AI Assistant, level 1 data flow of 3.0: the analyst's browser signs in over HTTPS; the web backend (3.1, soc_assistant.py) grants an API key on the analyst's behalf and runs every SIEM query, case comment and close with it; a chat worker (3.2) answers each question in its own process with the analyst's key and read-only query tools, calling the model; run requests go to the run service (3.3, the investigator's account, correlate.py and investigate.py), settings and standing notes to the settings service (3.4, the investigator's account, .env and notes), and directives to the directive tool (3.5), which writes the fleet state (D1). The backend reads the report spool (D3), the investigator's memory (D6) and fleet.db read-only.](../docs/figures/SIEM_AI_Assistant_Data_Flow.png)
 
 ## Sign-in and permissions
 

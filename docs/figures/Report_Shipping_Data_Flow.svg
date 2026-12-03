@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 820" width="1300" height="820" font-family="Arial, Helvetica, sans-serif">
+<defs><marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker><marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker></defs>
+<rect width="1300" height="820" fill="#FFFFFF"/>
+<text x="650.0" y="30" font-size="19" font-weight="bold" fill="#1F3864" text-anchor="middle">Report Shipping to Kibana Dashboards (Level 1 Data Flow Diagram of the Report Sink, 6.0)</text>
+<rect x="290" y="70" width="670" height="650" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
+<text x="304" y="90" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Orchestrator: report sink (6.0)</text>
+<text x="304" y="105.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="start">agentic-fleet-report-sink</text>
+<rect x="45" y="305" width="210" height="72" fill="#BFBFBF"/>
+<rect x="40" y="300" width="210" height="72" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="145.0" y="327.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Security node</text>
+<text x="145.0" y="343.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">report client (9.0):</text>
+<text x="145.0" y="356.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">submit_report</text>
+<rect x="1005" y="115" width="260" height="66" fill="#BFBFBF"/>
+<rect x="1000" y="110" width="260" height="66" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1130.0" y="134.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Kibana case</text>
+<text x="1130.0" y="150.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">the node finding, as a comment</text>
+<text x="1130.0" y="163.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">by the fleet's own user</text>
+<rect x="1005" y="290" width="260" height="62" fill="#BFBFBF"/>
+<rect x="1000" y="285" width="260" height="62" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1130.0" y="313.75" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Model endpoint</text>
+<text x="1130.0" y="329.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">OpenAI-compatible chat API</text>
+<rect x="1005" y="460" width="260" height="70" fill="#BFBFBF"/>
+<rect x="1000" y="455" width="260" height="70" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1130.0" y="481.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Elasticsearch</text>
+<text x="1130.0" y="497.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">index agentic-soc-reports,</text>
+<text x="1130.0" y="510.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">separate from the SIEM alerts</text>
+<rect x="1005" y="590" width="260" height="62" fill="#BFBFBF"/>
+<rect x="1000" y="585" width="260" height="62" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1130.0" y="613.75" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Kibana dashboards</text>
+<text x="1130.0" y="629.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">data view on agentic-soc-reports</text>
+<rect x="1005" y="710" width="260" height="58" fill="#BFBFBF"/>
+<rect x="1000" y="705" width="260" height="58" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1130.0" y="731.75" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Analyst</text>
+<text x="1130.0" y="747.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">views the dashboards in Kibana</text>
+<rect x="330" y="280" width="240" height="112" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="330" y1="302" x2="570" y2="302" stroke="#1F3864" stroke-width="1.4"/>
+<text x="450.0" y="296.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">1.0</text>
+<text x="450.0" y="333.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Accept report</text>
+<text x="450.0" y="350.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">TCP 8770, mutual TLS and</text>
+<text x="450.0" y="362.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">bearer token; writes the</text>
+<text x="450.0" y="375.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">spool file, then acks</text>
+<rect x="640" y="110" width="270" height="96" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="640" y1="132" x2="910" y2="132" stroke="#1F3864" stroke-width="1.4"/>
+<text x="775.0" y="126.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">2.0</text>
+<text x="775.0" y="161.5" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Post case comment</text>
+<text x="775.0" y="178.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">case-dispatched tasks only;</text>
+<text x="775.0" y="191.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">failures kept and retried</text>
+<rect x="640" y="280" width="270" height="96" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="640" y1="302" x2="910" y2="302" stroke="#1F3864" stroke-width="1.4"/>
+<text x="775.0" y="296.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.0</text>
+<text x="775.0" y="331.5" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Map to ATT&amp;CK</text>
+<text x="775.0" y="348.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">optional (ATTACK_MAP_ENABLED);</text>
+<text x="775.0" y="361.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">fail-open: ships without it</text>
+<rect x="640" y="450" width="270" height="106" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="640" y1="472" x2="910" y2="472" stroke="#1F3864" stroke-width="1.4"/>
+<text x="775.0" y="466.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">4.0</text>
+<text x="775.0" y="500.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Ship to index</text>
+<text x="775.0" y="517.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">PUT _doc/&lt;task_id&gt; with a scoped</text>
+<text x="775.0" y="529.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">write key; idempotent on the</text>
+<text x="775.0" y="542.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">task ID</text>
+<rect x="330" y="455" width="260" height="62" fill="#F2F2F2" stroke="none"/>
+<path d="M590,455 H330 V517 H590" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="364" y1="455" x2="364" y2="517" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="347" y="490.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D3</text>
+<text x="477.0" y="475.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Report spool</text>
+<text x="477.0" y="490.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">reports/&lt;task_id&gt;.json:</text>
+<text x="477.0" y="503.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">source of truth</text>
+<rect x="330" y="575" width="260" height="62" fill="#F2F2F2" stroke="none"/>
+<path d="M590,575 H330 V637 H590" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="364" y1="575" x2="364" y2="637" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="347" y="610.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D5</text>
+<text x="477.0" y="595.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Case tasks</text>
+<text x="477.0" y="610.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">case, rules, severity</text>
+<text x="477.0" y="623.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">(from the case dispatcher)</text>
+<rect x="640" y="625" width="270" height="62" fill="#F2F2F2" stroke="none"/>
+<path d="M910,625 H640 V687 H910" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="674" y1="625" x2="674" y2="687" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="657" y="660.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D4</text>
+<text x="792.0" y="645.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Dashboard pending</text>
+<text x="792.0" y="660.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">failed ships, retried on</text>
+<text x="792.0" y="673.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">the next ship (up to 50)</text>
+<path d="M250,326 L330,326" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="290" y="318.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">report</text>
+<path d="M330,352 L250,352" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="290" y="368.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">ack</text>
+<path d="M420,392 L420,455" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="414" y="428.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">first</text>
+<path d="M570,300 L605,300 L605,158 L640,158" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="598" y="230.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">finding,</text>
+<text x="598" y="242.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">case ID</text>
+<path d="M910,143 L1000,143" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="955" y="135.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">POST comment</text>
+<path d="M570,328 L640,328" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="605" y="322.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">report</text>
+<path d="M910,316 L1000,316" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="955" y="308.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">techniques, tactics</text>
+<path d="M775,376 L775,450" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="782" y="410.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">report and</text>
+<text x="782" y="422.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">attack fields</text>
+<path d="M570,372 L620,372 L620,480 L640,480" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="614" y="426.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">mapping</text>
+<text x="614" y="438.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">off</text>
+<path d="M590,606 L625,606 L625,530 L640,530" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="631" y="602.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">case, rules,</text>
+<text x="631" y="614.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">severity</text>
+<path d="M775,556 L775,625" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="782" y="594.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">failed ships kept</text>
+<path d="M910,490 L1000,490" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="955" y="482.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">document</text>
+<path d="M1130,525 L1130,585" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<path d="M1130,647 L1130,705" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<rect x="40" y="455" width="210" height="136" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
+<text x="52" y="473.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Legend</text>
+<rect x="52" y="483" width="30" height="12" fill="#E4E4E4" stroke="#595959" stroke-width="1.2"/>
+<text x="90" y="493.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">External entity</text>
+<rect x="52" y="501" width="30" height="12" rx="5" fill="#DEE8F4" stroke="#1F3864" stroke-width="1.6"/>
+<text x="90" y="511.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Process</text>
+<rect x="52" y="519" width="30" height="12" fill="#F2F2F2"/>
+<path d="M82,519 H52 V531 H82" fill="none" stroke="#2E75B6" stroke-width="1.4"/>
+<text x="90" y="529.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data store</text>
+<path d="M52,543 L82,543" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="90" y="547.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Report flow</text>
+<path d="M52,561 L82,561" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="90" y="565.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data flow</text>
+<path d="M52,579 L82,579" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="90" y="583.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Model call</text>
+<text x="40" y="790" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Shipping is off unless DASHBOARD_ES_URL and DASHBOARD_INGEST_APIKEY_FILE are set, case comments unless CASE_COMMENT_KIBANA_URL and CASE_COMMENT_APIKEY_FILE are set,</text>
+<text x="40" y="805" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">and ATT&amp;CK mapping unless ATTACK_MAP_ENABLED is set as well. A failure never fails the submit: the spool file is written first and stays the source of truth.</text>
+</svg>

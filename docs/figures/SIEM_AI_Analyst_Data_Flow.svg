@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 900" width="1300" height="900" font-family="Arial, Helvetica, sans-serif">
+<defs><marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker><marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker></defs>
+<rect width="1300" height="900" fill="#FFFFFF"/>
+<text x="650.0" y="30" font-size="19" font-weight="bold" fill="#1F3864" text-anchor="middle">SIEM AI Analyst Pipeline (Level 1 Data Flow Diagram of 1.0)</text>
+<rect x="35" y="65" width="230" height="64" fill="#BFBFBF"/>
+<rect x="30" y="60" width="230" height="64" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="145.0" y="89.75" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Endpoints and sensors</text>
+<text x="145.0" y="105.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Elastic Defend, security integrations</text>
+<rect x="525" y="57" width="220" height="58" fill="#BFBFBF"/>
+<rect x="520" y="52" width="220" height="58" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="630.0" y="78.75" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Cron scheduler</text>
+<text x="630.0" y="94.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">hourly at :00; 2.0 after 1.0</text>
+<rect x="1045" y="57" width="230" height="76" fill="#BFBFBF"/>
+<rect x="1040" y="52" width="230" height="76" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="1155.0" y="75.25" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">SOC analyst</text>
+<text x="1155.0" y="91.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Kibana, and the SIEM AI Assistant:</text>
+<text x="1155.0" y="103.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Run analysis, Open case,</text>
+<text x="1155.0" y="116.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">standing notes</text>
+<rect x="570" y="340" width="150" height="64" fill="#BFBFBF"/>
+<rect x="565" y="335" width="150" height="64" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="640.0" y="358.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Model endpoint</text>
+<text x="640.0" y="374.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Ollama or a cloud</text>
+<text x="640.0" y="387.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">API</text>
+<rect x="35" y="565" width="230" height="64" fill="#BFBFBF"/>
+<rect x="30" y="560" width="230" height="64" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
+<text x="145.0" y="583.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Reputation services</text>
+<text x="145.0" y="599.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">AbuseIPDB, VirusTotal</text>
+<text x="145.0" y="612.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">(optional; 1.0 and 2.0)</text>
+<rect x="290" y="300" width="215" height="135" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="290" y1="322" x2="505" y2="322" stroke="#1F3864" stroke-width="1.4"/>
+<text x="397.5" y="316.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">1.0</text>
+<text x="397.5" y="364.75" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Correlate alerts</text>
+<text x="397.5" y="381.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">correlate.py: one verdict</text>
+<text x="397.5" y="394.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">per host; closes benign</text>
+<text x="397.5" y="406.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">and false-positive alerts</text>
+<rect x="775" y="300" width="235" height="135" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="775" y1="322" x2="1010" y2="322" stroke="#1F3864" stroke-width="1.4"/>
+<text x="892.5" y="316.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">2.0</text>
+<text x="892.5" y="364.75" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Investigate incident</text>
+<text x="892.5" y="381.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">investigate.py: 13 read-only</text>
+<text x="892.5" y="394.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">query tools; per-host cooldown,</text>
+<text x="892.5" y="406.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">cap per run</text>
+<rect x="1060" y="300" width="210" height="135" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="1060" y1="322" x2="1270" y2="322" stroke="#1F3864" stroke-width="1.4"/>
+<text x="1165.0" y="316.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.0</text>
+<text x="1165.0" y="358.5" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Publish case</text>
+<text x="1165.0" y="375.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Kibana Cases API: open or</text>
+<text x="1165.0" y="388.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">comment; held back when an</text>
+<text x="1165.0" y="400.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">analyst closed a case for</text>
+<text x="1165.0" y="413.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">the same rule or indicator</text>
+<rect x="440" y="690" width="260" height="90" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
+<line x1="440" y1="712" x2="700" y2="712" stroke="#1F3864" stroke-width="1.4"/>
+<text x="570.0" y="706.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">4.0</text>
+<text x="570.0" y="744.75" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Read, append, rotate memory</text>
+<text x="570.0" y="761.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">siem_common.py, file lock</text>
+<rect x="30" y="320" width="205" height="80" fill="#F2F2F2" stroke="none"/>
+<path d="M235,320 H30 V400 H235" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="64" y1="320" x2="64" y2="400" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="47" y="364.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D1</text>
+<text x="149.5" y="349.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Elastic SIEM indices</text>
+<text x="149.5" y="364.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">alerts, telemetry, threat intel;</text>
+<text x="149.5" y="377.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Fleet host context</text>
+<rect x="530" y="180" width="220" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M750,180 H530 V230 H750" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="564" y1="180" x2="564" y2="230" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="547" y="209.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D2</text>
+<text x="657.0" y="194.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Checkpoints</text>
+<text x="657.0" y="209.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">.correlate_state.json,</text>
+<text x="657.0" y="222.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">.investigate_state.json</text>
+<rect x="445" y="490" width="250" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M695,490 H445 V540 H695" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="479" y1="490" x2="479" y2="540" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="462" y="519.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D3</text>
+<text x="587.0" y="510.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Correlation reports</text>
+<text x="587.0" y="525.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">siem-host-correlations</text>
+<rect x="445" y="580" width="250" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M695,580 H445 V630 H695" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="479" y1="580" x2="479" y2="630" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="462" y="609.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D4</text>
+<text x="587.0" y="600.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Standing notes</text>
+<text x="587.0" y="615.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">.standing_notes.json</text>
+<rect x="1040" y="560" width="230" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M1270,560 H1040 V610 H1270" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="1074" y1="560" x2="1074" y2="610" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="1057" y="589.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D5</text>
+<text x="1172.0" y="580.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Investigation reports</text>
+<text x="1172.0" y="595.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">siem-host-investigations</text>
+<rect x="1060" y="180" width="210" height="50" fill="#F2F2F2" stroke="none"/>
+<path d="M1270,180 H1060 V230 H1270" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="1094" y1="180" x2="1094" y2="230" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="1077" y="209.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D6</text>
+<text x="1182.0" y="200.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Security cases</text>
+<text x="1182.0" y="215.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Kibana Cases, tag ai-investigation</text>
+<rect x="440" y="815" width="260" height="46" fill="#F2F2F2" stroke="none"/>
+<path d="M700,815 H440 V861 H700" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
+<line x1="474" y1="815" x2="474" y2="861" stroke="#2E75B6" stroke-width="1.2"/>
+<text x="457" y="842.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D7</text>
+<text x="587.0" y="833.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Memory</text>
+<text x="587.0" y="848.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">MEMORY.md, memory/YYYY-MM-DD.md</text>
+<path d="M100,124 L100,320" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="108" y="225.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">alerts, telemetry,</text>
+<text x="108" y="237.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">indicators</text>
+<path d="M520,82 L397,82 L397,300" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<path d="M740,82 L880,82 L880,300" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="460" y="75.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">hourly</text>
+<text x="810" y="75.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">after 1.0 finishes</text>
+<path d="M450,300 L450,205 L530,205" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<path d="M820,300 L820,205 L750,205" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="640" y="248.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">read and advance (each stage)</text>
+<path d="M235,345 L290,345" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<path d="M290,388 L235,388" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="262" y="332.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">alerts,</text>
+<text x="262" y="343.5" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">events</text>
+<text x="262" y="372.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">close</text>
+<path d="M940,300 L940,150 L200,150 L200,320" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="570" y="144.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">seed alerts, query tool results (capped CSV); closes benign and false-positive alerts</text>
+<path d="M505,355 L565,355" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<path d="M565,385 L505,385" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="535" y="349.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">prompt</text>
+<text x="535" y="400.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">verdict</text>
+<path d="M775,355 L715,355" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<path d="M715,385 L775,385" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="745" y="349.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">step</text>
+<text x="745" y="400.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">tool calls</text>
+<path d="M395,435 L395,515 L445,515" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="402" y="470.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">one report</text>
+<text x="402" y="482.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">per host</text>
+<path d="M695,515 L840,515 L840,435" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="760" y="508.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">qualifying reports</text>
+<path d="M990,435 L990,585 L1040,585" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="1000" y="470.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">report, evidence;</text>
+<text x="1000" y="482.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">cooldown check</text>
+<path d="M445,605 L345,605 L345,435" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<path d="M695,605 L910,605 L910,435" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="570" y="650.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">read by both stages</text>
+<path d="M1270,110 L1288,110 L1288,660 L720,660 L720,620 L695,620" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)"/>
+<text x="1280" y="652.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="end">standing notes (the Assistant's settings service)</text>
+<path d="M1010,345 L1060,345" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<path d="M1060,395 L1010,395" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="1035" y="338.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">verdict</text>
+<text x="1035" y="410.0" font-size="8.5" font-weight="normal" fill="#262626" text-anchor="middle">case ID</text>
+<path d="M1165,300 L1165,230" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="1173" y="262" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">find, open, comment;</text>
+<text x="1173" y="274" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">read closed cases</text>
+<path d="M1165,180 L1165,128" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="1173" y="152" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">cases to review; closes</text>
+<path d="M1040,112 L1000,112 L1000,300" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)"/>
+<text x="992" y="170" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">Run analysis:</text>
+<text x="992" y="182" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">--report,</text>
+<text x="992" y="194" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">--open-case</text>
+<path d="M320,435 L320,735 L440,735" fill="none" stroke="#C55A11" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<path d="M260,592 L275,592 L275,418 L290,418" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="268" y="545" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">IP and hash</text>
+<text x="268" y="557" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">lookups</text>
+<path d="M950,435 L950,735 L700,735" fill="none" stroke="#C55A11" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<text x="328" y="725" font-size="9" font-weight="normal" fill="#C55A11" text-anchor="start">read context, write entry</text>
+<text x="942" y="725" font-size="9" font-weight="normal" fill="#C55A11" text-anchor="end">read context, write entry</text>
+<path d="M570,780 L570,815" fill="none" stroke="#C55A11" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
+<rect x="1040" y="690" width="230" height="136" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
+<text x="1052" y="708.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Legend</text>
+<rect x="1052" y="718" width="30" height="12" fill="#E4E4E4" stroke="#595959" stroke-width="1.2"/>
+<text x="1090" y="728.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">External entity</text>
+<rect x="1052" y="736" width="30" height="12" rx="5" fill="#DEE8F4" stroke="#1F3864" stroke-width="1.6"/>
+<text x="1090" y="746.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Process</text>
+<rect x="1052" y="754" width="30" height="12" fill="#F2F2F2"/>
+<path d="M1082,754 H1052 V766 H1082" fill="none" stroke="#2E75B6" stroke-width="1.4"/>
+<text x="1090" y="764.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data store</text>
+<path d="M1052,778 L1082,778" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
+<text x="1090" y="782.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Main incident flow</text>
+<path d="M1052,796 L1082,796" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
+<text x="1090" y="800.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data flow</text>
+<path d="M1052,814 L1082,814" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="1090" y="818.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">On demand (analyst)</text>
+<text x="30" y="878" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Both stages add the deployment context (the SOC's own components, from fleet-footprint.json and SOC_COMPONENTS) and the analyst decisions (closed AI cases) to their prompts.</text>
+</svg>

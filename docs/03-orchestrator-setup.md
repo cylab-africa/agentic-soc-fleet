@@ -258,10 +258,7 @@ the orchestrator has only an internal address, remote nodes reach it through a
 proxy in the cloud (any provider) that forwards TCP to the orchestrator over a
 VPN:
 
-```
-remote node ──TLS──> fleet-proxy.example.org (public IP, nginx stream)
-                        └── VPN ──> orchestrator internal IP :8770 :8772 :8773
-```
+![Remote nodes through a proxy and a VPN: a remote node connects out to the proxy's DNS name (fleet-proxy.example.org, nginx stream on a public IP in any cloud), which relays bytes only, over a VPN to a gateway on your network and on to the orchestrator's internal IP on TCP 8770, 8772 and 8773; a local node connects to the internal IP directly. TLS runs end to end through the proxy, so the node checks the orchestrator's certificate and the orchestrator the node's client certificate. The orchestrator's firewall allows the proxy's tunnel address (/32) and the local node subnets.](figures/Remote_Nodes_Network_Path.png)
 
 The proxy only relays bytes. TLS runs end to end between the node and the
 orchestrator, so nodes still authenticate with their client certificates and

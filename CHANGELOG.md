@@ -11,6 +11,27 @@ follow semantic versioning.
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
+## [Unreleased]
+
+### Documentation
+- **The remaining ASCII diagrams are figures** (2026-12-03), in the style of
+  the others, each with an SVG and the script that draws it (shared helpers in
+  `docs/figures/dfd_style.py`): report shipping to the Kibana dashboards, a
+  level 1 data flow of the report sink (`Report_Shipping_Data_Flow.png`,
+  chapter 10); remote nodes through a proxy and a VPN
+  (`Remote_Nodes_Network_Path.png`, chapter 03); and the SIEM AI Assistant, a
+  level 1 data flow of 3.0 (`SIEM_AI_Assistant_Data_Flow.png`, its README),
+  which now shows chat, the settings service and the directive tool. The
+  assistant README no longer says it changes nothing apart from starting runs.
+- **Outdated graphics replaced** (2026-12-03). The SIEM AI analyst pipeline
+  diagram (chapter 01) is redrawn from a new script,
+  `docs/figures/make_analyst_dfd.py`, and now shows the standing notes, the
+  closure hold, the per-host cooldown and cap per run, reputation lookups and
+  runs started from the SIEM AI Assistant. The September screenshot of the
+  node-report dashboard in chapter 10, which showed v0.1 reports, is removed;
+  the SIEM AI investigator's README shows its own dashboard instead, with host
+  names and addresses replaced by examples.
+
 ## [v0.2.5] — 2026-12-02
 
 ### Added

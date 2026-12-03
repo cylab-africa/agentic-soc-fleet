@@ -12,6 +12,12 @@ orchestrator:
 - `siem_common.py` is shared by both. `install.sh` installs the pipeline;
   `siem-host-correlations.dashboard.ndjson` is its Kibana dashboard.
 
+`install.sh` imports the dashboard, **SIEM AI Investigator**, into Kibana. It
+lists the alert triage reports and the escalated investigations, with saved
+searches for the source alerts and related events behind them:
+
+![SIEM AI Investigator dashboard in Kibana: the Alert Triage Reports table (time, host, status, verdict, correlated, confidence, MITRE tactics, alerts analyzed and closed, events analyzed, alert sources, rule names, summary, model) above the Escalated Investigations table (time, host, verdict, confidence, severity, status, title, alerts closed, affected users, case URL, model). Host names and addresses are replaced with examples.](../docs/figures/SIEM_AI_Investigator_Dashboard.png)
+
 Operation and settings are documented in the pipeline's setup guide
 (*SIEM AI Analyst Pipeline: Setup and Operations Guide*, Version 2.0).
 

@@ -14,10 +14,7 @@ Kibana renders it. Nothing here needs an Elastic Enterprise subscription, a
 connector, or an ML node — it runs on the Basic-license, self-hosted stack the
 fleet already uses.
 
-```
-security node --submit_report--> report-sink --PUT _doc--> Elasticsearch --> Kibana dashboard
-                                  (spool file, source of truth)   (agentic-soc-reports)
-```
+![Report shipping to Kibana dashboards, level 1 data flow of the report sink (6.0): the security node's report client submits each report over TCP 8770 with mutual TLS and a bearer token; the sink (1.0) writes the report spool (D3, the source of truth) first and acknowledges; it posts the finding to the Kibana case as a comment for case-dispatched tasks (2.0); optionally maps the report to MITRE ATT&CK with a model (3.0, fail-open); and ships the document (4.0) to the agentic-soc-reports index with PUT _doc/<task_id> and a scoped write key, adding the case, rules and severity from the case tasks (D5) and keeping failed ships in a pending store (D4) for the next ship. Kibana dashboards read the index; analysts view them.](figures/Report_Shipping_Data_Flow.png)
 
 The orchestrator installer writes the report-sink unit with these settings
 commented out, and rewrites the unit on every re-run. Put your settings in a
@@ -168,9 +165,11 @@ imports just the data view if you want only that.)
      count by `attack.techniques` (top N) and a pie/donut by `attack.tactics`, so
      the tactics and techniques seen across investigations are visible at a glance.
 
-Save the panels to the dashboard. A populated dashboard looks like this:
+Save the panels to the dashboard.
 
-![Agentic SOC — Investigation Reports dashboard](figures/agentic-soc-investigations-dashboard.png)
+The SIEM AI investigator's own dashboard, imported by its installer, is a
+different one: it shows triage reports and escalated investigations, not node
+reports (see [siem-investigator/README.md](../siem-investigator/README.md)).
 
 **Keep the raw finding one click away.** Add a saved Discover search on the same
 data view showing the full `findings` field, and link it from the dashboard, so

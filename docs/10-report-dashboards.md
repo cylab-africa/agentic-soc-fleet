@@ -16,23 +16,41 @@ fleet already uses.
 
 ![Report shipping to Kibana dashboards, level 1 data flow of the report sink (6.0): the security node's report client submits each report over TCP 8770 with mutual TLS and a bearer token; the sink (1.0) writes the report spool (D3, the source of truth) first and acknowledges; it posts the finding to the Kibana case as a comment for case-dispatched tasks (2.0); optionally maps the report to MITRE ATT&CK with a model (3.0, fail-open); and ships the document (4.0) to the agentic-soc-reports index with PUT _doc/<task_id> and a scoped write key, adding the case, rules and severity from the case tasks (D5) and keeping failed ships in a pending store (D4) for the next ship. Kibana dashboards read the index; analysts view them.](figures/Report_Shipping_Data_Flow.png)
 
-The orchestrator installer writes the report-sink unit with these settings
-commented out, and rewrites the unit on every re-run. Put your settings in a
-systemd drop-in (`sudo systemctl edit agentic-fleet-report-sink`) so an upgrade
-keeps them.
+## What the installer already did, and what is left
 
-Shipping is **off by default** and fail-safe: the spool file is always written
-first, and an indexing error is logged, never fatal. The feature turns on only
-when both the target URL and a readable scoped key file are configured.
+The orchestrator installer (`--mode full`) already:
 
-If Elasticsearch is unreachable when a report ships, the fully-enriched
-document (including `attack.*`, `rule_names`, and `severity`) is persisted to a
-pending directory and **retried on the next ship**, so reports completed during
-a SIEM outage are not lost. Backlog is drained up to `DASHBOARD_FLUSH_MAX`
-(default 50) documents per ship; a permanent `4xx` is dropped rather than
-retried indefinitely. Set `DASHBOARD_PENDING_DIR` to control where pending
-documents are held (default: a `dashboard-pending` directory beside the report
-spool). PUTs are idempotent on `task_id`, so replay never duplicates.
+- installed and started the report sink, with its report spool
+  (`/var/lib/agentic-fleet/reports`) and the pending folder for documents
+  that could not be shipped yet (`/var/lib/agentic-fleet/dashboard-pending`,
+  set as `DASHBOARD_PENDING_DIR` in its drop-in `case-dispatch.conf`);
+- set up posting node findings to Kibana cases, which needs nothing from this
+  chapter;
+- imported the SIEM AI investigator's own dashboard, **SIEM AI Investigator**
+  (triage reports and escalated investigations), unless you gave it no Kibana
+  URL. That dashboard is a different one; this chapter does not touch it.
+
+It does **not** ship node reports to Elasticsearch: shipping is off until you
+turn it on. Turning it on takes the four one-time steps below (sections 1 to
+4), with an Elastic superuser for the first two. Section 5 adds the dashboard,
+and section 6 the optional ATT&CK mapping. Do each once: re-running the
+installer keeps everything here.
+
+- Put your settings in your own drop-in (`sudo systemctl edit
+  agentic-fleet-report-sink`, which writes `override.conf`). The installer
+  rewrites the unit file and `case-dispatch.conf` on every run, but not your
+  drop-in.
+- Leave `DASHBOARD_PENDING_DIR` as the installer set it.
+
+Shipping is fail-safe: the spool file is always written first, and an indexing
+error is logged, never fatal. It turns on only when both the target URL and a
+readable scoped key file are configured. If Elasticsearch is unreachable when
+a report ships, the fully enriched document (including `attack.*`,
+`rule_names` and `severity`) waits in the pending folder and is **retried on
+the next ship**, so reports completed during a SIEM outage are not lost. Up to
+`DASHBOARD_FLUSH_MAX` (default 50) waiting documents are sent per ship; a
+permanent `4xx` is dropped rather than retried. Each document's ID is its
+`task_id`, so a retry never duplicates it.
 
 ## 1. Create the scoped write API key
 
@@ -78,7 +96,8 @@ curl -k -sS -u <ELASTIC_SUPERUSER> -X PUT "${ELASTIC_URL}/_index_template/agenti
 
 ## 3. Point the report-sink at Elasticsearch
 
-Add three settings in a drop-in, then restart:
+Add three settings in your own drop-in (not in the installer's
+`case-dispatch.conf`), then restart:
 
 ```bash
 sudo systemctl edit agentic-fleet-report-sink
@@ -133,17 +152,23 @@ Tested against Kibana **8.19.17**.
 **Import the prebuilt dashboard.** In **Stack Management > Saved Objects >
 Import**, select
 [`deploy/config/kibana-agentic-soc-reports.dashboard.ndjson`](../deploy/config/kibana-agentic-soc-reports.dashboard.ndjson).
-It imports the data view, a Discover saved search for the raw report table, and
-the **Agentic SOC — Investigation Reports** dashboard. Open it under **Analytics
-> Dashboards**. This gives you the searchable report table immediately, with the
-full `findings` one click away in Discover.
+It imports three things, so do not create them again by hand:
 
-The chart panels (Lens) are **not** shipped in the NDJSON: Lens saved objects are
+- the data view `agentic-soc-reports*`;
+- the Discover saved search **Agentic SOC — Reports (raw)**, the report table
+  with the full `findings` one click away;
+- the **Agentic SOC — Investigation Reports** dashboard, which shows that
+  table.
+
+Open it under **Analytics > Dashboards**. (The standalone
+[`kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
+holds only the data view, for a deployment that wants nothing else; the
+dashboard file already includes it.)
+
+The chart panels (Lens) are **not** in the NDJSON: Lens saved objects are
 tightly coupled to the exact Kibana version and do not import reliably when
 hand-authored, so build them once on your instance with the recipes below and
-save them to the same dashboard. (The standalone
-[`kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
-imports just the data view if you want only that.)
+save them to the same dashboard.
 
 **Add the chart panels.** Open the dashboard, **Edit > Create visualization**
 (Lens) on the `agentic-soc-reports*` data view, and add:
@@ -159,8 +184,6 @@ imports just the data view if you want only that.)
    - **Escalations & failures** — a metric filtered to
      `status: (escalation or failed)`, so anything needing attention is a
      glanceable number.
-   - **Report table** — a table of `@timestamp`, `node_id`, `severity`,
-     `rule_names`, `status`, `origin`, `task_id`, and `findings_preview.keyword`.
    - **ATT&CK coverage** (only if Section 6 is enabled) — a bar chart or table of
      count by `attack.techniques` (top N) and a pie/donut by `attack.tactics`, so
      the tactics and techniques seen across investigations are visible at a glance.
@@ -171,9 +194,8 @@ The SIEM AI investigator's own dashboard, imported by its installer, is a
 different one: it shows triage reports and escalated investigations, not node
 reports (see [siem-investigator/README.md](../siem-investigator/README.md)).
 
-**Keep the raw finding one click away.** Add a saved Discover search on the same
-data view showing the full `findings` field, and link it from the dashboard, so
-an analyst can always read the complete report behind any row — the report text,
+The report table and its full `findings` come from the imported saved search,
+so the complete report behind any row stays one click away: the report text,
 not just the preview, is the evidence.
 
 ## 6. MITRE ATT&CK mapping (optional)

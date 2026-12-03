@@ -70,7 +70,7 @@ plain file) and moves it to `/etc/agentic-fleet/exec-keys/`, where
 
 Linux and macOS (Windows: `transport/windows/register-node.ps1`, the same
 protocol). No dependencies beyond `openssl` and Node built-ins. The node
-installers run it:
+installers run it during the install; there is no need to run it yourself:
 
 ```bash
 node register-node.js --url https://<orchestrator>:8772 \
@@ -147,6 +147,12 @@ cannot transmit (lost tool access, turn limit, crash): the report file is
 enough, and an un-submitted directive is retried on the next poll. A directive
 that produces no report within `POLL_REPORT_DEADLINE_MS` (default 30 min) is
 escalated so a silent failure still surfaces rather than looping forever.
+
+The installers run both sides as services (`agentic-fleet-poll` on the
+orchestrator, the poll client on each node), and analysts send directives from
+the SIEM AI Assistant's Fleet tab. Run these by hand only for development, on a
+test system without the installed services (the poll server would otherwise
+find port 8773 in use):
 
 ```bash
 # orchestrator

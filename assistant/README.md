@@ -297,7 +297,12 @@ you agree, deletes its Elastic user, role and key (with an Elastic superuser
 credential, not stored). The investigator, the fleet and the standing notes
 (still read by triage and investigation until they expire) are not changed.
 
-The manual equivalent:
+### Manual setup (without the installer)
+
+Skip this section if you used the installer: it has done all of it. This is an
+outline for an orchestrator set up by hand. It covers the web UI only; the
+installer also sets up the run service, the settings service and Chat, which
+this outline leaves out.
 
 ```bash
 # 1. Build the web UI (on a build host with Node.js; the orchestrator needs no npm)

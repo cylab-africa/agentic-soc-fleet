@@ -108,11 +108,16 @@ it. The service re-checks ownership on Linux and macOS at every start.
 Installers stage from a freshly unpacked, hash-checked bundle in a directory
 only root/Administrator can write.
 
-Keys reach a node through the installer's hidden prompt. The operator displays
-the key on the orchestrator with `sudo cat`; on the node it is root-only
-(SYSTEM and Administrators on Windows).
+On the node the key is root-only (SYSTEM and Administrators on Windows).
+Nothing is copied by hand: the node installer generates it and registers it
+during enrollment.
 
 ## Invocation
+
+The node installers set up the executor; nothing here is needed to install it.
+These are the commands for a manual test of the executor (as in
+[06-verification.md](../../docs/06-verification.md#remediation-executor-dry-run))
+or for an administrator remediating a node:
 
 ```bash
 # orchestrator (operator, sudo password)

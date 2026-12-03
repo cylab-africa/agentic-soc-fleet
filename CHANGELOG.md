@@ -31,6 +31,16 @@ follow semantic versioning.
   node-report dashboard in chapter 10, which showed v0.1 reports, is removed;
   the SIEM AI investigator's README shows its own dashboard instead, with host
   names and addresses replaced by examples.
+- **Docs no longer send installer users through installer steps**
+  (2026-12-03). Chapter 10 starts with what the orchestrator installer already
+  did (report sink, pending folder, case comments, the investigator's
+  dashboard) and what is left to turn on node-report shipping, and no longer
+  asks for a saved search and report table that the dashboard import already
+  creates. The assistant README's manual setup has its own heading (it read as
+  part of removal); the registration and node READMEs say the installers run
+  those commands; the pentest chapter says which Greenbone parts the installer
+  covers. A stale note that node remediation keys are copied by hand is
+  removed.
 
 ## [v0.2.5] — 2026-12-02
 

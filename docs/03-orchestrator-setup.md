@@ -86,6 +86,7 @@ The installer asks for:
 | Kibana user for the fleet's case comments | Default `svc-fleet-report-sink` |
 | Case reporter | The investigator's Kibana user, default `svc-siem-investigator` |
 | Case dispatch interval | Minutes, default 5 |
+| Ship node reports to Kibana dashboards | Default yes: creates the `agentic-soc-reports` index template, a write-only ingest key and the **SIEM AI Reports** dashboard (triage, investigation and node reports), and turns on shipping. Asked on every run. See [10-report-dashboards.md](10-report-dashboards.md) |
 | Organization name | Subject of a new fleet CA |
 | Report-ingest token | Generate, or paste one. Nodes receive it at enrollment |
 | SIEM AI Assistant: port and analyst subnet | Default port 8443 |

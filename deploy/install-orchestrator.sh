@@ -235,6 +235,7 @@ EOF
     prompt CASE_REPORTER         "Kibana user of the SIEM AI investigator (case reporter)" "${DET_REPORTER:-svc-siem-investigator}"
     prompt DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
   fi
+  fleet_prompt_dashboards
   [[ "$DISPATCH_EVERY_MIN" =~ ^[1-9][0-9]*$ ]] || die "the dispatch interval must be a whole number of minutes"
   FLEET_SUBNET_CIDR="$(fleet_check_subnets "$FLEET_SUBNET_CIDR")"
   ORCHESTRATOR_EXTRA_NAMES="$(printf '%s' "${ORCHESTRATOR_EXTRA_NAMES:-}" | tr ' ' ',' | tr -s ',' | sed 's/^,//; s/,$//')"
@@ -279,6 +280,7 @@ if [ "$MODE" = full ]; then
   Fleet Kibana user : $FLEET_KIBANA_USER (role fleet_case_dispatch)
   Cases dispatched  : open/in-progress, tag ai-investigation, reporter $CASE_REPORTER
   Dispatch interval : every $DISPATCH_EVERY_MIN min (enabled only after a dry run, if you confirm)
+  Report dashboards : $([ "$SHIP_DASHBOARDS" = 1 ] && echo "yes (index agentic-soc-reports, Kibana dashboard)" || echo no)
   Node.js           : $(node -v) ($NODE_BIN)
 EOF
 else
@@ -384,6 +386,7 @@ fleet_analyst_ignore
 fleet_install_report_sink_code
 fleet_write_report_sink_unit
 fleet_write_report_sink_dropin
+fleet_dashboards
 fleet_write_reg_poll_units
 fleet_write_case_dispatch
 fleet_write_audit

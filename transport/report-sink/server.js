@@ -28,9 +28,21 @@ console.log(DASH_ON
   ? `dashboard shipping enabled -> ${DASH_URL}/${DASH_INDEX}`
   : 'dashboard shipping disabled (set DASHBOARD_ES_URL + DASHBOARD_INGEST_APIKEY_FILE to enable)');
 
-// self-signed Elastic in this deployment; matches the -k convention used for
-// the SIEM elsewhere. Trust the Elastic HTTP CA instead in production.
-const DASH_AGENT = new https.Agent({ rejectUnauthorized: false });
+// TLS to Elasticsearch: verified against DASHBOARD_CA_CERT (the Elastic HTTP
+// CA; the installer sets it from the orchestrator's Elastic settings) or the
+// system CAs. DASHBOARD_INSECURE_TLS=1 skips verification (test clusters only).
+const dashAgentOpts = {};
+try { if (process.env.DASHBOARD_CA_CERT) dashAgentOpts.ca = fs.readFileSync(process.env.DASHBOARD_CA_CERT); }
+catch (e) { console.error('dashboard CA unreadable, using the system CAs:', e.message); }
+if (process.env.DASHBOARD_INSECURE_TLS === '1') dashAgentOpts.rejectUnauthorized = false;
+const DASH_AGENT = new https.Agent(dashAgentOpts);
+// The ATT&CK model call (below) verifies its endpoint against the system CAs,
+// or ATTACK_MAP_CA_CERT; ATTACK_MAP_INSECURE_TLS=1 skips verification.
+const attackAgentOpts = {};
+try { if (process.env.ATTACK_MAP_CA_CERT) attackAgentOpts.ca = fs.readFileSync(process.env.ATTACK_MAP_CA_CERT); }
+catch (e) { console.error('ATT&CK model CA unreadable, using the system CAs:', e.message); }
+if (process.env.ATTACK_MAP_INSECURE_TLS === '1') attackAgentOpts.rejectUnauthorized = false;
+const ATTACK_AGENT = new https.Agent(attackAgentOpts);
 
 // --- Optional MITRE ATT&CK mapping ----------------------------------------
 // When enabled, each report is mapped to ATT&CK tactics/techniques by an
@@ -126,7 +138,7 @@ function mapAttack(rec) {
       });
       const u = new URL(ATTACK_API_URL);
       const req = https.request(u, {
-        method: 'POST', agent: DASH_AGENT,   // same self-signed-tolerant agent as the SIEM
+        method: 'POST', agent: ATTACK_AGENT,
         headers: { 'Content-Type': 'application/json',
                    'Authorization': `Bearer ${ATTACK_KEY}`,
                    'Content-Length': Buffer.byteLength(body) },

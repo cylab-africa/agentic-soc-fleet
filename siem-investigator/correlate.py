@@ -42,7 +42,8 @@ Script settings in .env:
   INTEGRATION_ALERTS=true           # false: Elastic Security alerts only
   INTEGRATION_SOURCES=all           # or catalog keys, such as suricata,fortigate
   CUSTOM_ALERT_SOURCES=             # label|pattern|endpoint or network|all or alerts;...
-  INTEGRATION_DELAY_MINUTES=2       # ingest delay allowed for integration alerts
+  INTEGRATION_DELAY_MINUTES=7       # integration alerts are read once this old, so the
+                                    # External Alerts rule (every 5 min) has copied them
   INTEGRATION_ROWS_PER_HOST=200     # grouped integration alert rows per host
   INTEGRATION_IGNORE_RULES=         # alert names to drop, * and ? wildcards, such as SURICATA STREAM *
   THREAT_INTEL_INDICES=logs-ti_*    # empty: no threat intelligence lookup
@@ -62,7 +63,7 @@ from siem_common import (
     ALERT_FILTER_FIELDS, ALERT_INDICES, ALERT_STATUSES, CORRELATION_INDEX,
     CLOSING_VERDICTS, INCLUDE_BUILDING_BLOCKS, LLM_BACKEND, MODEL, SCRIPT_DIR, add_output_flags,
     alert_filters, close_alerts, model_check, security_copies, format_summary, normalize_verdict, summary_part,
-    trim_text, ask_json, coalesce, configure_logging, elapsed, env_bool, env_int,
+    trim_text, ask_json, reset_llm_usage, LLM_USAGE, coalesce, configure_logging, elapsed, env_bool, env_int,
     env_list, es, esql, existing_fields, fmt_ts, load_json, log, memory_append, one_line,
     analyst_notes_for, render_analyst_notes, memory_context, parse_json,
     INTEGRATION_CATALOG, INTEGRATION_IGNORE_RULES, ignored_name,
@@ -95,7 +96,10 @@ INTEGRATION_SOURCES = [s.lower() for s in env_list("INTEGRATION_SOURCES", "all")
 CUSTOM_ALERT_SOURCES = os.getenv("CUSTOM_ALERT_SOURCES", "")
 # Integrations ingest with a delay; their window stops this many minutes
 # before the run so late documents are not skipped by the checkpoint
-INTEGRATION_DELAY_MINUTES = env_int("INTEGRATION_DELAY_MINUTES", 2, minimum=0)
+# 7 minutes: one External Alerts rule interval (5) plus margin. Alerts read
+# younger than that often have no Security copy yet, so a benign verdict could
+# not close them, and the next run starts after them.
+INTEGRATION_DELAY_MINUTES = env_int("INTEGRATION_DELAY_MINUTES", 7, minimum=0)
 INTEGRATION_ROWS_PER_HOST = env_int("INTEGRATION_ROWS_PER_HOST", 200)
 # Integration alert names that never reach triage: INTEGRATION_IGNORE_RULES
 # in siem_common.py. Use ? for a comma in a name.
@@ -272,6 +276,10 @@ INDEX_MAPPINGS = {
         "alert_ids": {"type": "keyword"},
         "alerts_analyzed": {"type": "long"},
         "integration_alerts": {"type": "long"},
+        "tokens_used": {"type": "long"},
+        "model_calls": {"type": "integer"},
+        "tokens_estimated": {"type": "boolean"},
+        "security_copies_found": {"type": "integer"},
         "integration_datasets": {"type": "keyword"},
         "integration_hosts": {"type": "keyword"},
         "intel_matches": {"type": "keyword"},
@@ -858,6 +866,7 @@ def analyze(host, data, memory, notes=(), addresses=(), os_hint=None):
     log.debug("%s: prompt %d characters (about %d tokens), memory %d characters",
               host, len(prompt), len(prompt) // 4, len(memory or ""))
     last_error = "no attempt made"
+    reset_llm_usage()    # tokens_used in the report: every attempt for this host
     for attempt in range(1 + MODEL_RETRIES):
         try:
             with waiting(host):
@@ -885,7 +894,7 @@ def analyze(host, data, memory, notes=(), addresses=(), os_hint=None):
 
 def write_report(host, alerts, events, finding, error, window_start, window_end,
                  closed=(), close_error=None, irows=(), intel=(), attributed_ips=(),
-                 host_ctx=None, lookups=(), note_ids=()):
+                 host_ctx=None, lookups=(), note_ids=(), copies_found=None, usage=None):
     host_ips = sorted({ip for a in alerts for ip in as_list(a.get("host.ip"))}
                       | set(attributed_ips))
     rule_names = sorted({r for a in alerts for r in as_list(a.get("rule_name"))})
@@ -924,6 +933,14 @@ def write_report(host, alerts, events, finding, error, window_start, window_end,
         "host_context": host_context_doc(host_ctx),
         "ti_lookups": list(lookups) or None,
         "standing_note_ids": list(note_ids) or None,
+        # Evaluation: model cost of this report (every attempt), and how many
+        # open Security copies a closing verdict found to close (null when the
+        # verdict does not close). integration_alerts counts alerts that
+        # arrived since the previous run, so it can be summed across reports.
+        "tokens_used": (usage or {}).get("tokens"),
+        "model_calls": (usage or {}).get("calls"),
+        "tokens_estimated": None if usage is None else not usage.get("reported", True),
+        "security_copies_found": copies_found,
     }
     note = ""
     if finding:
@@ -1109,6 +1126,7 @@ def run():
         ti_block_ips(ip for agent in agents for ip in agent["ips"])
     ti_block_names(h for h in hosts)  # host names are never sent as domains
     statuses, new_retry = [], {}
+    uncopied = {}    # "source: alert name" -> benign-verdict alerts with no Security copy
     for number, host in enumerate(hosts, 1):
         host_alerts = by_host.get(host, [])
         irows = sorted(int_by_host.get(host, []),
@@ -1164,24 +1182,49 @@ def run():
                 continue
             log.warning("%s: analysis failed in %d runs; writing a model_error report and "
                         "giving up on these alerts", host, attempts)
-        closed, close_error = [], None
+        closed, close_error, n_copies = [], None, None
         if finding:
             targets = host_alerts
             if finding["verdict"] in CLOSING_VERDICTS:
                 # Close the copies shown on the Security > Alerts page too
-                targets = host_alerts + copies_for(host, host_alerts, irows, own)
+                copies = copies_for(host, host_alerts, irows, own)
+                n_copies = len(copies)
+                targets = host_alerts + copies
+                if irows and not copies:
+                    if copies_for(host, host_alerts, irows, own, open_only=False):
+                        # Already closed: by another host's report (one alert
+                        # can involve two hosts) or by an analyst
+                        log.info("%s: %s verdict; the Security copies of its integration "
+                                 "alerts are already closed", host, finding["verdict"])
+                    else:
+                        log.info("%s: %s verdict, but its %d integration alerts have no "
+                                 "Security copy, so none of them can be closed", host,
+                                 finding["verdict"], sum(r.get("count") or 0 for r in irows))
+                        for r in irows:
+                            name = f"{r.get('source')}: {r.get('alert_name') or '(no name)'}"
+                            uncopied[name] = uncopied.get(name, 0) + (r.get("count") or 0)
             closed, close_error = close_alerts(host, targets, finding["verdict"],
                                                finding["confidence"], "Closed by AI correlation")
         write_report(host, host_alerts, events, finding, error, window_start, pulled_at,
                      closed, close_error, irows, intel,
                      sorted(ip for ip, name in by_ip.items() if name == host),
                      host_ctx=hctx, lookups=ti_log(ti_from),
-                     note_ids=[n["id"] for n in shown_standing_notes(notes)])
+                     note_ids=[n["id"] for n in shown_standing_notes(notes)],
+                     copies_found=n_copies, usage=dict(LLM_USAGE))
         statuses.append("ok" if finding else "model_error")
         log.info("%s: %d alerts, %d integration alert groups, %d linked event rows, "
                  "status %s%s", host, len(host_alerts), len(irows), len(events),
                  statuses[-1],
                  f", verdict {finding['verdict']} ({finding['confidence']})" if finding else "")
+
+    if uncopied:
+        top = sorted(uncopied.items(), key=lambda kv: -kv[1])
+        log.warning("%d integration alerts got a benign or false-positive verdict but have no "
+                    "copy in the Security alerts index, so they stay open: %s%s. Check the "
+                    "External Alerts rule (or the vendor's External Alerts rule): its exceptions, "
+                    "its maximum alerts per run, and that it is enabled (setup guide, Section 2).",
+                    sum(uncopied.values()), "; ".join(f"{n} ({c})" for n, c in top[:10]),
+                    f"; and {len(top) - 10} more alert names" if len(top) > 10 else "")
 
     # Advance only after every report is written. If a write fails, the
     # run exits before this point and the same alerts are retried.
@@ -1206,7 +1249,7 @@ def integration_scope(irows):
     return datasets, names, span
 
 
-def copies_for(host, alerts, irows, own_ips):
+def copies_for(host, alerts, irows, own_ips, open_only=True):
     datasets, names, (start, end) = integration_scope(irows)
     ips = []
     for ip in own_ips:
@@ -1216,7 +1259,7 @@ def copies_for(host, alerts, irows, own_ips):
         except ValueError:
             pass
     alert_names = sorted({str(r["alert_name"]) for r in irows if r.get("alert_name")})
-    return security_copies(alerts, host, ips, names, datasets, start, end, open_only=True,
+    return security_copies(alerts, host, ips, names, datasets, start, end, open_only=open_only,
                            alert_names=alert_names)
 
 

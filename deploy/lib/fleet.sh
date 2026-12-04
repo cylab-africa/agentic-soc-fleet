@@ -242,8 +242,100 @@ FLEET_SUBNET_CIDR=$FLEET_SUBNET_CIDR
 FLEET_KIBANA_USER=$FLEET_KIBANA_USER
 CASE_REPORTER=$CASE_REPORTER
 DISPATCH_EVERY_MIN=$DISPATCH_EVERY_MIN
+SHIP_DASHBOARDS=$SHIP_DASHBOARDS
 EOF
   sudo mv "$FLEET_SETTINGS.new" "$FLEET_SETTINGS"
+}
+
+# Node-report dashboards: ship each node report to the agentic-soc-reports
+# index and import the Kibana dashboard (docs/10-report-dashboards.md). Asked on
+# every run; the default is the previous answer, else yes.
+fleet_prompt_dashboards() {
+  local def
+  def="$(file_kv "$FLEET_SETTINGS" SHIP_DASHBOARDS)"
+  [ -n "$def" ] || def=1
+  echo
+  info "Node reports can also go to an Elasticsearch index (agentic-soc-reports), shown with the"
+  info "triage and investigation reports in the Kibana dashboard SIEM AI Reports. The installer"
+  info "creates the index template, a write-only key for that index and the dashboard."
+  info "Change later: re-run this installer."
+  if [ "$def" = 1 ]; then
+    confirm_yes "Ship node reports to Kibana dashboards?" && SHIP_DASHBOARDS=1 || SHIP_DASHBOARDS=0
+  else
+    confirm "Ship node reports to Kibana dashboards?" && SHIP_DASHBOARDS=1 || SHIP_DASHBOARDS=0
+  fi
+  return 0
+}
+
+# Sets up (or turns off) node-report shipping. Needs the Elastic superuser for
+# a new key, or when this bundle's dashboard or index template differs from the
+# one last imported (recorded in DASH_STAMP); otherwise, with the key kept, it
+# refreshes them only if the superuser credential is already at hand.
+DASH_KEY_FILE=/etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey
+DASH_STAMP=/etc/agentic-fleet/dashboards.sha256
+DASH_DROPIN=/etc/systemd/system/agentic-fleet-report-sink.service.d/dashboards.conf
+fleet_dashboards() {
+  if [ "${SHIP_DASHBOARDS:-0}" != 1 ]; then
+    if [ -f "$DASH_DROPIN" ]; then
+      sudo rm -f "$DASH_DROPIN"
+      info "Node-report shipping turned off (the index, key file and dashboard are kept)"
+    fi
+    return 0
+  fi
+  local new_key=true json key stamp changed=0
+  stamp="$(cat "$REPO_ROOT/deploy/config/kibana-siem-ai-reports.dashboard.ndjson" \
+               "$REPO_ROOT/deploy/config/agentic-soc-reports.index-template.json" | sha256sum | cut -d' ' -f1)"
+  [ "$(sudo cat "$DASH_STAMP" 2>/dev/null)" = "$stamp" ] || changed=1
+  if sudo test -s "$DASH_KEY_FILE" && \
+     ! confirm "A dashboard ingest key exists ($DASH_KEY_FILE). Create a new one? (No keeps it)"; then
+    new_key=false
+    if [ "$changed" = 1 ]; then
+      info "This bundle's SIEM AI Reports dashboard or index template is new; updating them in Kibana."
+    elif [ -z "${ES_SU_PW:-}" ]; then
+      info "keeping $DASH_KEY_FILE; the dashboard and index template are already current"
+    fi
+  fi
+  if [ "$new_key" = true ] || [ "$changed" = 1 ] || [ -n "${ES_SU_PW:-}" ]; then
+    log "Setting up the node-report dashboards (index template, ingest key, Kibana dashboard)"
+    fleet_superuser
+    json="$(jq -n --arg es "$ELASTIC_URL" --arg kb "$KIBANA_URL" --arg sp "$KIBANA_SPACE" \
+      --arg ca "$ELASTIC_CA_CERT" --arg u "$ES_SU" --arg p "$ES_SU_PW" --arg cfg "$REPO_ROOT/deploy/config" \
+      --arg ins "${ELASTIC_TLS_INSECURE:-0}" --argjson nk "$new_key" \
+      '{elastic_url:$es, kibana_url:$kb, insecure:($ins == "1"), new_key:$nk, config_dir:$cfg,
+        space:(if $sp == "" then null else $sp end), ca:(if $ca == "" then null else $ca end),
+        username:$u, password:$p}')"
+    if ! key="$(printf '%s' "$json" | "$NODE_BIN" "$V02_DIR/case-dispatch/dashboard-setup.js")"; then
+      unset json key
+      if [ "$new_key" = true ]; then
+        warn "Dashboard setup failed (see the message above); node reports are not shipped. Re-run the
+    installer to try again, or follow docs/10-report-dashboards.md."
+        return 0
+      fi
+      warn "The dashboard or index template could not be updated (see the message above). Node reports
+    still ship with the kept key; re-run the installer to try the update again."
+    else
+      unset json
+      if [ "$new_key" = true ]; then
+        sudo install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" /dev/null "$DASH_KEY_FILE"
+        printf '%s' "$key" | sudo tee "$DASH_KEY_FILE" >/dev/null
+        info "dashboard ingest key written to $DASH_KEY_FILE (mode 600)"
+      fi
+      unset key
+      printf '%s\n' "$stamp" | sudo tee "$DASH_STAMP" >/dev/null
+    fi
+  fi
+  sudo mkdir -p "$(dirname "$DASH_DROPIN")"
+  sudo tee "$DASH_DROPIN" >/dev/null <<EOF
+# Node-report dashboards (written by install-orchestrator.sh on every run;
+# turn off by answering no). docs/10-report-dashboards.md
+[Service]
+Environment=DASHBOARD_ES_URL=$ELASTIC_URL
+Environment=DASHBOARD_INGEST_APIKEY_FILE=$DASH_KEY_FILE
+Environment=DASHBOARD_INDEX=agentic-soc-reports
+${ELASTIC_CA_CERT:+Environment=DASHBOARD_CA_CERT=$ELASTIC_CA_CERT}
+$([ "${ELASTIC_TLS_INSECURE:-0}" = 1 ] && echo "Environment=DASHBOARD_INSECURE_TLS=1")
+EOF
+  info "node reports ship to $ELASTIC_URL/agentic-soc-reports; dashboard: SIEM AI Reports"
 }
 
 # Default Elastic settings from the investigator's .env, when present.
@@ -343,7 +435,7 @@ fleet_install_code() {
   mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec"
   cp "$T/common/"{launcher,state,mcp-pin}.js "$V02_DIR/common/"
   cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check}.js "$V02_DIR/registration/"
-  cp "$T/case-dispatch/"{case-dispatch,elastic-setup}.js "$V02_DIR/case-dispatch/"
+  cp "$T/case-dispatch/"{case-dispatch,elastic-setup,dashboard-setup}.js "$V02_DIR/case-dispatch/"
   cp "$T/node/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
   cat > "$V02_DIR/package.json" <<'JSON'
 { "name": "agentic-fleet-orchestrator", "private": true, "type": "module",
@@ -430,10 +522,8 @@ Environment=HOME=$HOME
 Environment=REPORT_INGEST_TOKEN=$REPORT_INGEST_TOKEN
 Environment=REPORT_SPOOL=/var/lib/agentic-fleet/reports
 Environment=NODE_EXTRA_CA_CERTS=/etc/agentic-fleet/mcp-tls/ca.crt
-# Optional Kibana report dashboards (off unless both are set) — see docs/10-report-dashboards.md
-#Environment=DASHBOARD_ES_URL=$ELASTIC_URL
-#Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey
-#Environment=DASHBOARD_INDEX=agentic-soc-reports
+# Kibana report dashboards: set by the installer in the drop-in dashboards.conf
+# when you answer yes to shipping node reports (docs/10-report-dashboards.md).
 # Optional MITRE ATT&CK mapping before shipping (needs dashboard shipping) — see docs/10:
 #Environment=ATTACK_MAP_ENABLED=1
 #Environment=ATTACK_MAP_API_URL=<LITELLM_GATEWAY_URL>/v1/chat/completions

@@ -1141,6 +1141,8 @@ class Context:
         self.seen = set()           # lowercased values from results and seed
         self.tool_calls = 0
         self.tokens = 0
+        self.citations = 0           # evidence IDs the model cited
+        self.citations_removed = 0   # of those, unknown or failed queries (dropped)
         self.steps = 0
         self.started = time.monotonic()
         self._fleet = None
@@ -1310,7 +1312,11 @@ class Context:
     def valid_ids(self, ids):
         # A failed query supports nothing
         known = {e["id"] for e in self.evidence if not e.get("error")}
-        return [i for i in (ids or []) if i in known]
+        ids = list(ids or [])
+        kept = [i for i in ids if i in known]
+        self.citations += len(ids)
+        self.citations_removed += len(ids) - len(kept)
+        return kept
 
     def update_case(self, a):
         c = self.case
@@ -2075,6 +2081,8 @@ INDEX_MAPPINGS = {
         "steps": {"type": "integer"},
         "tool_calls": {"type": "integer"},
         "tokens_used": {"type": "long"},
+        "citations": {"type": "integer"},
+        "citations_removed": {"type": "integer"},
         "duration_s": {"type": "float"},
         "window_start": {"type": "date"},
         "window_end": {"type": "date"},
@@ -2489,6 +2497,10 @@ def save_investigation(ctx, final, status, alerts, report=None):
         "case": case,
         "model": MODEL, "steps": ctx.steps, "tool_calls": ctx.tool_calls,
         "tokens_used": ctx.tokens,
+        # Evaluation (E4): evidence IDs the model cited, and how many the
+        # validity check removed (unknown query IDs or failed queries)
+        "citations": ctx.citations,
+        "citations_removed": ctx.citations_removed,
         "duration_s": round(time.monotonic() - ctx.started, 1),
         "window_start": fmt_ts(ctx.start), "window_end": fmt_ts(ctx.end),
     }

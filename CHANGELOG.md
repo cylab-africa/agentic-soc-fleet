@@ -7,11 +7,62 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
-## [Unreleased]
+## [v0.2.6] — 2026-12-04
+
+### Added
+- **The orchestrator installer sets up the node-report dashboards**
+  (2026-12-03). It asks "Ship node reports to Kibana dashboards?" (default
+  yes) and, with yes, installs the `agentic-soc-reports` index template,
+  creates the write-only ingest key, imports the data view, saved search and
+  dashboard into Kibana (`transport/case-dispatch/dashboard-setup.js`), and
+  writes the report sink's settings in the drop-in `dashboards.conf`. Only the
+  Lens chart panels are left to build by hand. The orchestrator bundle now
+  carries `deploy/config`.
+- **SIEM AI Reports dashboard** (2026-12-04). The node-report dashboard,
+  *Agentic SOC — Investigation Reports*, is renamed **SIEM AI Reports** and now
+  shows triage reports, escalated investigations and node reports on one page
+  (last 24 hours, refreshed every 15 minutes). Its file is
+  `deploy/config/kibana-siem-ai-reports.dashboard.ndjson`; the saved object
+  keeps its ID, so an earlier import is replaced in place. The saved search
+  *Agentic SOC — Reports (raw)* is now **Node Reports**. The investigator's own
+  **SIEM AI Investigator** dashboard is unchanged.
+- **Evaluation fields in the SIEM AI investigator's reports** (2026-12-03).
+  Triage reports record `tokens_used`, `model_calls` and `tokens_estimated`
+  (all attempts for the host, from each provider's usage figures) and
+  `security_copies_found` (open Security copies a closing verdict found; a log
+  line says when there are none, so a benign verdict that closes nothing shows
+  why). Investigation reports record `citations` and `citations_removed` by
+  the evidence check.
+
+### Changed
+- **Triage reads integration alerts once they are 7 minutes old**
+  (`INTEGRATION_DELAY_MINUTES`, default 2 before; 2026-12-03). Elastic's
+  External Alerts rule copies them every 5 minutes, and only a copy can be
+  closed: alerts read younger often had no copy yet, so a benign verdict left
+  them open, and the next run started after them. Verdicts on integration
+  alerts come up to 5 minutes later. The Settings tab shows the new default.
+- **The report sink verifies TLS** to Elasticsearch (`DASHBOARD_CA_CERT`, or
+  the system CAs) and to the ATT&CK model endpoint (`ATTACK_MAP_CA_CERT`). It
+  used to skip certificate checks for both. `DASHBOARD_INSECURE_TLS=1` and
+  `ATTACK_MAP_INSECURE_TLS=1` turn the check off for test clusters. A manual
+  setup against a self-signed Elastic needs `DASHBOARD_CA_CERT` after
+  upgrading.
+
+### Fixed
+- **Benign integration alerts that cannot be closed are reported**
+  (2026-12-03). When a benign or false-positive verdict finds no Security copy
+  of its integration alerts, triage checks whether the copies are already
+  closed (by another host's report or an analyst) or were never made, and each
+  run ends with one warning naming the alert types that have no copies, with
+  counts and what to check in the External Alerts rule.
+- **The SIEM AI Assistant on Python 3.13 and later** (2026-12-03): Python's
+  strict certificate checks rejected the CA that Elasticsearch generates at
+  install, which has no key-usage extension, so sign-in would fail. The chain
+  and host name are still verified.
 
 ### Documentation
 - **The remaining ASCII diagrams are figures** (2026-12-03), in the style of

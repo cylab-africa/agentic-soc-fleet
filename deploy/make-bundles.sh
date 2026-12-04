@@ -53,6 +53,7 @@ I="$WORK/orchestrator-install"
 mkdir -p "$I/deploy" "$I/assistant/web"
 cp "$DP/install-orchestrator.sh" "$DP/setup-ollama-tls.sh" "$DP/agentic-fleet-firewall" "$I/deploy/"
 cp -r "$DP/lib" "$I/deploy/lib"
+cp -r "$DP/config" "$I/deploy/config"     # dashboard template, ingest role, Kibana objects
 cp -r "$T" "$I/transport"
 cp -r "$WORK/siem-investigator" "$I/siem-investigator"
 cp -r "$WORK/assistant/backend" "$WORK/assistant/deploy" "$WORK/assistant/README.md" "$I/assistant/"

@@ -16,31 +16,36 @@ fleet already uses.
 
 ![Report shipping to Kibana dashboards, level 1 data flow of the report sink (6.0): the security node's report client submits each report over TCP 8770 with mutual TLS and a bearer token; the sink (1.0) writes the report spool (D3, the source of truth) first and acknowledges; it posts the finding to the Kibana case as a comment for case-dispatched tasks (2.0); optionally maps the report to MITRE ATT&CK with a model (3.0, fail-open); and ships the document (4.0) to the agentic-soc-reports index with PUT _doc/<task_id> and a scoped write key, adding the case, rules and severity from the case tasks (D5) and keeping failed ships in a pending store (D4) for the next ship. Kibana dashboards read the index; analysts view them.](figures/Report_Shipping_Data_Flow.png)
 
-## What the installer already did, and what is left
+## What the installer does
 
-The orchestrator installer (`--mode full`) already:
+The orchestrator installer (`--mode full`) asks **Ship node reports to Kibana
+dashboards?** (default yes). With yes, it does sections 1 to 3 and the import
+in section 5 for you:
 
-- installed and started the report sink, with its report spool
-  (`/var/lib/agentic-fleet/reports`) and the pending folder for documents
-  that could not be shipped yet (`/var/lib/agentic-fleet/dashboard-pending`,
-  set as `DASHBOARD_PENDING_DIR` in its drop-in `case-dispatch.conf`);
-- set up posting node findings to Kibana cases, which needs nothing from this
-  chapter;
-- imported the SIEM AI investigator's own dashboard, **SIEM AI Investigator**
-  (triage reports and escalated investigations), unless you gave it no Kibana
-  URL. That dashboard is a different one; this chapter does not touch it.
+- installs the index template `agentic-soc-reports`;
+- creates the write-only ingest key (`/etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey`);
+- writes the report sink's settings in its own drop-in, `dashboards.conf`,
+  with the Elastic CA from your Elastic settings;
+- imports the **SIEM AI Reports** dashboard into Kibana (section 5): triage
+  reports, escalated investigations and node reports on one page.
 
-It does **not** ship node reports to Elasticsearch: shipping is off until you
-turn it on. Turning it on takes the four one-time steps below (sections 1 to
-4), with an Elastic superuser for the first two. Section 5 adds the dashboard,
-and section 6 the optional ATT&CK mapping. Do each once: re-running the
-installer keeps everything here.
+What is left for you is section 4 (check that documents arrive) and the chart
+panels in section 5, which Kibana cannot import reliably. A re-run keeps the
+key unless you ask for a new one, and updates the dashboard and index template
+when a newer bundle changes them (it asks for the Elastic superuser then).
+Answering no turns shipping off and keeps the index, key and dashboard.
 
-- Put your settings in your own drop-in (`sudo systemctl edit
-  agentic-fleet-report-sink`, which writes `override.conf`). The installer
-  rewrites the unit file and `case-dispatch.conf` on every run, but not your
-  drop-in.
-- Leave `DASHBOARD_PENDING_DIR` as the installer set it.
+The installer also installed the report sink with its spool and pending folder,
+set up posting node findings to Kibana cases, and imported the SIEM AI
+investigator's own dashboard, **SIEM AI Investigator** (triage reports and
+escalated investigations, above the source alerts and related events; this
+chapter does not touch it).
+
+**Sections 1 to 3 by hand** are only for an orchestrator set up without the
+installer, or to see what it did. Put any extra settings in your own drop-in
+(`sudo systemctl edit agentic-fleet-report-sink`, which writes
+`override.conf`): the installer rewrites the unit file, `case-dispatch.conf`
+and `dashboards.conf` on every run.
 
 Shipping is fail-safe: the spool file is always written first, and an indexing
 error is logged, never fatal. It turns on only when both the target URL and a
@@ -52,7 +57,7 @@ the next ship**, so reports completed during a SIEM outage are not lost. Up to
 permanent `4xx` is dropped rather than retried. Each document's ID is its
 `task_id`, so a retry never duplicates it.
 
-## 1. Create the scoped write API key
+## 1. Create the scoped write API key (the installer does this)
 
 Use a **separate** key from the fleet's case key, scoped to **write only** the dashboard
 indices, with no read of the SIEM alert indices and no cluster privileges. The
@@ -82,7 +87,7 @@ sudo install -m 600 -o "$USER" -g "$USER" /dev/null /etc/agentic-fleet/mcp-tls/d
 printf '%s' '<ENCODED_VALUE_FROM_RESPONSE>' | sudo tee /etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey >/dev/null
 ```
 
-## 2. Install the index template
+## 2. Install the index template (the installer does this)
 
 Install the mapping so `origin`, `status`, `node_id`, and timestamps are typed
 correctly (and `findings_preview` gets a keyword sub-field for table columns).
@@ -94,9 +99,9 @@ curl -k -sS -u <ELASTIC_SUPERUSER> -X PUT "${ELASTIC_URL}/_index_template/agenti
   -d @deploy/config/agentic-soc-reports.index-template.json
 ```
 
-## 3. Point the report-sink at Elasticsearch
+## 3. Point the report-sink at Elasticsearch (the installer does this)
 
-Add three settings in your own drop-in (not in the installer's
+Add the settings in your own drop-in (not in the installer's
 `case-dispatch.conf`), then restart:
 
 ```bash
@@ -108,6 +113,7 @@ sudo systemctl edit agentic-fleet-report-sink
 Environment=DASHBOARD_ES_URL=<ELASTIC_URL>
 Environment=DASHBOARD_INGEST_APIKEY_FILE=/etc/agentic-fleet/mcp-tls/dashboard-ingest.apikey
 Environment=DASHBOARD_INDEX=agentic-soc-reports
+Environment=DASHBOARD_CA_CERT=<ELASTIC_CA_CERT>   # the Elastic HTTP CA, on this host
 ```
 
 ```bash
@@ -149,18 +155,24 @@ confirm a new document appears.
 
 Tested against Kibana **8.19.17**.
 
-**Import the prebuilt dashboard.** In **Stack Management > Saved Objects >
-Import**, select
-[`deploy/config/kibana-agentic-soc-reports.dashboard.ndjson`](../deploy/config/kibana-agentic-soc-reports.dashboard.ndjson).
-It imports three things, so do not create them again by hand:
+**Import the prebuilt dashboard** (the installer does this). By hand: in
+**Stack Management > Saved Objects > Import**, select
+[`deploy/config/kibana-siem-ai-reports.dashboard.ndjson`](../deploy/config/kibana-siem-ai-reports.dashboard.ndjson).
+It imports the following, so do not create them again by hand:
 
-- the data view `agentic-soc-reports*`;
-- the Discover saved search **Agentic SOC — Reports (raw)**, the report table
-  with the full `findings` one click away;
-- the **Agentic SOC — Investigation Reports** dashboard, which shows that
-  table.
+- the **SIEM AI Reports** dashboard, with three tables, newest first, over
+  the last 24 hours (refreshed every 15 minutes):
+  - **Triage Reports**: one per host per hourly triage run (`siem-host-correlations*`);
+  - **Escalated Investigations**: the investigations those led to (`siem-host-investigations*`);
+  - **Node Reports**: the security nodes' reports, with the full `findings`
+    one click away (`agentic-soc-reports*`);
+- the three saved searches behind those tables (**Alert Triage Reports**,
+  **Escalated Investigations**, **Node Reports**) and their data views. The
+  first two are the investigator's own, with the same IDs, so importing them
+  again changes nothing.
 
-Open it under **Analytics > Dashboards**. (The standalone
+An earlier import of this dashboard (it was called *Agentic SOC — Investigation
+Reports*) is replaced in place. Open it under **Analytics > Dashboards**. (The standalone
 [`kibana-agentic-soc-reports.dataview.ndjson`](../deploy/config/kibana-agentic-soc-reports.dataview.ndjson)
 holds only the data view, for a deployment that wants nothing else; the
 dashboard file already includes it.)
@@ -190,9 +202,10 @@ save them to the same dashboard.
 
 Save the panels to the dashboard.
 
-The SIEM AI investigator's own dashboard, imported by its installer, is a
-different one: it shows triage reports and escalated investigations, not node
-reports (see [siem-investigator/README.md](../siem-investigator/README.md)).
+The SIEM AI investigator's own dashboard, **SIEM AI Investigator**, imported by
+its installer, stays for an orchestrator without the fleet: it has triage
+reports and escalated investigations, plus the source alerts and related events,
+but no node reports (see [siem-investigator/README.md](../siem-investigator/README.md)).
 
 The report table and its full `findings` come from the imported saved search,
 so the complete report behind any row stays one click away: the report text,
@@ -280,9 +293,14 @@ Elasticsearch by watching the sink log: `attack-map: <task_id> -> N technique(s)
 - Reports contain host names, process names, file paths, and hashes from
   investigated hosts. The dashboard index inherits the access controls of the
   Elastic deployment; scope Kibana space/role access to it accordingly.
-- `-k` / `rejectUnauthorized: false` accepts the deployment's self-signed
-  certificate, matching the convention used for the SIEM elsewhere in these
-  docs. In production, trust the Elastic HTTP CA instead.
+- The report sink verifies Elasticsearch's certificate against
+  `DASHBOARD_CA_CERT` (the installer sets the Elastic CA from your Elastic
+  settings) or the system CAs. `DASHBOARD_INSECURE_TLS=1` skips the check, for
+  test clusters only; the installer sets it only if you chose not to check the
+  Elastic certificate. The ATT&CK model call is verified the same way
+  (`ATTACK_MAP_CA_CERT`, `ATTACK_MAP_INSECURE_TLS`). The `curl -k` in the manual
+  steps above skips the check too; drop `-k` and pass `--cacert` with the
+  Elastic CA where you can.
 - This is a **write** path into Elasticsearch, but only into a fleet-owned index
   the SIEM does not otherwise use — it does not modify alerts. Acknowledging
   alerts in place remains deferred future work with a separate, tighter key.

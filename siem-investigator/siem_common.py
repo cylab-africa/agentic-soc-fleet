@@ -1986,6 +1986,33 @@ OLLAMA_NUM_CTX = os.getenv("OLLAMA_NUM_CTX", "262144").strip()
 OLLAMA_NUM_CTX = None if OLLAMA_NUM_CTX in ("", "0") else OLLAMA_NUM_CTX
 
 
+# Tokens the provider reports for every model call, summed since the last
+# reset (correlate.py records them per triage report). Ollama, OpenAI-style,
+# Anthropic and Gemini replies each name them differently.
+LLM_USAGE = {"tokens": 0, "calls": 0, "reported": True}
+
+
+def reset_llm_usage():
+    LLM_USAGE.update(tokens=0, calls=0, reported=True)
+
+
+def _count_usage(data, body):
+    if not isinstance(data, dict):
+        return
+    u = data.get("usage") or {}
+    meta = data.get("usageMetadata") or {}
+    n = ((u.get("prompt_tokens", 0) + u.get("completion_tokens", 0))
+         or (u.get("input_tokens", 0) + u.get("output_tokens", 0))
+         or meta.get("totalTokenCount", 0)
+         or (data.get("prompt_eval_count", 0) + data.get("eval_count", 0)))
+    if not n:
+        # No usage in the reply: estimate from the characters sent and received
+        LLM_USAGE["reported"] = False
+        n = (len(json.dumps(body, default=str)) + len(json.dumps(data, default=str))) // 4
+    LLM_USAGE["tokens"] += int(n)
+    LLM_USAGE["calls"] += 1
+
+
 def post_llm(url, headers, body, timeout):
     resp = requests.post(url, headers=headers, json=body, timeout=timeout, verify=LLM_VERIFY)
     if resp.status_code >= 400:
@@ -1999,7 +2026,9 @@ def post_llm(url, headers, body, timeout):
         raise requests.HTTPError(
             f"{resp.status_code} from {url.split('?')[0]}: {resp.text[:300]}{hint}",
             response=resp)
-    return resp.json()
+    data = resp.json()
+    _count_usage(data, body)
+    return data
 
 
 def parse_json(text):

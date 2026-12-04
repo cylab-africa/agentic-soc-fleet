@@ -42,6 +42,7 @@ def main():
     if not base or not cfg.get("username") or not cfg.get("password"):
         sys.exit("elastic_setup: elastic_url, username and password are required")
     ctx = ssl.create_default_context(cafile=cfg.get("ca") or None)
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)   # Python 3.13+: Elastic's CA lacks key usage
     if cfg.get("insecure"):
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
     auth = "Basic " + base64.b64encode(f"{cfg['username']}:{cfg['password']}".encode()).decode()

@@ -295,8 +295,8 @@
    "key": "INTEGRATION_DELAY_MINUTES",
    "category": "triage",
    "type": "int",
-   "default": "2",
-   "description": "Minutes to wait for late integration alerts.",
+   "default": "7",
+   "description": "Integration alerts are read once they are this many minutes old, so the External Alerts rule (every 5 minutes) has copied them and a benign verdict can close them.",
    "min": 0
   },
   {

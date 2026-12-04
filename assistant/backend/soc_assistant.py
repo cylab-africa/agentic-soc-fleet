@@ -1835,6 +1835,10 @@ def main():
     if not GRANT_KEY:
         raise SystemExit("soc-assistant: ASSISTANT_GRANT_KEY_FILE is empty")
     ES_CTX = ssl.create_default_context(cafile=CFG.ca_cert or None)
+    # Python 3.13+ turns on strict X.509 checks, which reject the CA that
+    # Elasticsearch generates at install (no key-usage extension). The chain
+    # and the host name are still verified.
+    ES_CTX.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     if CFG.tls_insecure:
         ES_CTX.check_hostname = False
         ES_CTX.verify_mode = ssl.CERT_NONE

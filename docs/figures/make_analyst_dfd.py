@@ -12,8 +12,8 @@ f = Figure(1300, 900, "SIEM AI Analyst Pipeline (Level 1 Data Flow Diagram of 1.
 
 # ---------------------------------------------------------------- external entities
 f.entity(30, 60, 230, 64, "Endpoints and sensors", "Elastic Defend, security integrations")
-f.entity(520, 52, 220, 58, "Cron scheduler", "hourly at :00; 2.0 after 1.0")
-f.entity(1040, 52, 230, 76, "SOC analyst", "Kibana, and the SIEM AI Assistant:\nRun analysis, Open case,\nstanding notes")
+f.entity(520, 52, 220, 58, "Cron scheduler", "1.0 hourly; 2.0 every 5 minutes")
+f.entity(1040, 52, 230, 76, "SOC analyst", "Kibana, and the SIEM AI Assistant:\nRun analysis, Open case,\nanalyst notes")
 f.entity(565, 335, 150, 64, "Model endpoint", "Ollama or a cloud\nAPI")
 f.entity(30, 560, 230, 64, "Reputation services", "AbuseIPDB, VirusTotal\n(optional; 1.0 and 2.0)")
 
@@ -21,16 +21,16 @@ f.entity(30, 560, 230, 64, "Reputation services", "AbuseIPDB, VirusTotal\n(optio
 f.process(290, 300, 215, 135, "1.0", "Correlate alerts",
           "correlate.py: one verdict\nper host; closes benign\nand false-positive alerts")
 f.process(775, 300, 235, 135, "2.0", "Investigate incident",
-          "investigate.py: 13 read-only\nquery tools; per-host cooldown,\ncap per run")
+          "investigate.py: 13 read-only\nquery tools; one at a time from\nthe queue, most urgent first")
 f.process(1060, 300, 210, 135, "3.0", "Publish case",
           "Kibana Cases API: open or\ncomment; held back when an\nanalyst closed a case for\nthe same rule or indicator")
 f.process(440, 690, 260, 90, "4.0", "Read, append, rotate memory", "siem_common.py, file lock")
 
 # ---------------------------------------------------------------- data stores
 f.store(30, 320, 205, 80, "D1", "Elastic SIEM indices", "alerts, telemetry, threat intel;\nFleet host context")
-f.store(530, 180, 220, 50, "D2", "Checkpoints", ".correlate_state.json,\n.investigate_state.json")
+f.store(530, 180, 220, 50, "D2", "Checkpoint, queue", ".correlate_state.json,\n.investigate_queue.db")
 f.store(445, 490, 250, 50, "D3", "Correlation reports", "siem-host-correlations")
-f.store(445, 580, 250, 50, "D4", "Standing notes", ".standing_notes.json")
+f.store(445, 580, 250, 50, "D4", "Analyst notes", ".standing_notes.json")
 f.store(1040, 560, 230, 50, "D5", "Investigation reports", "siem-host-investigations")
 f.store(1060, 180, 210, 50, "D6", "Security cases", "Kibana Cases, tag ai-investigation")
 f.store(440, 815, 260, 46, "D7", "Memory", "MEMORY.md, memory/YYYY-MM-DD.md")
@@ -43,11 +43,11 @@ f.t(108, 225, "alerts, telemetry,\nindicators", 9.5, anchor="start")
 f.flow([(520, 82), (397, 82), (397, 300)])
 f.flow([(740, 82), (880, 82), (880, 300)])
 f.t(460, 75, "hourly", 9.5)
-f.t(810, 75, "after 1.0 finishes", 9.5)
+f.t(810, 75, "every 5 minutes", 9.5)
 # checkpoints
 f.flow([(450, 300), (450, 205), (530, 205)], both=True)
 f.flow([(820, 300), (820, 205), (750, 205)], both=True)
-f.t(640, 248, "read and advance (each stage)", 9.5)
+f.t(640, 248, "checkpoint (1.0), queue (2.0)", 9.5)
 # 1.0 <-> SIEM
 f.flow([(235, 345), (290, 345)])
 f.flow([(290, 388), (235, 388)])
@@ -72,12 +72,12 @@ f.flow([(695, 515), (840, 515), (840, 435)], main=True)
 f.t(760, 508, "qualifying reports", 9.5)
 f.flow([(990, 435), (990, 585), (1040, 585)], both=True)
 f.t(1000, 470, "report, evidence;\ncooldown check", 9.5, anchor="start")
-# standing notes
+# analyst notes
 f.flow([(445, 605), (345, 605), (345, 435)])
 f.flow([(695, 605), (910, 605), (910, 435)])
 f.t(570, 650, "read by both stages", 9.5)
 f.flow([(1270, 110), (1288, 110), (1288, 660), (720, 660), (720, 620), (695, 620)], dashed=True)
-f.t(1280, 652, "standing notes (the Assistant's settings service)", 9.5, anchor="end")
+f.t(1280, 652, "analyst notes (the Assistant's settings service)", 9.5, anchor="end")
 # publish
 f.flow([(1010, 345), (1060, 345)], main=True)
 f.flow([(1060, 395), (1010, 395)])
@@ -104,7 +104,7 @@ f.legend(1040, 690, w=230, items=("entity", "process", "store", "main", "flow", 
          main_label="Main incident flow", model_label="On demand (analyst)")
 
 f.t(30, 878, "Both stages add the deployment context (the SOC's own components, from fleet-footprint.json and "
-             "SOC_COMPONENTS) and the analyst decisions (closed AI cases) to their prompts.",
+             "SOC_COMPONENTS) and the analyst notes to their prompts.",
     9, anchor="start", color=GREY, italic=True)
 
 f.save(sys.argv[1])

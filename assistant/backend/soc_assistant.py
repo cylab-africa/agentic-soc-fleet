@@ -40,7 +40,7 @@ privilege "all" (superusers) may change settings; others read them. API keys
 are never shown, only whether they are set.
 
 Analyst writes (phase 3), each previewed in the web UI before it is sent:
-- standing notes for the AI investigator, through the settings service
+- analyst notes for the AI investigator, through the settings service
   (settings_agent.py, the investigator's account);
 - investigation directives to an enrolled node, through operator-directive.js,
   which queues the directive and records the analyst in the ledger;
@@ -519,6 +519,7 @@ def run_log(rid, offset):
 # ------------------------------------------------------------------ settings
 
 import settings_agent as settings_mod   # noqa: E402  (validation and schema, no side effects)
+scope_mod = settings_mod.ns             # note_scope.py: what an analyst note covers
 
 SETTINGS_LOCK = threading.Lock()
 
@@ -633,6 +634,29 @@ def settings_apply(s, changes, ip):
 NOTES_LOCK = threading.Lock()
 
 
+NOTE_REVIEW_DAYS = 30       # a note no verdict has rested on for this long is shown for review
+
+
+def note_usage(key):
+    """{note id: {"applied", "last"}}: how many reports' verdicts rested on each
+    note, and when the last one did (read with the analyst's key). None when the
+    reports cannot be read."""
+    out = {}
+    for index in (CFG.correlation_index, CFG.investigation_index):
+        try:
+            r = es("POST", f"/{urllib.parse.quote(index)}/_search", key, body={
+                "size": 0, "query": {"exists": {"field": "notes_applied"}},
+                "aggs": {"n": {"terms": {"field": "notes_applied", "size": 1000},
+                               "aggs": {"last": {"max": {"field": "@timestamp"}}}}}})
+        except Upstream:
+            return None
+        for bk in ((r or {}).get("aggregations") or {}).get("n", {}).get("buckets", []):
+            u = out.setdefault(bk["key"], {"applied": 0, "last": ""})
+            u["applied"] += bk["doc_count"]
+            u["last"] = max(u["last"], bk["last"].get("value_as_string") or "")
+    return out
+
+
 def notes_view(s):
     ok, why = settings_enabled()
     snap = os.path.join(CFG.settings_dir, "notes.json")
@@ -642,22 +666,43 @@ def notes_view(s):
         settings_request("export")
         stale = not wait_for(snap, newer_than=started)
     data = read_json(snap) or {}
-    now = iso(utcnow())
-    notes = sorted(data.get("notes") or [], key=lambda n: n.get("created_at", ""), reverse=True)
+    if data.get("error"):
+        ok, why = False, f"The notes cannot be read: {data['error']}."
+    usage = note_usage(s.key)
+    cutoff = iso(utcnow() - timedelta(days=NOTE_REVIEW_DAYS))
+    notes = [n for n in map(scope_mod.upgrade, data.get("notes") or []) if n]
+    notes.sort(key=lambda n: n.get("created_at") or "", reverse=True)
     for n in notes:
-        n["active"] = str(n.get("expires_at", "")) > now
-    can_add = ok and user_can_run(s)
+        n["active"] = scope_mod.active(n)
+        n["scope"] = scope_mod.scope_text(n)
+        # A note merged from others inherits their record
+        ids = [n["id"]] + list(n.get("merged_from") or []) + ([n["replaces"]] if n.get("replaces") else [])
+        used = [usage[i] for i in ids if i in usage] if usage is not None else []
+        n["applied"] = sum(u["applied"] for u in used) if usage is not None else None
+        n["last_applied"] = max((u["last"] for u in used), default=None)
+        n["review"] = bool(n["active"] and usage is not None and str(n.get("created_at")) < cutoff
+                           and (n["last_applied"] or "") < cutoff)
     return {"enabled": ok, "reason": why, "stale": stale or not data, "notes": notes,
-            "can_add": can_add, "is_admin": ok and user_is_admin(s), "me": s.username}
+            "proposals": data.get("proposals") or [], "merges": data.get("merges") or [],
+            "review_days": NOTE_REVIEW_DAYS,
+            "can_add": ok and user_can_run(s), "is_admin": ok and user_is_admin(s), "me": s.username}
 
 
 def notes_text():
-    """Active standing notes for the chat prompt (from the last snapshot)."""
+    """Active analyst notes for the chat prompt (from the last snapshot)."""
     data = read_json(os.path.join(CFG.settings_dir, "notes.json")) or {}
-    now = iso(utcnow())
-    return "\n".join(f"- [{n.get('host') or 'all hosts'}] {n.get('text')} (by {n.get('created_by')}, "
-                     f"until {n.get('expires_at')})"
-                     for n in data.get("notes") or [] if str(n.get("expires_at", "")) > now)
+    return "\n".join(f"- [{scope_mod.scope_text(n)}] {n['text']} (by {n.get('created_by')}"
+                     + (f", until {n['expires_at']}" if n.get("expires_at") else "") + ")"
+                     for n in map(scope_mod.upgrade, data.get("notes") or []) if n and scope_mod.active(n))
+
+
+def note_fields(b):
+    """A note's text and scope from a request body; the settings service checks them."""
+    def strings(v):
+        return [str(x)[:400] for x in v[:100]] if isinstance(v, list) else str(v or "")[:8000]
+    return {"text": str(b.get("text", ""))[:4000], "hosts": strings(b.get("hosts")),
+            "networks": strings(b.get("networks")), "alerts": strings(b.get("alerts")),
+            "expires_at": b.get("expires_at") or None}
 
 
 def notes_change(s, kind, payload, ip):
@@ -665,18 +710,18 @@ def notes_change(s, kind, payload, ip):
     if not ok:
         return None, (503, why)
     if not user_can_run(s):
-        return None, (403, "Your Elastic role does not permit this. Standing notes require "
+        return None, (403, "Your Elastic role does not permit this. Analyst notes require "
                            + ", ".join(f"{p} on {n}" for n, p in CFG.run_required) + ".")
-    if kind == "note_remove":
+    if kind in ("note_remove", "note_edit", "note_restore"):
         data = read_json(os.path.join(CFG.settings_dir, "notes.json")) or {}
         note = next((n for n in data.get("notes") or [] if n.get("id") == payload.get("note_id")), None)
         if not note:
             return None, (404, "No such note.")
         if note.get("created_by") != s.username and not user_is_admin(s):
-            return None, (403, "Only the note's author or an Elastic superuser can remove it.")
+            return None, (403, "Only the note's author or an Elastic superuser can change it.")
     with NOTES_LOCK:
         rid = settings_request(kind, {"requested_by": s.username, **payload})
-        log.info("standing note %s (%s) requested by %s from %s", rid, kind, s.username, ip)
+        log.info("analyst note change %s (%s) requested by %s from %s", rid, kind, s.username, ip)
         res_path = os.path.join(CFG.settings_dir, f"{rid}.result.json")
         if not wait_for(res_path, timeout=15.0):
             return None, (504, "The request is queued but the settings service has not answered yet.")
@@ -771,6 +816,12 @@ def chat_enabled():
     return True, None
 
 
+def open_decisions(closures):
+    """The closures whose proposed note nobody has accepted or dismissed yet."""
+    handled = set((read_json(os.path.join(CFG.settings_dir, "notes.json")) or {}).get("handled") or [])
+    return [n for n in closures if scope_mod.closure_key(n.get("case_id"), n.get("closed_at")) not in handled]
+
+
 def decisions_text(notes):
     out = []
     for n in notes[:30]:
@@ -841,8 +892,8 @@ def start_chat(s, question, focus, ip):
         raise
     request = {"key": s.key, "question": question, "analyst": s.username,
                "history": [{"question": t["question"], "answer": t["answer"]} for t in s.chats[-6:]],
-               "memory": mem["current"][-12000:], "decisions": decisions_text(mem["analyst_decisions"]),
-               "standing_notes": notes_text(),
+               "memory": mem["current"][-12000:], "decisions": decisions_text(open_decisions(mem["analyst_decisions"])),
+               "analyst_notes": notes_text(),
                "focus": f, "case_tag": CFG.case_tag,
                "limits": {"steps": CFG.chat_steps, "tool_calls": CFG.chat_tool_calls}}
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": os.environ.get("HOME", "/"),
@@ -1273,7 +1324,7 @@ def investigation_case(key, doc_id):
 # last exported by the settings service (schema defaults otherwise), and the
 # investigation index, read with the analyst's key.
 INVESTIGATION_SETTINGS = ("INVESTIGATE_MIN_CONFIDENCE", "INVESTIGATE_INCONCLUSIVE", "INVESTIGATE_LOOKBACK_HOURS",
-                          "INVESTIGATE_COOLDOWN_HOURS", "INVESTIGATE_DEFER_MAX_HOURS", "MAX_INVESTIGATIONS_PER_RUN",
+                          "INVESTIGATE_COOLDOWN_HOURS", "INVESTIGATE_DEFER_MAX_HOURS", "MAX_INVESTIGATIONS_PER_HOUR",
                           "INVESTIGATE_RETRY_RUNS")
 
 
@@ -1308,12 +1359,12 @@ def investigation_status(key, d):
     confidences = [c for c in re.split(r"[,\s]+", st["INVESTIGATE_MIN_CONFIDENCE"].lower()) if c]
     inconclusive = st["INVESTIGATE_INCONCLUSIVE"].lower() in ("true", "1", "yes", "on")
     lookback = _int(st["INVESTIGATE_LOOKBACK_HOURS"], 24)
-    cooldown = _int(st["INVESTIGATE_COOLDOWN_HOURS"], 6)
     host = (d.get("host") or {}).get("name") if isinstance(d.get("host"), dict) else d.get("host.name") or d.get("host")
     host = str(host or "this host")
     rid = d.get("_id")
     try:
-        inv = _latest(key, {"term": {"correlation_report_id": rid}},
+        inv = _latest(key, {"bool": {"minimum_should_match": 1, "should": [
+                          {"term": {"correlation_report_id": rid}}, {"term": {"correlation_report_ids": rid}}]}},
                       ("@timestamp", "status", "title", "summary"))
     except Upstream as e:
         return {"state": "unknown", "investigation_id": None,
@@ -1324,10 +1375,16 @@ def investigation_status(key, d):
             return {"state": "skipped", "investigation_id": inv["_id"], "text": str(inv.get("summary") or status)}
         if status == "model_error":
             return {"state": "failed", "investigation_id": inv["_id"],
-                    "text": f"The investigation at {at} failed (model error). The investigator retries it in up to "
-                            f"INVESTIGATE_RETRY_RUNS ({st['INVESTIGATE_RETRY_RUNS']}) later runs."}
+                    "text": f"The investigation at {at} failed (model error). " + (queue_text(queue_entry(rid), st) or
+                            f"The investigator retries it up to {st['INVESTIGATE_RETRY_RUNS']} times (INVESTIGATE_RETRY_RUNS).")}
         return {"state": "investigated", "investigation_id": inv["_id"],
                 "text": f"Investigated at {at}" + (f": {inv.get('title')}" if inv.get("title") else "") + "."}
+
+    # The investigator's queue knows best, whatever the settings say now
+    entry = queue_entry(rid)
+    if entry:
+        return {"state": {"queued": "waiting", "running": "waiting", "failed": "failed", "expired": "missed"}
+                .get(entry.get("state"), "skipped"), "investigation_id": None, "text": queue_text(entry, st)}
 
     verdict = str(d.get("verdict") or "").lower()
     confidence = str(d.get("confidence") or "").lower()
@@ -1355,27 +1412,50 @@ def investigation_status(key, d):
     if ts and age_h > lookback:
         return {"state": "missed", "investigation_id": None,
                 "text": f"It qualified but was never investigated, and it is older than INVESTIGATE_LOOKBACK_HOURS "
-                        f"({lookback}), so the hourly runs no longer pick it up. This happens when more reports "
-                        f"qualify than MAX_INVESTIGATIONS_PER_RUN ({st['MAX_INVESTIGATIONS_PER_RUN']}) per run."}
-    if cooldown > 0:
-        try:
-            last = _latest(key, {"bool": {"filter": [{"term": {"host.name": host}}, {"term": {"status": "complete"}}]}},
-                           ("@timestamp",))
-        except Upstream:
-            last = None
-        last_ts = parse_iso((last or {}).get("@timestamp"))
-        if last_ts and (utcnow() - last_ts).total_seconds() < cooldown * 3600:
-            return {"state": "waiting", "investigation_id": None,
-                    "text": f"It qualifies, but waits: {host} was investigated at {last['@timestamp']}, within "
-                            f"INVESTIGATE_COOLDOWN_HOURS ({cooldown}). The investigator defers it until the cooldown "
-                            f"ends, for at most INVESTIGATE_DEFER_MAX_HOURS ({st['INVESTIGATE_DEFER_MAX_HOURS']})."}
-    if ts and age_h < 70 / 60:
-        return {"state": "waiting", "investigation_id": None,
-                "text": "It qualifies; the next hourly run should investigate it."}
+                        f"({lookback}), so it is no longer added to the investigation queue."}
     return {"state": "waiting", "investigation_id": None,
-            "text": f"It qualifies but has not been investigated yet. Each hourly run takes at most "
-                    f"MAX_INVESTIGATIONS_PER_RUN ({st['MAX_INVESTIGATIONS_PER_RUN']}) reports, oldest first, so it "
-                    "may be waiting behind others."}
+            "text": "It qualifies; the investigator adds it to its queue within about 5 minutes."}
+
+
+# The investigation queue, as the investigator last wrote it (investigate.py
+# save_queue_status). It holds host names, report IDs and times only.
+def queue_status():
+    d = read_json(os.path.join(CFG.investigator_dir, ".investigate_queue.json"))
+    return d if isinstance(d, dict) and isinstance(d.get("entries"), list) else None
+
+
+def queue_entry(report_id):
+    q = queue_status() or {}
+    entries = (q.get("entries") or []) + (q.get("recent") or [])
+    hits = [e for e in entries if report_id in (e.get("report_ids") or [])]
+    live = [e for e in hits if e.get("state") in ("queued", "running")]
+    return (live or hits or [None])[0]
+
+
+def queue_text(e, st):
+    """What an entry's state means, in a sentence; "" without one."""
+    if not e:
+        return ""
+    state, until = e.get("state"), parse_iso(e.get("not_before"))
+    if state == "running":
+        return "It is being investigated now."
+    if state == "queued":
+        at = f"It is number {e['position']} in the investigation queue" if e.get("position") \
+            else "It is in the investigation queue"
+        if until and until > utcnow():
+            why = e.get("note") and f"the last attempt failed ({e['note']})" or \
+                f"the host was investigated recently (INVESTIGATE_COOLDOWN_HOURS, {st['INVESTIGATE_COOLDOWN_HOURS']})"
+            return f"{at} and waits until {e['not_before']}: {why}."
+        return (f"{at}. Investigations run one at a time, the most urgent first, at most "
+                f"{st['MAX_INVESTIGATIONS_PER_HOUR']} an hour (MAX_INVESTIGATIONS_PER_HOUR); an analyst's request goes first.")
+    if state == "expired":
+        return (f"It qualified, but waited longer than INVESTIGATE_DEFER_MAX_HOURS "
+                f"({st['INVESTIGATE_DEFER_MAX_HOURS']}) and was dropped from the queue.")
+    if state == "failed":
+        return f"Its investigation failed and was given up{': ' + str(e['note']) if e.get('note') else ''}."
+    if state == "skipped":
+        return f"It was not investigated: {e.get('note') or 'it needed no investigation'}."
+    return "Its investigation has ended."
 
 
 def get_report_doc(key, index, doc_id):
@@ -1602,11 +1682,18 @@ class Handler(BaseHTTPRequestHandler):
         b = self.body_json(limit=32768) or {}
         try:
             if path == "/api/notes":
-                res, err = notes_change(s, "note_add", {"text": str(b.get("text", ""))[:2000],
-                                                        "host": b.get("host") or None,
-                                                        "expires_days": b.get("expires_days", 30)}, ip)
-            elif re.fullmatch(r"/api/notes/\d{8}T\d{6}Z-[0-9a-f]{8}/remove", path):
-                res, err = notes_change(s, "note_remove", {"note_id": path.split("/")[3]}, ip)
+                res, err = notes_change(s, "note_add", {**note_fields(b), "closure": b.get("closure") or None}, ip)
+            elif path == "/api/notes/dismiss":
+                res, err = notes_change(s, "proposal_dismiss", {"closure": str(b.get("closure") or "")[:200]}, ip)
+            elif re.fullmatch(r"/api/notes/merges/[0-9a-f]{16}/(apply|dismiss)", path):
+                res, err = notes_change(s, "merge_" + path.split("/")[5], {"merge_id": path.split("/")[4]}, ip)
+            elif re.fullmatch(r"/api/notes/\d{8}T\d{6}Z-[0-9a-f]{8}/(edit|remove|restore)", path):
+                kind = "note_" + path.split("/")[4]
+                res, err = notes_change(s, kind, {"note_id": path.split("/")[3],
+                                                  **({**note_fields(b), "closure": b.get("closure") or None}
+                                                     if kind == "note_edit" else {})}, ip)
+            elif path.startswith("/api/notes"):
+                return self.error(404, "Not found.")
             elif path in ("/api/directives/preview", "/api/directives"):
                 res, err = run_directive(s, b, path.endswith("/preview"), ip)
             elif re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
@@ -1740,6 +1827,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, settings_view(s))
             if path == "/api/notes":
                 return self.send_json(200, notes_view(s))
+            if path == "/api/queue":
+                return self.send_json(200, queue_status() or {"entries": [], "missing": True})
             if path == "/api/directives":
                 ok, why = directives_enabled()
                 return self.send_json(200, {"enabled": ok, "reason": why, "can_send": ok and user_can_run(s)})

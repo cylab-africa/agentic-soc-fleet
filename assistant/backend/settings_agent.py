@@ -16,19 +16,27 @@ the file. For each request file, oldest first:
         SETTINGS_DIR/<id>.result.json and a fresh snapshot, and logs who
         changed which keys (never the values) to the journal.
 
-    {"id", "kind": "note_add", "requested_by", "text", "host": name | null,
-     "expires_days"}
-    {"id", "kind": "note_remove", "requested_by", "note_id"}
-        add or remove an analyst's standing note in the investigator's
-        STANDING_NOTES_FILE (default .standing_notes.json beside .env; NOTES_FILE
-        overrides the default when .env does not set it), which triage and
-        investigation read
-        as analyst context until each note expires. Writes
+    {"id", "kind": "note_add", "requested_by", "text", "hosts", "networks",
+     "alerts", "expires_at", "closure": key | null}
+    {"id", "kind": "note_edit", "requested_by", "note_id", ...as note_add;
+     closure: the edit accepts an update proposed from a closed case}
+    {"id", "kind": "note_remove" | "note_restore", "requested_by", "note_id"}
+    {"id", "kind": "proposal_dismiss", "requested_by", "closure"}
+    {"id", "kind": "merge_apply" | "merge_dismiss", "requested_by", "merge_id"}
+        change the analyst notes in the investigator's STANDING_NOTES_FILE
+        (default .standing_notes.json beside .env; NOTES_FILE overrides the
+        default when .env does not set it), which triage and investigation
+        read (note_scope.py says what a note looks like). A note lasts until it
+        is removed or its end date passes; removed, replaced and merged notes
+        are kept, so a report's note IDs stay meaningful and a merge can be
+        undone. Accepting a proposed note (closure) or a merge uses what the
+        investigator wrote to .note_suggestions.json (note_suggest.py). Writes
         SETTINGS_DIR/<id>.result.json and a fresh notes snapshot.
 
-Every request also refreshes SETTINGS_DIR/notes.json (all notes, which hold
-no secrets) and SETTINGS_DIR/chat-model.env (the model settings Chat uses,
-mode 640, readable by the assistant's group). Who may add or remove a note is checked by the assistant.
+Every request also refreshes SETTINGS_DIR/notes.json (all notes and suggestions,
+which hold no secrets) and SETTINGS_DIR/chat-model.env (the model settings Chat
+uses, mode 640, readable by the assistant's group). Who may change a note is
+checked by the assistant.
 
 Standard library only. Settings: SETTINGS_DIR, ENV_FILE, SETTINGS_SCHEMA,
 NOTES_FILE, SETTINGS_BACKUPS (kept, default 10), NOTES_MAX (active notes,
@@ -43,6 +51,11 @@ import time
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+try:
+    import note_scope as ns
+except ImportError:                 # run from the repository, not from an install
+    sys.path.append(os.path.join(HERE, "..", "..", "siem-investigator"))
+    import note_scope as ns
 SCHEMA_FILE = os.environ.get("SETTINGS_SCHEMA", os.path.join(HERE, "settings_schema.json"))
 ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -167,78 +180,187 @@ def rewrite_env(text, changes, who):
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")
-
-
 def now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load_notes(path):
+    """{"notes", "handled", "merges_dismissed"}. A missing file is empty; one that
+    cannot be read raises OSError, so it is never replaced by an empty one."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-        return [n for n in data.get("notes", []) if isinstance(n, dict) and n.get("id")]
-    except (OSError, ValueError):
-        return []
+        if not isinstance(data, dict) or not isinstance(data.get("notes"), list):
+            raise ValueError("no notes list")
+    except FileNotFoundError:
+        data = {"notes": []}
+    except ValueError as exc:
+        raise OSError(5, f"the notes file {path} is damaged ({exc})") from exc
+    # A note that cannot be understood is kept as it is, and shown to nobody
+    data["notes"] = [ns.upgrade(n) or n for n in data["notes"]]
+    data["handled"] = data["handled"] if isinstance(data.get("handled"), dict) else {}
+    data["merges_dismissed"] = (data["merges_dismissed"]
+                                if isinstance(data.get("merges_dismissed"), list) else [])
+    return data
 
 
-def save_notes(path, notes):
+def save_notes(path, data):
     tmp = f"{path}.new"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"notes": notes}, fh, indent=1)
+        json.dump(data, fh, indent=1)
     os.replace(tmp, path)
 
 
-def notes_snapshot(notes_file, settings_dir):
-    write_json(os.path.join(settings_dir, "notes.json"),
-               {"at": now_iso(), "notes": load_notes(notes_file)})
-
-
-def note_change(req, notes_file, settings_dir, max_notes):
-    """note_add / note_remove. Returns the result written for the assistant."""
-    who = re.sub(r"[^\w.@-]", "?", str(req.get("requested_by", "")))[:128] or "unknown"
-    notes = load_notes(notes_file)
-    now = now_iso()
-    # expired notes are dropped 30 days after they expire
-    cutoff = datetime.fromtimestamp(time.time() - 30 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    notes = [n for n in notes if str(n.get("expires_at", "")) >= cutoff]
-    if req["kind"] == "note_add":
-        text = re.sub(r"\s+", " ", str(req.get("text", ""))).strip()
-        host = req.get("host")
-        host = str(host).strip() if host not in (None, "") else None
+def suggestions(notes_file, env_file=None):
+    """What note_suggest.py wrote: {"proposals": {key: ...}, "merges": [...]}."""
+    path = ""
+    if env_file:
         try:
-            days = int(req.get("expires_days", 30))
-        except (TypeError, ValueError):
-            days = 0
-        errors = []
-        if not 5 <= len(text) <= 1000:
-            errors.append("the note must be 5 to 1,000 characters")
-        if re.search(r"[\x00-\x1f\x7f]", text):
-            errors.append("the note contains control characters")
-        if host is not None and not HOST_RE.match(host):
-            errors.append("the host must be a host name or an IP address")
-        if not 1 <= days <= 365:
-            errors.append("the expiry must be 1 to 365 days")
-        if sum(1 for n in notes if n.get("expires_at", "") > now) >= max_notes:
-            errors.append(f"there are already {max_notes} active notes; remove some first")
+            with open(env_file, encoding="utf-8") as fh:
+                path = parse_env(fh.read()).get("NOTE_SUGGESTIONS_FILE", "").strip()
+        except OSError:
+            pass
+    path = path or os.path.join(os.path.dirname(notes_file) or ".", ".note_suggestions.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {"proposals": {}, "merges": []}
+    ok = isinstance(data, dict)
+    p, m = (data.get("proposals"), data.get("merges")) if ok else (None, None)
+    return {"proposals": {k: v for k, v in p.items() if isinstance(v, dict)} if isinstance(p, dict) else {},
+            "merges": [x for x in m if isinstance(x, dict)] if isinstance(m, list) else []}
+
+
+def open_merges(data, sug):
+    """The suggested merges that can still be accepted: not dismissed, and every
+    note as it was when the suggestion was written."""
+    now = {n["id"]: n["text"] for n in data["notes"] if ns.upgrade(n) and ns.active(n)}
+    return [m for m in sug["merges"]
+            if m.get("id") and m["id"] not in data["merges_dismissed"]
+            and len(m.get("originals") or {}) >= 2
+            and all(now.get(i) == t for i, t in m["originals"].items())]
+
+
+def notes_snapshot(notes_file, settings_dir, env_file=None):
+    sug = suggestions(notes_file, env_file)
+    try:
+        data, error = load_notes(notes_file), None
+    except OSError as exc:
+        data, error = {"notes": [], "handled": {}, "merges_dismissed": []}, exc.strerror
+    # A proposed update of a note that has changed since is hidden until the
+    # investigator has written it again
+    ids = {n["id"] for n in data["notes"] if ns.upgrade(n) and ns.active(n)}
+    proposals = [p for k, p in sug["proposals"].items()
+                 if p.get("useful") and k not in data["handled"]
+                 and (not p.get("updates") or p["updates"] in ids)]
+    write_json(os.path.join(settings_dir, "notes.json"),
+               {"at": now_iso(), "error": error, "notes": [n for n in data["notes"] if ns.upgrade(n)],
+                "handled": sorted(data["handled"]),
+                "proposals": sorted(proposals, key=lambda p: str(p.get("closed_at")), reverse=True),
+                "merges": open_merges(data, sug)})
+
+
+NOTE_KINDS = ("note_add", "note_edit", "note_remove", "note_restore", "proposal_dismiss",
+              "merge_apply", "merge_dismiss")
+
+
+def note_change(req, notes_file, max_notes, env_file=None):
+    """One change of the notes. Returns the result written for the assistant."""
+    def refuse(*errors):
+        return {"ok": False, "errors": list(errors)}
+
+    who = re.sub(r"[^\w.@-]", "?", str(req.get("requested_by", "")))[:128] or "unknown"
+    kind, rid, now = req["kind"], req["id"], now_iso()
+    data = load_notes(notes_file)
+    notes = data["notes"]
+    count = sum(1 for n in notes if ns.upgrade(n) and ns.active(n))
+    note = next((n for n in notes if n.get("id") == str(req.get("note_id", ""))), None)
+    closure = str(req.get("closure") or "")[:200]
+
+    if kind in ("note_add", "note_edit"):
+        text, errors = ns.clean_text(req.get("text"))
+        scope, more = ns.clean_scope(req)
+        errors += more
+        if scope["expires_at"] and not more and scope["expires_at"] <= now:
+            errors.append("the end date has passed")
+        if kind == "note_add" and count >= max_notes:
+            errors.append(f"there are already {max_notes} active notes; remove or merge some first")
+        if kind == "note_edit" and (note is None or note.get("state") != "active"):
+            errors.append("no such note")
         if errors:
-            return {"ok": False, "errors": errors}
-        note = {"id": req["id"], "text": text, "host": host, "created_by": who, "created_at": now,
-                "expires_at": datetime.fromtimestamp(time.time() + days * 86400, timezone.utc)
-                .strftime("%Y-%m-%dT%H:%M:%SZ")}
+            return refuse(*errors)
+    if kind == "note_add":
+        note = {"id": rid, "text": text, **scope, "state": "active", "created_by": who, "created_at": now}
+        if closure:
+            p = suggestions(notes_file, env_file)["proposals"].get(closure) or {}
+            note["source"] = {"case_id": p.get("case_id") or closure.split("@")[0], "title": p.get("title")}
+            data["handled"][closure] = {"note_id": rid, "by": who, "at": now}
         notes.append(note)
-        save_notes(notes_file, notes)
-        print(f"standing note {note['id']} added by {who} (host {host or 'all'}, {days} days)", flush=True)
-        return {"ok": True, "note": note}
-    nid = str(req.get("note_id", ""))
-    if not any(n["id"] == nid for n in notes):
-        return {"ok": False, "errors": ["no such note"]}
-    notes = [n for n in notes if n["id"] != nid]
-    save_notes(notes_file, notes)
-    print(f"standing note {nid} removed by {who}", flush=True)
-    return {"ok": True, "removed": nid}
+        result = {"ok": True, "note": note}
+    elif kind == "note_edit":
+        # The edited note is a new one, so that an ID always means one text
+        new = {**{k: v for k, v in note.items() if k in ("source", "merged_from")},
+               "id": rid, "text": text, **scope, "state": "active",
+               "created_by": note.get("created_by"), "created_at": now, "edited_by": who,
+               "replaces": note["id"]}
+        if closure:
+            p = suggestions(notes_file, env_file)["proposals"].get(closure) or {}
+            new.setdefault("source", {"case_id": p.get("case_id") or closure.split("@")[0],
+                                      "title": p.get("title")})
+            data["handled"][closure] = {"note_id": rid, "by": who, "at": now}
+        note.update({"state": "replaced", "changed_by": who, "changed_at": now, "replaced_by": rid})
+        notes.append(new)
+        result = {"ok": True, "note": new}
+    elif kind == "note_remove":
+        if note is None or note.get("state", "active") != "active":
+            return refuse("no such note")
+        note.update({"state": "removed", "changed_by": who, "changed_at": now})
+        result = {"ok": True, "removed": note["id"]}
+    elif kind == "note_restore":
+        if note is None or note.get("state") not in ("removed", "merged"):
+            return refuse("no such removed or merged note")
+        if count >= max_notes:
+            return refuse(f"there are already {max_notes} active notes; remove or merge some first")
+        note.update({"state": "active", "changed_by": who, "changed_at": now})
+        note.pop("replaced_by", None)
+        result = {"ok": True, "note": note}
+    elif kind == "proposal_dismiss":
+        if not closure:
+            return refuse("no such proposal")
+        data["handled"][closure] = {"dismissed": True, "by": who, "at": now}
+        result = {"ok": True}
+    else:
+        m = next((x for x in open_merges(data, suggestions(notes_file, env_file))
+                  if x["id"] == req.get("merge_id")), None)
+        if m is None:
+            return refuse("this suggestion no longer applies: one of its notes has changed")
+        if kind == "merge_dismiss":
+            data["merges_dismissed"] = (data["merges_dismissed"] + [m["id"]])[-500:]
+            result = {"ok": True}
+        else:
+            olds = [n for n in notes if n.get("id") in m["originals"]]
+            text, errors = ns.clean_text(m.get("text"))
+            scope, more = ns.clean_scope(m)
+            if errors or more:
+                return refuse(*errors, *more)
+            # Checked here too: what is accepted can never reach further
+            if not ns.within(scope, olds):
+                return refuse("the merged note would cover more than the notes it replaces")
+            new = {"id": rid, "text": text, **scope, "state": "active", "created_by": who,
+                   "created_at": now, "merged_from": [n["id"] for n in olds]}
+            for n in olds:
+                n.update({"state": "merged", "changed_by": who, "changed_at": now, "replaced_by": rid})
+            notes.append(new)
+            result = {"ok": True, "note": new}
+    # Closures matter for days only; their markers need not stay for ever
+    data["handled"] = dict(sorted(data["handled"].items(),
+                                  key=lambda kv: str((kv[1] or {}).get("at", "")))[-1000:])
+    save_notes(notes_file, data)
+    print(f"analyst notes: {kind} {req.get('note_id') or req.get('merge_id') or closure or rid} by {who}",
+          flush=True)
+    return result
 
 
 def write_json(path, data):
@@ -365,11 +487,11 @@ def main():
                     write_json(os.path.join(settings_dir, f"{req['id']}.result.json"),
                                {"ok": False, "errors": [f"the file could not be written: {exc.strerror}"]})
                     print(f"settings change {req['id']} failed: {exc}", flush=True)
-            elif req.get("kind") in ("note_add", "note_remove"):
+            elif req.get("kind") in NOTE_KINDS:
                 try:
-                    res = note_change(req, notes_file, settings_dir, max_notes)
+                    res = note_change(req, notes_file, max_notes, env_file)
                 except OSError as exc:
-                    res = {"ok": False, "errors": [f"the notes file could not be written: {exc.strerror}"]}
+                    res = {"ok": False, "errors": [f"the notes could not be changed: {exc.strerror}"]}
                 write_json(os.path.join(settings_dir, f"{req['id']}.result.json"), res)
             elif req.get("kind") != "export":
                 raise ValueError("unknown kind")
@@ -381,7 +503,7 @@ def main():
             except FileNotFoundError:
                 pass
         snapshot(env_file, settings_dir, by_key)
-        notes_snapshot(notes_file, settings_dir)
+        notes_snapshot(notes_file, settings_dir, env_file)
         chat_model_snapshot(env_file, settings_dir)
     # results older than a day are no longer read
     for n in os.listdir(settings_dir):

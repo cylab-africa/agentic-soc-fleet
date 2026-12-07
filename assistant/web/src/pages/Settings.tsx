@@ -64,7 +64,7 @@ export default function SettingsPage() {
       <Section title="Investigator settings" actions={<a className="button-link" href="#/run">Test the configuration</a>}>
         <p className="muted small">
           The SIEM AI investigator's settings{data.env_file ? <> in <span className="mono">{data.env_file}</span></> : null},
-          grouped by category. Unset settings show their defaults. Changes take effect on the next run (the hourly job, or
+          grouped by category. Unset settings show their defaults. Changes take effect on the next run (a scheduled one, or
           Run analysis). Chat follows the model settings from its next question.
           {data.snapshot_at && <> Read <Time value={data.snapshot_at} />{data.modified && <>, file last changed <Time value={data.modified} /></>}.</>}
         </p>

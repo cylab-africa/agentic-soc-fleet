@@ -28,8 +28,11 @@ Usage:
   python3 investigate.py --host <host.name> [--since 2026-11-24T00:00:00Z]
   python3 investigate.py --setup            # one-time data stream creation
 
-Cron (hourly, in the same job, after correlate.py):
-  0 * * * * /usr/bin/python3 /opt/siem_ai_investigator/correlate.py >> /var/log/correlate.log 2>&1; /usr/bin/python3 /opt/siem_ai_investigator/investigate.py >> /var/log/investigate.log 2>&1
+Reports wait in a queue (work_queue.py) and are investigated most urgent
+first, one at a time. Cron runs the two scripts on their own schedules, so an
+urgent report does not wait for triage of the other hosts to finish:
+  0 * * * * /usr/bin/python3 /opt/siem_ai_investigator/correlate.py >> /var/log/correlate.log 2>&1
+  */5 * * * * /usr/bin/python3 /opt/siem_ai_investigator/investigate.py >> /var/log/investigate.log 2>&1
 """
 
 import argparse
@@ -51,7 +54,7 @@ from siem_common import (
     configure_logging, elapsed, env_bool, env_int, env_list, es, esql, field_types,
     fmt_ts, KibanaError, kibana, kibana_app_url, load_json, log, waiting,
     INTEGRATION_IGNORE_RULES, ignored_name, detection_name, promotion_rule,
-    STANDING_NOTE_RULES, render_standing_notes, shown_standing_notes, standing_notes_for,
+    ANALYST_NOTE_RULES, NOTES_TEXT_MAPPING, applied_notes, notes_for, render_notes, reset_notes,
     DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, deployment_role, render_deployment_context,
     usable_ip,
     FLEET_HOST_CONTEXT, HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, TI_LOG_MAPPING,
@@ -59,10 +62,10 @@ from siem_common import (
     render_ti, ti_block_ips, ti_block_names, ti_enabled, ti_log, ti_log_position, ti_lookup,
     ti_providers,
     ANALYST_IGNORE_USERS, ANALYST_NOTE_DAYS, ANALYST_NOTES_FILE, analyst_notes_for, load_analyst_notes,
-    render_analyst_notes,
     memory_append, memory_context, one_line, parse_ts, save_json, set_api_key,
-    setup_stream, single_instance, utcnow, with_retries, write_doc,
+    setup_stream, single_instance, try_lock, utcnow, with_retries, write_doc,
 )
+from work_queue import Queue, stamp, unstamp
 
 # ---------------------------------------------------------------- Settings
 
@@ -72,12 +75,24 @@ MIN_CONFIDENCE = env_list("INVESTIGATE_MIN_CONFIDENCE", "high")
 INVESTIGATE_INCONCLUSIVE = env_bool("INVESTIGATE_INCONCLUSIVE", True)
 LOOKBACK_HOURS = env_int("INVESTIGATE_LOOKBACK_HOURS", 24)
 COOLDOWN_HOURS = env_int("INVESTIGATE_COOLDOWN_HOURS", 6, minimum=0)
-MAX_PER_RUN = env_int("MAX_INVESTIGATIONS_PER_RUN", 3)
-# No new investigation starts once the next one would likely end after this
-# many minutes of the run, so a busy hour does not overlap the next cron run
+# The waiting reports, and the copy of their status the SIEM AI Assistant shows
+QUEUE_FILE = os.getenv("INVESTIGATE_QUEUE_FILE") or os.path.join(
+    SCRIPT_DIR, ".investigate_queue.db")
+QUEUE_STATUS_FILE = os.getenv("INVESTIGATE_QUEUE_STATUS_FILE") or os.path.join(
+    SCRIPT_DIR, ".investigate_queue.json")
+# Scheduled investigations per hour. An analyst's request does not count.
+# MAX_INVESTIGATIONS_PER_RUN is the name of this setting before v0.2.7, when
+# investigations ran once an hour.
+MAX_PER_HOUR = env_int("MAX_INVESTIGATIONS_PER_HOUR",
+                       env_int("MAX_INVESTIGATIONS_PER_RUN", 3))
+# Priority points a waiting report gains per hour (see work_queue.py)
+QUEUE_AGING = env_int("INVESTIGATE_QUEUE_AGING", 2, minimum=0)
+# No new investigation starts after this many minutes of one run
 RUN_MINUTES = env_int("INVESTIGATE_RUN_MINUTES", 45)
-# Reports deferred by the cooldown wait at most this long
+# A waiting report is dropped after this long
 DEFER_MAX_HOURS = env_int("INVESTIGATE_DEFER_MAX_HOURS", 72)
+# Analyst closures are read from Kibana at most this often
+SYNC_MINUTES = 15
 # Runs in which a report whose investigation failed (model_error) is tried again
 RETRY_RUNS = env_int("INVESTIGATE_RETRY_RUNS", 3)
 
@@ -1113,12 +1128,13 @@ TOOLS["finish_investigation"] = {
                                 "description": "Containment, eradication and "
                                                "follow-up steps for the analyst."},
         "analyst_note_assessment": {"type": "string", "description": "Required when "
-                                    "the seed has analyst_decisions or standing_notes: "
-                                    "whether this is the activity the analyst closed or a "
-                                    "note describes, and, if your verdict differs from "
-                                    "theirs, the evidence for the difference. At most four "
-                                    "sentences, citing query IDs. Leave it out when the seed "
-                                    "has neither."},
+                                    "the seed has analyst_notes: whether this is the "
+                                    "activity a note describes, and, if your verdict differs "
+                                    "from the note's, the evidence for the difference. At most "
+                                    "four sentences, citing query IDs. Leave it out otherwise."},
+        "notes_applied": {"type": "array", "items": {"type": "string"},
+                          "description": "The tags (such as N1) of the analyst notes the "
+                                         "verdict rests on. Empty when none."},
     }, "required": ["verdict", "confidence", "severity", "title", "summary"]},
 }
 CONTROL_TOOLS = ["update_case_file", "finish_investigation"]
@@ -1506,7 +1522,7 @@ PROMOTION_RULE_ESQL = ('TO_LOWER(kibana.alert.rule.name) IN ("endpoint security"
                        '"endpoint security (elastic defend)") OR '
                        'ENDS_WITH(TO_LOWER(kibana.alert.rule.name), "external alerts")')
 
-_NOTE_IDS = {}   # host -> IDs of the standing notes given to the model
+_SEED_NOTES = {}  # host -> the analyst notes given to the model
 _ROLES = {}      # host -> its role in the SOC's deployment context, if any
 
 
@@ -1555,13 +1571,11 @@ def build_seed(report, alerts):
             len(names) - len(seed["correlation"]["rule_names"]))
     # Only when there is one, so an empty entry does not invite the model to
     # reason about missing closures
-    notes = analyst_notes_for(report["host"])
+    notes = notes_for(report["host"], report.get("host_ips") or (),
+                      names + values("rule_name", "source_rule", limit=200))
+    _SEED_NOTES[report["host"]] = notes
     if notes:
-        seed["analyst_decisions"] = render_analyst_notes(notes)
-    standing = standing_notes_for(report["host"], report.get("host_ips") or ())
-    _NOTE_IDS[report["host"]] = [n["id"] for n in shown_standing_notes(standing)]
-    if standing:
-        seed["standing_notes"] = render_standing_notes(standing)
+        seed["analyst_notes"] = render_notes(notes)
     if DEPLOYMENT_CONTEXT:
         ips = report.get("host_ips") or ()
         seed["deployment_context"] = render_deployment_context(report["host"], ips,
@@ -1618,26 +1632,13 @@ Method:
 - Call finish_investigation when every question is answered or
   unanswerable, or when more queries are unlikely to change the verdict.
 
-Analyst decisions: seed.analyst_decisions, present only when there are
-any, lists cases on this host that a
-human analyst closed recently, with their comments, for example an
-authorized penetration test or a known false positive. An analyst's
-conclusion outranks earlier AI verdicts in the memory section. Check
-whether the current activity is the activity they described (the same
-tools, accounts, addresses, purpose and period). If it is, follow their
-conclusion. Reach a different verdict only when the evidence shows
-activity the closure does not cover, and explain why in
-analyst_note_assessment. The absence of an analyst decision is not
-evidence either way: most activity is never reviewed by an analyst.
-Judge activity that no decision covers on the data alone, and never
-cite a missing closure as a reason for or against any verdict.
-
 """ + (("Known noise: the operator configured these integration alert names as known\n"
        "noise (INTEGRATION_IGNORE_RULES): " + "; ".join(INTEGRATION_IGNORE_RULES) + ".\n"
        "Do not investigate alerts that match them; tool results leave them out.\n"
        "Their presence or absence is not evidence either way.\n\n")
-      if INTEGRATION_IGNORE_RULES else "") + """Standing notes: seed.standing_notes, present only when there are any.
-""" + STANDING_NOTE_RULES + ("""
+      if INTEGRATION_IGNORE_RULES else "") + """Analyst notes: seed.analyst_notes, present only when there are any. Assess them
+in analyst_note_assessment.
+""" + ANALYST_NOTE_RULES + ("""
 
 Deployment context: seed.deployment_context.
 """ + DEPLOYMENT_CONTEXT_RULES if DEPLOYMENT_CONTEXT else "") + ("""
@@ -1901,6 +1902,8 @@ def finalize(ctx, final, status):
     final["memory_note"] = trim_text(final.get("memory_note") or "", 600)
     final["analyst_note_assessment"] = trim_text(final.get("analyst_note_assessment") or "",
                                                  1200)
+    final["notes_applied"] = applied_notes(final.get("notes_applied"),
+                                           _SEED_NOTES.get(ctx.host) or [])
     final["recommended_actions"] = [one_line(x, 300) for x in
                                     (final.get("recommended_actions") or [])[:15]]
     # Indicators must appear verbatim in a tool result or the seed
@@ -1968,17 +1971,10 @@ def render_markdown(ctx, final, status, held=False):
             f"{q}, which failed ({failed[q]})" for q in cited)
             + ". Those queries returned no data, so statements resting on them are "
               "unverified.", ""]
-    closures = ctx.seed.get("analyst_decisions", "none") != "none"
-    standing = bool(ctx.seed.get("standing_notes"))
-    if closures or standing:
-        lines += ["### Analyst decisions"]
-        if closures:
-            lines.append("An analyst closed an earlier case for this host within "
-                         f"{ANALYST_NOTE_DAYS} days (see that case for their comments).")
-        if standing:
-            lines += ["Standing notes given to the model:", ctx.seed["standing_notes"]]
-        lines += [final.get("analyst_note_assessment")
-                  or "_The model did not relate this activity to the analyst's context._", ""]
+    if ctx.seed.get("analyst_notes"):
+        lines += ["### Analyst notes", "Given to the model:", "", ctx.seed["analyst_notes"], "",
+                  final.get("analyst_note_assessment")
+                  or "_The model did not relate this activity to the analysts' notes._", ""]
     role = _ROLES.get(ctx.host)
     if role:
         what = {"orchestrator": "the SOC orchestrator",
@@ -2053,6 +2049,7 @@ INDEX_MAPPINGS = {
         "@timestamp": {"type": "date"},
         "host": {"properties": {"name": {"type": "keyword"}}},
         "correlation_report_id": {"type": "keyword"},
+        "correlation_report_ids": {"type": "keyword"},
         "status": {"type": "keyword"},
         "verdict": {"type": "keyword"},
         "confidence": {"type": "keyword"},
@@ -2093,6 +2090,8 @@ INDEX_MAPPINGS = {
         "host_context": HOST_CONTEXT_MAPPING,
         "ti_lookups": TI_LOG_MAPPING,
         "standing_note_ids": {"type": "keyword"},
+        "notes_applied": {"type": "keyword"},
+        "analyst_notes_text": NOTES_TEXT_MAPPING,
     },
 }
 
@@ -2255,7 +2254,7 @@ def publish_case(ctx, final, markdown, alerts, status="complete", open_case=_LOO
     if not CASES_ENABLED:
         return {"action": "disabled"}
     if status == "model_error":
-        # Nothing was learned. The report is saved, and run_auto tries the
+        # Nothing was learned. The report is saved, and run_queue tries the
         # correlation report again in later runs (INVESTIGATE_RETRY_RUNS)
         return {"action": "skipped"}
     qualifies = new_case_qualifies(ctx, final)
@@ -2462,11 +2461,17 @@ def save_investigation(ctx, final, status, alerts, report=None):
         "@timestamp": utcnow().isoformat(),
         "host": {"name": ctx.host},
         "correlation_report_id": ctx.seed.get("correlation_report_id"),
+        # Every report this investigation covered (several, for a host whose
+        # reports waited in the queue together)
+        "correlation_report_ids": (report or {}).get("merged_ids")
+        or [i for i in [ctx.seed.get("correlation_report_id")] if i],
         "first_alert": ctx.seed.get("first_alert"), "last_alert": ctx.seed.get("last_alert"),
         "analyst_note_assessment": final.get("analyst_note_assessment") or None,
         "host_context": host_context_doc(host_context(ctx.host)) if FLEET_HOST_CONTEXT else None,
         "ti_lookups": ti_log(ctx.ti_from) or None,
-        "standing_note_ids": _NOTE_IDS.get(ctx.host) or None,
+        "standing_note_ids": [n["id"] for n in _SEED_NOTES.get(ctx.host) or []] or None,
+        "notes_applied": final.get("notes_applied") or None,
+        "analyst_notes_text": ctx.seed.get("analyst_notes"),
         "status": status,
         "verdict": final["verdict"], "confidence": final.get("confidence"),
         "severity": final["severity"],
@@ -2542,7 +2547,8 @@ def remember(ctx, final, status, doc, case):
 REPORT_FIELDS = ["@timestamp", "host.name", "host.ip", "first_alert", "last_alert",
                  "alert_ids", "rule_names", "summary", "mitre_tactics", "confidence",
                  "verdict", "is_correlated", "alert_sources", "integration_alerts",
-                 "integration_datasets", "integration_hosts"]
+                 "integration_datasets", "integration_hosts",
+                 "max_severity", "host_context.criticality"]
 
 
 def unify(index, fields):
@@ -2578,6 +2584,8 @@ def report_from_row(row):
             "integration_alerts": row.get("integration_alerts") or 0,
             "integration_datasets": as_list(row.get("integration_datasets")),
             "integration_hosts": as_list(row.get("integration_hosts")),
+            "max_severity": row.get("max_severity"),
+            "criticality": row.get("host_context.criticality"),
             "timestamp": row.get("@timestamp")}
 
 
@@ -2609,30 +2617,38 @@ def qualify_clause(p):
     return f'status == "ok" AND ({" OR ".join(rules)})', rules
 
 
-def new_reports(since, seen_ids):
+def new_reports(since):
+    """Qualifying correlation reports since `since`, oldest first."""
     p = Params()
     where = [f"@timestamp >= TO_DATETIME({p.add(fmt_ts(since))})", qualify_clause(p)[0]]
-    if seen_ids:
-        where.append(f"NOT (_id IN ({', '.join(p.add(i) for i in seen_ids)}))")
     rows = esql(f"FROM {CORRELATION_INDEX} METADATA _id"
                 f"{unify(CORRELATION_INDEX, REPORT_FILTER_FIELDS)} | WHERE {' AND '.join(where)} "
-                f"| KEEP _id, {report_keep()} | SORT @timestamp ASC "
-                f"| LIMIT {max(MAX_PER_RUN * 5, 50)}", p.items)
+                f"| KEEP _id, {report_keep()} | SORT @timestamp ASC | LIMIT 1000", p.items)
     return [report_from_row(r) for r in rows]
 
 
-def recently_investigated(host):
+def cooldown_until(q, host):
+    """When a host investigated within INVESTIGATE_COOLDOWN_HOURS may be
+    investigated again, or None."""
     if COOLDOWN_HOURS == 0:
-        return False
+        return None
+    times = []
+    # The queue knows at once; the index also holds --host investigations
+    last = q.last_done(host)
+    if last:
+        times.append(last)
     p = Params()
     try:
         rows = esql(f"FROM {INVESTIGATION_INDEX}{unify(INVESTIGATION_INDEX, ['host.name', 'status'])}"
                     f" | WHERE host.name == {p.add(host)} AND "
                     f"@timestamp >= TO_DATETIME({p.add(fmt_ts(utcnow() - timedelta(hours=COOLDOWN_HOURS)))}) "
-                    'AND status == "complete" | STATS n = COUNT(*)', p.items)
+                    'AND status == "complete" | STATS last = MAX(@timestamp)', p.items)
+        if rows and rows[0].get("last"):
+            times.append(parse_ts(rows[0]["last"]))
     except RuntimeError:
-        return False
-    return bool(rows and rows[0]["n"])
+        pass
+    until = max(times) + timedelta(hours=COOLDOWN_HOURS) if times else None
+    return until if until and until > utcnow() else None
 
 
 def host_telemetry(host, start, end):
@@ -2692,8 +2708,7 @@ def report_comment(report, reason):
     arrive while the host's case is still being worked."""
     rules = report.get("rule_names") or []
     lines = [f"### Later correlation report ({report.get('timestamp')})", "",
-             f"{reason} The report was added to this case instead of starting a new "
-             "investigation.", "",
+             f"{reason}", "",
              f"**Correlation verdict:** {(report.get('verdict') or 'not recorded').replace('_', ' ')}"
              f" | **Confidence:** {report.get('confidence') or 'not given'}"
              f" | **Report ID:** {report.get('id')}",
@@ -2703,18 +2718,6 @@ def report_comment(report, reason):
              "### Summary", report.get("summary") or "No summary.", "",
              f"_Added {SCRIPT_MARK}._"]
     return "\n".join(lines)[:29500]
-
-
-def add_report_to_case(case, report, reason):
-    alerts = fetch_alerts(ids=report["alert_ids"]) if report.get("alert_ids") else []
-    ctx = SimpleNamespace(host=report["host"])
-    copies = alert_copies(ctx, alerts, report)
-    kibana("POST", f"/api/cases/{case['id']}/comments",
-           json={"type": "user", "owner": CASE_OWNER, "comment": report_comment(report, reason)})
-    if CASES_ATTACH_ALERTS:
-        attach_alerts(case["id"], alerts + copies)
-    log.info("%s: report %s added to case %s (%s)", report["host"], report["id"], case["id"],
-             reason.rstrip("."))
 
 
 # ---------------------------------------------------------------- Case on request
@@ -3051,6 +3054,7 @@ def merge_reports(reports):
     base = dict(max(reports, key=lambda r: parse_ts(r["timestamp"])))
     ids = list(dict.fromkeys(i for r in reports for i in r.get("alert_ids") or []))
     base["alert_ids"] = ids[:500]
+    base["merged_ids"] = [r["id"] for r in reports]
     firsts = [r["first_alert"] for r in reports if r.get("first_alert")]
     lasts = [r["last_alert"] for r in reports if r.get("last_alert")]
     base["first_alert"] = min(firsts, key=parse_ts) if firsts else None
@@ -3062,169 +3066,230 @@ def merge_reports(reports):
     return base
 
 
-def run_auto():
+# ---------------------------------------------------------------- Queue
+
+def open_queue():
+    return Queue(QUEUE_FILE, QUEUE_AGING)
+
+
+def save_queue_status(q):
+    try:
+        save_json(QUEUE_STATUS_FILE, {**q.snapshot(), "max_per_hour": MAX_PER_HOUR,
+                                      "cooldown_hours": COOLDOWN_HOURS})
+    except OSError as exc:
+        log.warning("Could not write %s: %s", QUEUE_STATUS_FILE, exc)
+
+
+def import_old_state(q):
+    """The checkpoint and deferred reports of a version before the queue, once."""
+    if q.get("checkpoint") or not os.path.exists(STATE_FILE):
+        return
     state = load_json(STATE_FILE)
-    started = time.monotonic()
-    floor = utcnow() - timedelta(hours=LOOKBACK_HOURS)
-    since, seen = floor, []
     if state.get("last_timestamp"):
-        checkpoint = parse_ts(state["last_timestamp"])
-        if checkpoint >= floor:
-            since, seen = checkpoint, state.get("ids_at_last_timestamp", [])
-        else:
+        ts = stamp(parse_ts(state["last_timestamp"]))
+        q.set("checkpoint", ts)
+        q.set("start", ts)      # nothing at or before it is picked up again
+        q.set("start_ids", json.dumps(state.get("ids_at_last_timestamp", [])))
+    for e in state.get("deferred", []):
+        try:
+            report = get_report(e["id"])
+        except SystemExit:
+            continue            # deleted since
+        q.add(report, not_before=cooldown_until(q, report["host"]),
+              attempts=e.get("attempts", 0), queued_at=parse_ts(e["deferred_at"]))
+    log.info("Imported the checkpoint and %d deferred reports into the investigation queue",
+             len(state.get("deferred", [])))
+
+
+def feed_queue(q):
+    """Add the qualifying correlation reports written since the last look."""
+    floor = utcnow() - timedelta(hours=LOOKBACK_HOURS)
+    since = floor
+    if q.get("checkpoint"):
+        checkpoint = unstamp(q.get("checkpoint"))
+        if checkpoint < floor:
             missed = count_reports(checkpoint, floor)
             if missed:
                 log.warning("%d qualifying correlation reports between %s and %s are older "
-                            "than INVESTIGATE_LOOKBACK_HOURS (%d) and were skipped. Raise "
-                            "MAX_INVESTIGATIONS_PER_RUN or INVESTIGATE_LOOKBACK_HOURS if this "
-                            "recurs.", missed, fmt_ts(checkpoint), fmt_ts(floor),
-                            LOOKBACK_HOURS)
-
-    # Reports deferred by the cooldown in earlier runs come first
-    deferred, expired, attempts = [], 0, {}
-    for entry in state.get("deferred", []):
-        attempts[entry["id"]] = entry.get("attempts", 0)
-        if parse_ts(entry["deferred_at"]) < utcnow() - timedelta(hours=DEFER_MAX_HOURS):
-            expired += 1
-            continue
-        try:
-            deferred.append(get_report(entry["id"]))
-        except SystemExit:
-            continue                       # report deleted since
-    if expired:
-        log.warning("%d deferred reports waited longer than INVESTIGATE_DEFER_MAX_HOURS "
-                    "(%d) and were dropped", expired, DEFER_MAX_HOURS)
-    reports = new_reports(since, seen)
-    sync_analyst_notes()
-    queue = [(r, True) for r in deferred] + [(r, False) for r in reports]
-    if queue:
-        log.info("Investigation run: %d qualifying correlation reports since %s and %d "
-                 "deferred, up to %d investigations this run (model %s via %s; budget per "
-                 "investigation: %d steps, %d queries, %d tokens)", len(reports),
-                 fmt_ts(since), len(deferred), MAX_PER_RUN, MODEL, LLM_BACKEND, MAX_STEPS,
-                 MAX_TOOL_CALLS, TOKEN_BUDGET)
-    if queue:
-        # A wrong model name, key or URL, or a model without tool calling,
-        # fails here, before any report is used up
-        problem = model_check(tools=True, attempts=1 + MODEL_RETRIES)
-        if problem:
-            log.error("Model check failed: %s. No report was investigated and the checkpoint "
-                      "was not moved, so the next run investigates them. Check LLM_BACKEND, "
-                      "LLM_MODEL, LLM_API_KEY and LLM_URL in .env.", problem)
-            return 1
-    done, skipped, results, hosts_done = 0, 0, [], set()
-    still_deferred = {r["id"]: r for r in deferred}
-    durations = []
-    covered = 0
-    for index, (report, was_deferred) in enumerate(queue):
-        host = report["host"]
-        noise = only_known_noise(report)
-        note = None if noise else covering_closure(report)
-        busy = not (note or noise) and (host in hosts_done or recently_investigated(host))
-        if noise:
-            try:
-                record_known_noise(report)
-            except RuntimeError as exc:
-                log.warning("%s: report %s could not be recorded: %s", host, report["id"],
-                            one_line(exc, 300))
-            still_deferred.pop(report["id"], None)
-            skipped += 1
-        elif note:
-            try:
-                record_covered(report, note)
-                covered += 1
-                still_deferred.pop(report["id"], None)
-            except RuntimeError as exc:
-                log.warning("%s: report %s could not be recorded as covered by an analyst "
-                            "closure, tried again next run: %s", host, report["id"],
-                            one_line(exc, 300))
-                still_deferred[report["id"]] = report
-        elif not busy:
-            if done >= MAX_PER_RUN:
-                log.info("Reached MAX_INVESTIGATIONS_PER_RUN (%d). The remaining reports "
-                         "wait for the next run.", MAX_PER_RUN)
-                break
-            minutes = (time.monotonic() - started) / 60
-            expected = (sum(durations) / len(durations) / 60) if durations else 0
-            if done and minutes + expected > RUN_MINUTES:
-                log.info("Stopping after %.0f minutes (INVESTIGATE_RUN_MINUTES %d). The "
-                         "remaining reports wait for the next run.", minutes, RUN_MINUTES)
-                break
-            # Fold in every other waiting report for this host
-            group = [report] + [r for r in list(still_deferred.values())
-                                if r["host"] == host and r["id"] != report["id"]]
-            t0 = time.monotonic()
-            try:
-                doc = investigate_report(merge_reports(group) if len(group) > 1 else report,
-                                         f"[{done + 1}/{MAX_PER_RUN}] ")
-            except RuntimeError as exc:
-                # An Elasticsearch or Kibana failure for one report, such as a
-                # timeout, must not end the run: count it as a failed attempt
-                log.warning("%s: report %s could not be investigated: %s", host, report["id"],
-                            one_line(exc, 300))
-                doc = None
-            durations.append(time.monotonic() - t0)
-            for r in group:
-                still_deferred.pop(r["id"], None)
-            if doc is None or doc.get("status") == "model_error":
-                for r in group:
-                    attempts[r["id"]] = attempts.get(r["id"], 0) + 1
-                    if attempts[r["id"]] <= RETRY_RUNS:
-                        still_deferred[r["id"]] = r
-                if all(attempts[r["id"]] <= RETRY_RUNS for r in group):
-                    log.warning("%s: investigation failed; it is tried again in the next run "
-                                "(retry %d of %d, INVESTIGATE_RETRY_RUNS)", host,
-                                max(attempts[r["id"]] for r in group), RETRY_RUNS)
-                else:
-                    log.warning("%s: investigation failed in %d runs; giving up on report %s",
-                                host, RETRY_RUNS + 1, report["id"])
-            if doc is not None:
-                results.append(doc)
-            hosts_done.add(host)
-            done += 1
+                            "than INVESTIGATE_LOOKBACK_HOURS (%d) and were skipped.", missed,
+                            fmt_ts(checkpoint), fmt_ts(floor), LOOKBACK_HOURS)
         else:
-            reason = (f"This host was investigated within the last {COOLDOWN_HOURS} hours."
-                      if host not in hosts_done else "This host was investigated in this run.")
-            case = None
-            if CASES_ENABLED:
-                try:
-                    case = find_recent_case(host)
-                    if case:
-                        add_report_to_case(case, report, reason)
-                except RuntimeError as exc:
-                    log.warning("%s: could not add report %s to a case: %s", host,
-                                report["id"], str(exc)[:300])
-                    case = None
-            if case:
-                still_deferred.pop(report["id"], None)
-            else:
-                if report["id"] not in still_deferred:
-                    log.info("Deferring %s (report %s): %s It is investigated once the "
-                             "cooldown ends.", host, report["id"], reason)
-                still_deferred[report["id"]] = report
+            # Some minutes back, for reports indexed late; known ones are ignored
+            since = max(floor, checkpoint - timedelta(minutes=10))
+    start = unstamp(q.get("start")) if q.get("start") else None
+    if start:
+        since = max(since, start)
+    skip = set(json.loads(q.get("start_ids") or "[]"))
+    newest, added = None, []
+    for r in new_reports(since):
+        newest = r["timestamp"]
+        if not r["host"] or r["id"] in skip or q.known(r["id"]):
+            continue
+        until = cooldown_until(q, r["host"])
+        how = q.add(r, not_before=until)
+        log.info("%s: report %s (%s%s) %s%s", r["host"], r["id"], r.get("verdict") or "correlated",
+                 f", {r['confidence']}" if r.get("confidence") else "",
+                 "joins the host's waiting reports" if how == "merged" else "queued",
+                 f"; the host was investigated recently, so it waits until {fmt_ts(until)}"
+                 if until and how == "queued" and not q.host_ready(r["host"]) else "")
+        added.append(r)
+    if newest:
+        q.set("checkpoint", stamp(parse_ts(newest)))
+    return added
+
+
+def settle_entry(q, entry):
+    """The entry's reports that still need an investigation. Known noise, and
+    reports an analyst's closure already covers, are recorded instead."""
+    keep, covered, skipped = [], 0, 0
+    for r in q.reports(entry["id"]):
+        if entry["requested_by"]:
+            keep.append(r)
+            continue
+        if only_known_noise(r):
+            record_known_noise(r)
+            q.settle(r["id"])
             skipped += 1
-        if not was_deferred:
-            # Advance after each new report, so a crash does not repeat finished work
-            ts = report["timestamp"]
-            seen = (seen + [report["id"]]) if state.get("last_timestamp") == ts else [report["id"]]
-            state.update(last_timestamp=ts, ids_at_last_timestamp=seen)
-        save_deferred(state, still_deferred, attempts)
-    save_deferred(state, still_deferred, attempts)
-    if not queue:
-        log.info("No new correlation reports qualify for investigation")
-    else:
+            continue
+        note = covering_closure(r)
+        if note:
+            record_covered(r, note)
+            q.settle(r["id"])
+            covered += 1
+        else:
+            keep.append(r)
+    return keep, covered, skipped
+
+
+def run_queue(q, requested_only=False):
+    """Investigate what is waiting, most urgent first. New reports are added
+    between investigations, so an urgent one goes next. Returns an exit code."""
+    global ON_DEMAND
+    started = time.monotonic()
+    for host in q.recover(1 + RETRY_RUNS):
+        log.warning("%s: its investigation was cut short by the end of an earlier run", host)
+    import_old_state(q)
+    results, skipped, covered, checked, capped, problem_code = [], 0, 0, False, False, 0
+    synced_now = False
+    while True:
+        if not requested_only:
+            feed_queue(q)
+            for e in q.expire(DEFER_MAX_HOURS):
+                log.warning("%s: waited longer than INVESTIGATE_DEFER_MAX_HOURS (%d) for an "
+                            "investigation and was dropped from the queue", e["host"],
+                            DEFER_MAX_HOURS)
+        save_queue_status(q)
+        ready = q.ready(requested_only)
+        synced = q.get("synced")
+        if not synced or unstamp(synced) < utcnow() - timedelta(minutes=SYNC_MINUTES) \
+                or (ready and not synced_now):
+            sync_analyst_notes()
+            q.set("synced", stamp(utcnow()))
+            synced_now = True
+        if q.started_since(utcnow() - timedelta(hours=1)) >= MAX_PER_HOUR:
+            held = [e for e in ready if not e["requested_by"]]
+            if held and not capped:
+                log.info("Reached MAX_INVESTIGATIONS_PER_HOUR (%d); %d waiting", MAX_PER_HOUR,
+                         len(held))
+                capped = True
+            ready = [e for e in ready if e["requested_by"]]
+        if not ready:
+            break
+        if (time.monotonic() - started) / 60 > RUN_MINUTES:
+            log.info("Stopping after INVESTIGATE_RUN_MINUTES (%d); the next run goes on",
+                     RUN_MINUTES)
+            break
+        entry = ready[0]
+        host = entry["host"]
+        reset_notes()       # a note added during the last investigation counts now
+        try:
+            reports, c, n = settle_entry(q, entry)
+            covered, skipped = covered + c, skipped + n
+        except RuntimeError as exc:
+            log.warning("%s: could not record a report that needs no investigation, tried "
+                        "again in 15 minutes: %s", host, one_line(exc, 300))
+            q.start(entry["id"])
+            if entry["attempts"] + 1 > RETRY_RUNS:
+                q.finish(entry["id"], "failed", one_line(exc, 200))
+            else:
+                q.retry(entry["id"], utcnow() + timedelta(minutes=15), one_line(exc, 200))
+            continue
+        if not reports:
+            q.finish(entry["id"], "skipped", "known noise, or covered by an analyst's closure")
+            continue
+        if not checked:
+            # A wrong model name, key or URL, or a model without tool calling,
+            # fails here, before any report is used up
+            problem = model_check(tools=True, attempts=1 + MODEL_RETRIES)
+            if problem:
+                log.error("Model check failed: %s. Nothing was investigated; the queue keeps "
+                          "its reports for the next run. Check LLM_BACKEND, LLM_MODEL, "
+                          "LLM_API_KEY and LLM_URL in .env.", problem)
+                problem_code = 1
+                break
+            checked = True
+            log.info("Investigation run: %d hosts ready, at most %d investigations an hour "
+                     "(model %s via %s; budget per investigation: %d steps, %d queries, %d "
+                     "tokens)", len(ready), MAX_PER_HOUR, MODEL, LLM_BACKEND, MAX_STEPS,
+                     MAX_TOOL_CALLS, TOKEN_BUDGET)
+        # An analyst's request is investigated, and opens a case, even when a
+        # closure covers it; the model still sees the analyst's decisions
+        ON_DEMAND = bool(entry["requested_by"])
+        q.start(entry["id"])
+        save_queue_status(q)
+        error = None
+        try:
+            doc = investigate_report(merge_reports(reports),
+                                     f"[requested by {entry['requested_by']}] " if ON_DEMAND else "")
+        except RuntimeError as exc:
+            # One report's Elasticsearch or Kibana failure must not end the run
+            doc, error = None, one_line(exc, 300)
+            log.warning("%s: could not be investigated: %s", host, error)
+        finally:
+            ON_DEMAND = False
+        if doc is None or doc.get("status") == "model_error":
+            attempts = entry["attempts"] + 1
+            if attempts <= RETRY_RUNS:
+                q.retry(entry["id"], utcnow() + timedelta(minutes=30 * attempts),
+                        error or "model error")
+                log.warning("%s: investigation failed; tried again in %d minutes (retry %d of "
+                            "%d, INVESTIGATE_RETRY_RUNS)", host, 30 * attempts, attempts,
+                            RETRY_RUNS)
+            else:
+                q.finish(entry["id"], "failed", error or "model error")
+                log.warning("%s: investigation failed %d times; giving up", host, attempts)
+        else:
+            q.finish(entry["id"])
+        if doc is not None:
+            results.append(doc)
+    q.prune()
+    save_queue_status(q)
+    if synced_now and not requested_only and not problem_code:
+        import note_suggest
+        note_suggest.update()
+    if results or skipped or covered:
         log_summary(started, results, skipped, covered)
+    elif not problem_code:
+        log.debug("Nothing is ready to investigate (%d waiting)", len(q.waiting()))
+    return problem_code
 
 
-def save_deferred(state, deferred, attempts=None):
-    old = {e["id"]: e for e in state.get("deferred", [])}
-    now = utcnow().isoformat()
-    state["deferred"] = [{"id": i, "host": r["host"],
-                          "deferred_at": old.get(i, {}).get("deferred_at", now),
-                          "attempts": (attempts or {}).get(i, 0)}
-                         for i, r in deferred.items()]
-    state["last_run"] = now
-    save_json(STATE_FILE, state)
+def investigate_on_request(doc_id, requested_by):
+    """An analyst's report, ahead of everything waiting. When an investigation
+    is in progress, its run takes this one next."""
+    q = open_queue()
+    report = get_report(doc_id)
+    q.add(report, requested_by=requested_by)
+    with try_lock(f"{STATE_FILE}.lock") as got:
+        if not got:
+            log.info("%s: %s is first in the queue and starts when that one ends",
+                     QUEUED_MARK, report["host"])
+            return 0
+        return run_queue(q, requested_only=True)
+
+
+# pipeline_runner.py looks for this in a requested run's output
+QUEUED_MARK = "An investigation is in progress"
 
 
 def log_summary(started, results, skipped=0, covered=0):
@@ -3251,7 +3316,7 @@ def main():
                        help="open a Kibana case for a saved investigation that opened none "
                             "(for example one held back by a recent analyst closure)")
     parser.add_argument("--requested-by", metavar="USER",
-                        help="with --open-case: the analyst who asked (recorded on the case)")
+                        help="with --open-case or --report: the analyst who asked")
     parser.add_argument("--since", help="with --host: alert window start (ISO 8601 UTC)")
     add_output_flags(parser)
     args = parser.parse_args()
@@ -3278,17 +3343,19 @@ def main():
         if args.open_case:
             open_case_on_request(args.open_case, args.requested_by or own_username())
             return
-        with single_instance(f"{STATE_FILE}.lock"):
+        if args.report:
+            code = investigate_on_request(args.report, args.requested_by or own_username()
+                                          or "an analyst")
+            if code:
+                raise SystemExit(code)
+            return
+        # Cron starts this every few minutes: finding a run in progress is normal
+        with single_instance(f"{STATE_FILE}.lock", quiet=not args.host):
             started = time.monotonic()
-            if args.report or args.host:
-                # On-demand runs are investigated, and open a case, even when a
-                # closure covers them; the model still sees the analyst's decisions
+            if args.host:
                 global ON_DEMAND
                 ON_DEMAND = True
                 sync_analyst_notes()
-            if args.report:
-                log_summary(started, [investigate_report(get_report(args.report))])
-            elif args.host:
                 until = utcnow()
                 since = parse_ts(args.since) if args.since else until - timedelta(hours=24)
                 alerts = fetch_alerts(host=args.host, since=since, until=until)
@@ -3301,7 +3368,7 @@ def main():
                 ctx, final, status = run_investigation(seed)
                 log_summary(started, [save_investigation(ctx, final, status, alerts)])
             else:
-                code = run_auto()
+                code = run_queue(open_queue())
                 if code:
                     raise SystemExit(code)
     except RuntimeError as exc:

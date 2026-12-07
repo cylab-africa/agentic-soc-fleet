@@ -146,7 +146,7 @@ function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => voi
   return (
     <Section title="Actions">
       <p className="muted small">These act with your own Elastic account, as if you used Kibana. When you close an AI case,
-        your comments become an analyst decision the AI investigator reads for the following days.</p>
+        your comments are proposed as an analyst note on the <a href="#/memory">Memory</a> page.</p>
       {done && <div className="notice" role="status">{done}</div>}
       <ErrorBox error={err} />
       {!mode && (
@@ -186,7 +186,8 @@ function CaseActions({ detail, onDone }: { detail: CaseDetail; onDone: () => voi
               {c.settings?.syncAlerts
                 ? <li className="warn">Alert status sync is on: the {alerts} attached alert{alerts === 1 ? '' : 's'} will be closed too.</li>
                 : <li>Alert status sync is off: the attached alerts keep their status.</li>}
-              <li>The AI investigator reads your comment as an analyst decision on {host || 'this host'}.</li>
+              <li>Within about 15 minutes, your comment is proposed as a note on the Memory page, where you can accept it for later
+                alerts. Until then, the AI investigator reads it for {host || 'this host'}.</li>
             </ul>
           )}
           <span className="actions">

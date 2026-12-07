@@ -134,7 +134,7 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
 }
 
 // Investigate one triage report now: the same as investigate.py --report,
-// whatever the report's verdict, confidence or the hourly checkpoint. The run
+// whatever the report's verdict or confidence. The run
 // happens in the run service, under the investigator's own account.
 function InvestigateReport({ id, hostName }: { id: string; hostName: string }) {
   const runs = useApi<RunIndex>('/api/runs');
@@ -159,7 +159,7 @@ function InvestigateReport({ id, hostName }: { id: string; hostName: string }) {
         : confirm ? (
           <div className="confirm">
             <p className="small">Runs <span className="mono">investigate.py -v --report {id}</span> as the investigator's account:
-              it investigates this report on {hostName} whatever its verdict, confidence or the hourly checkpoint, and opens or
+              it investigates this report on {hostName} whatever its verdict or confidence, ahead of everything in the queue, and opens or
               updates a Kibana case if the result calls for one. The run is recorded under your name.</p>
             <button type="button" disabled={busy} onClick={start}>{busy ? 'Starting…' : 'Investigate now'}</button>
             <button type="button" className="secondary" onClick={() => setConfirm(false)}>Cancel</button>

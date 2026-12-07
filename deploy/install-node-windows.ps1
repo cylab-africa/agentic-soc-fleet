@@ -84,6 +84,19 @@ $codeDir = Join-Path $env:ProgramFiles 'agentic-fleet'
 $dataDir = Join-Path $env:ProgramData 'agentic-fleet'
 $taskPoll = 'Agentic Fleet Poll'
 $taskExec = 'Agentic Fleet Exec'
+$installStarted = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+# Records this run in install-times, so the fleet's own install or upgrade is not
+# taken for tampering. The end is - until the run finishes.
+function Save-InstallTime ($action, [switch]$Finished) {
+  try {
+    $f = Join-Path $dataDir 'install-times'
+    $end = if ($Finished) { (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") } else { '-' }
+    $ver = ([string](Get-Content -LiteralPath (Join-Path $bundle 'VERSION') -TotalCount 1 -ErrorAction SilentlyContinue)).Trim() -replace '[^\w.+-]', ''
+    $keep = @()
+    if (Test-Path -LiteralPath $f) { $keep = @([System.IO.File]::ReadAllLines($f) | Where-Object { $_ -and -not $_.StartsWith("$installStarted ") } | Select-Object -Last 19) }
+    [System.IO.File]::WriteAllLines($f, [string[]]($keep + "$installStarted $end $action $ver".Trim()))
+  } catch { Warn "could not record this run in install-times: $($_.Exception.Message)" }
+}
 
 # The shared module (ACL helpers, settings) from the bundle being installed.
 if (-not (Test-Path -LiteralPath (Join-Path $src 'AgenticFleet.psm1'))) { Die "the bundle is incomplete: $src\AgenticFleet.psm1 not found. Unpack windows-node.zip and run from it." }
@@ -103,7 +116,10 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $dataDir -Recurse -Force
     Remove-FleetKey
     Info "removed $dataDir and the node key"
-  } else { Info "kept $dataDir" }
+  } else {
+    Info "kept $dataDir"
+    if (Test-Path -LiteralPath $dataDir) { Save-InstallTime 'uninstall' -Finished }
+  }
   Info 'Agentic Fleet node removed.'
   exit 0
 }
@@ -195,7 +211,7 @@ Log 'Review'
 @"
     Node host name   : $($cfg.hostname)
     Orchestrator     : $($cfg.poll_url) (poll), $($cfg.report_url) (reports)
-    Model            : $(if (-not $askModel) { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" } elseif ($doEnroll) { 'asked after enrollment (the orchestrator''s defaults are offered)' } else { 'asked after you proceed' })
+    Model            : $(if (-not $askModel) { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" } elseif ($doEnroll) { 'the orchestrator''s, unless you choose another after enrollment' } else { 'asked after you proceed' })
     Enroll           : $(if ($doEnroll) { 'yes (CA, certificate, token and model defaults from the orchestrator)' } else { 'no (already enrolled)' })
     Executor         : $(if ($execLive) { 'LIVE (approved actions run)' } else { 'dry-run (approved actions are logged, not run)' })
     Code             : $codeDir
@@ -225,6 +241,8 @@ function Save-NodeConfig {
   [System.IO.File]::WriteAllText($paths.Config, (ConvertTo-FleetJson $out -Pretty), $utf8)
 }
 Save-NodeConfig
+$installAction = if ($existing) { 'upgrade' } else { 'install' }
+Save-InstallTime $installAction
 
 # ------------------------------------------------------------------ enrollment
 if ($doEnroll) {
@@ -245,22 +263,55 @@ if (-not (Test-Path -LiteralPath (Join-Path $paths.Exec 'approval.key'))) {
 }
 
 # ------------------------------------------------------------------ model
-# Defaults: what the orchestrator offered at this enrollment, otherwise the
-# current settings.
+# A node uses the orchestrator's model provider and model (what enrollment
+# brought) unless the operator picks another. The API key never comes from the
+# orchestrator: it is asked here, unless the node keeps the model it has.
+$oldBackend = [string]$cfg.LLM_BACKEND
 $offer = $null
 $offerFile = Join-Path $paths.Root 'model-defaults.json'
-if ($doEnroll -and (Test-Path -LiteralPath $offerFile)) {
+if ($askModel -and (Test-Path -LiteralPath $offerFile)) {
   try { $offer = ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($offerFile)) } catch { $offer = $null }
   # Properties[name], not Properties.Name: an empty offer ({} when the orchestrator
   # has no node-model.env) has no properties, and strict mode throws on .Name
-  if ($offer -and -not $offer.PSObject.Properties['LLM_URL']) { $offer = $null }
-  if ($offer) { Info "the orchestrator offers: $($offer.LLM_BACKEND) $($offer.LLM_MODEL) at $($offer.LLM_URL)" }
+  if ($offer -and -not $offer.PSObject.Properties['LLM_URL'] -and -not $offer.PSObject.Properties['LLM_BACKEND']) { $offer = $null }
 }
 function Get-Offer ($name) {
   if ($offer -and $offer.PSObject.Properties[$name]) { return [string]$offer.$name }
   return ''
 }
-if ($askModel) {
+$useOffer = $false
+if ($offer) {
+  $offerAt = if (Get-Offer 'LLM_URL') { " at $(Get-Offer 'LLM_URL')" } else { '' }
+  Info "The orchestrator's model: $(Get-Offer 'LLM_BACKEND') $(Get-Offer 'LLM_MODEL')$offerAt"
+  $useOffer = -not (Confirm-No 'Use a different model provider or model on this node?')
+}
+if ($useOffer) {
+  $backend = (Get-Offer 'LLM_BACKEND').ToLowerInvariant(); if (-not $backend) { $backend = 'ollama' }
+  $url = Get-Offer 'LLM_URL'
+  if (-not $url -and $backend -eq 'ollama') {
+    Write-Host '    The orchestrator''s Ollama answers only on the orchestrator (deploy/setup-ollama-tls.sh there'
+    Write-Host '    opens it to nodes). Enter the URL this node reaches Ollama at.'
+  }
+  while ($true) {
+    if (-not $url) { $url = Ask-Required 'Model URL' '' }
+    try { Assert-FleetUrl -Name 'Model URL' -Url $url -What 'prompts'; break } catch { Warn $_.Exception.Message; $url = '' }
+  }
+  $cfg.LLM_BACKEND = $backend; $cfg.LLM_URL = $url
+  $cfg.LLM_MODEL = if (Get-Offer 'LLM_MODEL') { Get-Offer 'LLM_MODEL' } else { Ask-Required 'Model name' '' }
+  $cfg.LLM_CA_CERT = ''
+  if ((Get-Offer 'LLM_CA_CERT') -eq 'fleet') {
+    $cfg.LLM_CA_CERT = Join-Path $paths.Tls 'ca.crt'
+  } elseif ((Get-Offer 'LLM_CA_CERT') -eq 'private') {
+    $ca = Ask 'CA certificate file of the model server (blank for a public CA)' ''
+    if ($ca) {
+      if (-not (Test-Path -LiteralPath $ca)) { Die "file not found: $ca" }
+      $caDest = Join-Path $paths.Tls 'llm-ca.crt'
+      Copy-Item -LiteralPath (Resolve-Path -LiteralPath $ca).Path -Destination $caDest -Force
+      $cfg.LLM_CA_CERT = $caDest
+    }
+  }
+  Save-NodeConfig
+} elseif ($askModel) {
   Write-Host ''
   Write-Host '    Model for investigations on this node. Prompts carry command lines, user names and addresses,'
   Write-Host '    so the URL must be https:// unless the model runs on this machine.'
@@ -275,7 +326,7 @@ if ($askModel) {
   $urlDefault = $urlDefaults[$backend]
   $modelDefault = if ($backend -eq 'ollama') { 'gemma4:31b' } else { '' }
   if ($offer -and $backend -eq $offerBackend) {
-    $urlDefault = Get-Offer 'LLM_URL'
+    if (Get-Offer 'LLM_URL') { $urlDefault = Get-Offer 'LLM_URL' }
     if (Get-Offer 'LLM_MODEL') { $modelDefault = Get-Offer 'LLM_MODEL' }
   } elseif (-not $doEnroll -and $cfg.LLM_URL -and $backend -eq $cfg.LLM_BACKEND) {
     $urlDefault = $cfg.LLM_URL
@@ -290,7 +341,7 @@ if ($askModel) {
   Write-Host '    Model endpoint certificate: "fleet" if it is behind deploy/setup-ollama-tls.sh (fleet CA),'
   Write-Host '    a CA file path for another private CA, or blank for a public endpoint (Windows trusted roots).'
   $caDefault = if ($cfg.LLM_CA_CERT -eq (Join-Path $paths.Tls 'ca.crt')) { 'fleet' } else { $cfg.LLM_CA_CERT }
-  if ($offer -and $url -eq (Get-Offer 'LLM_URL') -and (Get-Offer 'LLM_CA_CERT')) { $caDefault = Get-Offer 'LLM_CA_CERT' }
+  if ($offer -and $url -eq (Get-Offer 'LLM_URL') -and (Get-Offer 'LLM_CA_CERT') -eq 'fleet') { $caDefault = Get-Offer 'LLM_CA_CERT' }
   $ca = Ask 'Model CA (fleet, a file path, or blank)' $caDefault
   if ($ca -eq 'fleet') {
     $cfg.LLM_CA_CERT = Join-Path $paths.Tls 'ca.crt'
@@ -303,9 +354,10 @@ if ($askModel) {
   Save-NodeConfig
 }
 $needKey = $cfg.LLM_BACKEND -and $cfg.LLM_BACKEND -ne 'ollama'  # every backend except ollama needs an API key
-$haveKey = Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')
-if ($needKey -and (-not $haveKey -or $askModel)) {
-  $prompt = if ($haveKey) { 'Model API key (blank keeps the current one)' } else { 'Model API key' }
+# A key for another provider is not offered: it would only be refused
+$haveKey = (Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')) -and ($cfg.LLM_BACKEND -eq $oldBackend)
+if ($needKey -and ($askModel -or -not $haveKey)) {   # keeping the model keeps its key
+  $prompt = if ($haveKey) { "$($cfg.LLM_BACKEND) API key (blank keeps the current one)" } else { "$($cfg.LLM_BACKEND) API key" }
   $newApiKey = $null
   while ($true) { $newApiKey = Ask-Secret $prompt; if ($newApiKey -or $haveKey) { break }; Warn "The $($cfg.LLM_BACKEND) backend needs an API key." }
   if ($newApiKey) { [System.IO.File]::WriteAllText((Join-Path $secretsDir 'llm-api.key'), $newApiKey, $utf8) }
@@ -346,6 +398,7 @@ if ($state -eq 'Running') { Info "$taskPoll is running" } else { Warn "$taskPoll
 $pollLog = Join-Path $paths.Logs 'poll.log'
 if (Test-Path -LiteralPath $pollLog) { Get-Content -LiteralPath $pollLog -Tail 3 | ForEach-Object { Write-Host "    $_" } }
 
+Save-InstallTime $installAction -Finished
 Write-Host ''
 Info 'Windows node install complete.'
 @"

@@ -26,6 +26,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modelSettings, callModel } from './model.js';
 import { checkArgs } from './tools-common.js';
+import { installTimes, installLines } from './install-times.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const started = Date.now();
@@ -142,7 +143,8 @@ function selfContext() {
   } catch { /* an older bundle without the footprint list */ }
   const footprint = items.length ? items.map(x => `- ${x}`).join('\n')
     : `- its code in ${HERE}, its settings in /etc/agentic-fleet, and its poll client service`;
-  return fill((spec.self_context || ['{footprint}']).join('\n'), { orchestrator, enrolled_at: enrolledAt, footprint });
+  const installs = installLines(installTimes()).join('\n') || '- not recorded (installed before the installer kept these times)';
+  return fill((spec.self_context || ['{footprint}']).join('\n'), { orchestrator, enrolled_at: enrolledAt, footprint, installs });
 }
 const system = fill(spec.system_prompt.join('\n'), { host: hostName, platform: platformName, calls_per_step: perStep,
                                                      self_context: selfContext() });

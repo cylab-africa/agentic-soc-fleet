@@ -357,12 +357,20 @@
    "description": "Prefix of the Elastic Defend event indices."
   },
   {
-   "key": "MAX_INVESTIGATIONS_PER_RUN",
+   "key": "MAX_INVESTIGATIONS_PER_HOUR",
    "category": "investigation",
    "type": "int",
    "default": "3",
-   "description": "Hosts investigated per run.",
+   "description": "Most investigations started in an hour; other reports wait in the queue, the most urgent first. Analyst requests are not limited.",
    "min": 1
+  },
+  {
+   "key": "INVESTIGATE_QUEUE_AGING",
+   "category": "investigation",
+   "type": "int",
+   "default": "2",
+   "description": "Priority points a waiting report gains per hour, so that nothing waits forever behind more urgent hosts (a malicious verdict with high confidence starts at 75).",
+   "min": 0
   },
   {
    "key": "INVESTIGATE_MIN_CONFIDENCE",
@@ -391,7 +399,7 @@
    "category": "investigation",
    "type": "int",
    "default": "6",
-   "description": "Hours before the same host is investigated again.",
+   "description": "Hours before the same host is investigated again. New reports on it wait in the queue together; a malicious report with high confidence, or an analyst's request, does not wait.",
    "min": 0
   },
   {
@@ -399,7 +407,7 @@
    "category": "investigation",
    "type": "int",
    "default": "72",
-   "description": "Longest a qualifying report waits before it is dropped.",
+   "description": "Longest a qualifying report waits in the queue before it is dropped.",
    "min": 1
   },
   {
@@ -564,8 +572,23 @@
    "category": "memory",
    "type": "int",
    "default": "7",
-   "description": "Days a closed AI case counts as an analyst decision. During that time an investigation that shares a detection rule or verified indicator with it opens a new case only when likely or confirmed malicious (never for on-demand runs).",
+   "description": "Days a closed AI case counts as an analyst decision. Until an analyst accepts or dismisses the note proposed from it, the AI reads its closing comments. During that time an investigation that shares a detection rule or verified indicator with it opens a new case only when likely or confirmed malicious (never for on-demand runs).",
    "min": 0
+  },
+  {
+   "key": "NOTES_PER_REPORT",
+   "category": "memory",
+   "type": "int",
+   "default": "30",
+   "description": "Most analyst notes given to the model for one host: those that match it, with the notes about specific hosts or alerts first.",
+   "min": 0
+  },
+  {
+   "key": "NOTE_SUGGESTIONS",
+   "category": "memory",
+   "type": "bool",
+   "default": "true",
+   "description": "Propose an analyst note from each closed AI case, and suggest merging similar notes. Analysts accept or dismiss every suggestion."
   },
   {
    "key": "ANALYST_IGNORE_USERS",
@@ -718,7 +741,7 @@
    "category": "storage",
    "type": "path",
    "default": null,
-   "description": "Standing notes file: analysts' notes from the SIEM AI Assistant, which triage and investigation read. Written only by the assistant's settings service.",
+   "description": "Analyst notes file: analysts' notes from the SIEM AI Assistant, which triage and investigation read. Written only by the assistant's settings service.",
    "default_note": ".standing_notes.json in the install directory",
    "managed": true
   },

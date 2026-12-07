@@ -125,7 +125,12 @@ function Get-SelfContext {
   $footprint = "- its code in $PSScriptRoot, its settings in $((Get-FleetPaths).Root), and the 'Agentic Fleet Poll' scheduled task"
   if ($items.Count) { $footprint = (@($items | ForEach-Object { "- $_" })) -join "`n" }
   $tpl = if ($spec.self_context) { @($spec.self_context) -join "`n" } else { '{footprint}' }
-  return Format-Template $tpl @{ orchestrator = $orchestrator; enrolled_at = $enrolledAt; footprint = $footprint }
+  $runs = foreach ($i in (Get-FleetInstallTimes)) {
+    $end = if ($i.finished) { $i.finished } else { '(not recorded as finished)' }
+    "- $($i.action) from $($i.started) to $end$(if ($i.version) { " ($($i.version))" })"
+  }
+  $installs = if ($runs) { @($runs) -join "`n" } else { '- not recorded (installed before the installer kept these times)' }
+  return Format-Template $tpl @{ orchestrator = $orchestrator; enrolled_at = $enrolledAt; footprint = $footprint; installs = $installs }
 }
 $system = Format-Template (@($spec.system_prompt) -join "`n") @{ host = $hostName; platform = $platform; calls_per_step = $perStep
                                                                  self_context = (Get-SelfContext) }

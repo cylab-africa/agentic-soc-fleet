@@ -11,7 +11,7 @@
 #     siem_investigator role, its service user and API key (Section 5.3)
 #   - creates the data streams (rolling them over on a reinstall)
 #   - writes .env, imports the Kibana dashboard, sets up the log files
-#   - optionally runs a first correlation and schedules the hourly job
+#   - optionally runs a first correlation and schedules the two jobs
 # The superuser password is used only while the installer runs and is never
 # written to disk.
 #
@@ -19,6 +19,7 @@
 # directory that holds the scripts:
 #   ./install.sh                      interactive install or reinstall
 #   ./install.sh --dir /srv/siem-ai   another install directory
+#   ./install.sh --ask-all            ask every setting, not only the required ones
 #   ./install.sh --yes                no prompts: settings come from
 #                                     environment variables, the existing
 #                                     .env or the defaults (see --help)
@@ -26,24 +27,32 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FILES=(siem_common.py correlate.py investigate.py)
+FILES=(siem_common.py note_scope.py note_suggest.py work_queue.py correlate.py investigate.py)
 DASHBOARD=siem-host-correlations.dashboard.ndjson
 INSTALL_DIR="${INSTALL_DIR:-/opt/siem_ai_investigator}"
 ASSUME_YES=0
+ASK_ALL="${ASK_ALL:-0}"
+NO_REVIEW=0
 DO_CRON=""
 DO_TEST=""
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--dir DIR] [--yes] [--cron | --no-cron] [--test | --no-test]
+Usage: ./install.sh [--dir DIR] [--ask-all] [--yes] [--cron | --no-cron] [--test | --no-test]
 
+It asks only for what it cannot know (the Elasticsearch and Kibana addresses, the
+superuser name and password, and the model provider). Every other setting takes its default
+or, on a reinstall, its current value; change them later in .env or in the SIEM AI
+Assistant's Settings.
+
+  --ask-all    Ask for every setting.
   --dir DIR    Install directory (default /opt/siem_ai_investigator).
   --yes        Run without prompts. Each setting is taken from an environment
                variable of the same name, then from the existing .env, then
                from its default. The superuser credential comes from
                ELASTIC_SUPERUSER and ELASTIC_SUPERUSER_PASSWORD.
-  --cron       Schedule the hourly job without asking (default with --yes: no).
-  --test       Run a first correlation without asking (default with --yes: no).
+  --cron       Schedule the jobs even if the model check fails (--no-cron: never).
+  --test       Run a first correlation even if it would be skipped (--no-test: never).
 
 In interactive mode, a setting already present as an environment variable is
 used without a prompt, for example:  LLM_BACKEND=anthropic ./install.sh
@@ -56,6 +65,8 @@ while [ $# -gt 0 ]; do
     --dir) INSTALL_DIR="${2:?--dir needs a directory}"; shift 2 ;;
     --dir=*) INSTALL_DIR="${1#*=}"; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
+    --ask-all) ASK_ALL=1; shift ;;
+    --no-review) NO_REVIEW=1; shift ;;
     --cron) DO_CRON=1; shift ;;
     --no-cron) DO_CRON=0; shift ;;
     --test) DO_TEST=1; shift ;;
@@ -79,17 +90,23 @@ warn() { printf '%s[!]%s %s\n' "$c_ylw" "$c_reset" "$*" >&2; }
 die()  { printf '%s[x]%s %s\n' "$c_red" "$c_reset" "$*" >&2; exit 1; }
 # explain "text": a dimmed paragraph before a prompt, re-wrapped to 78 columns
 explain() {
-  [ "$ASSUME_YES" = 1 ] && return
+  [ "$ASSUME_YES" = 1 ] || [ "$QUIET" = 1 ] && return 0
   printf '\n%s' "$c_dim"; printf '%s' "$*" | tr '\n' ' ' | tr -s ' ' | fold -s -w 78; printf '%s\n' "$c_reset"
 }
 
 # ---------------------------------------------------------------- prompting
+# Between use_defaults and ask_again, ask, ask_secret and confirm take the default
+# without a prompt (the previous .env, then the built-in default). --ask-all turns
+# that off.
+QUIET=0
+use_defaults() { [ "$ASK_ALL" = 1 ] || QUIET=1; }
+ask_again() { QUIET=0; }
 # Values from the previous .env, used as defaults on a reinstall
 declare -A OLD=()
 
 confirm() {   # confirm "Question" [default y|n]
   local def="${2:-n}" a
-  if [ "$ASSUME_YES" = 1 ]; then [ "$def" = y ]; return; fi
+  if [ "$ASSUME_YES" = 1 ] || [ "$QUIET" = 1 ]; then [ "$def" = y ]; return; fi
   if [ "$def" = y ]; then read -r -p "$1 [Y/n]: " a; a="${a:-y}"
   else read -r -p "$1 [y/N]: " a; fi
   [[ "$a" =~ ^[Yy] ]]
@@ -109,14 +126,14 @@ ask() {
   fi
   [ -n "${OLD[$var]:-}" ] && def="${OLD[$var]}"
   while true; do
-    if [ "$ASSUME_YES" = 1 ]; then ans="$def"
+    if [ "$ASSUME_YES" = 1 ] || [ "$QUIET" = 1 ]; then ans="$def"
     elif [ -n "$def" ]; then read -r -p "$q [$def]: " ans; ans="${ans:-$def}"
     else read -r -p "$q: " ans; fi
     if [ -z "$validator" ] || "$validator" "$ans" "$@"; then
       [ "$ASSUME_YES" = 1 ] && info "$q: ${ans:-(empty)}"
       break
     fi
-    [ "$ASSUME_YES" = 1 ] && die "$var: '$ans' is not valid"
+    if [ "$ASSUME_YES" = 1 ] || [ "$QUIET" = 1 ]; then die "$var: '$ans' is not valid (run again with --ask-all to enter another)"; fi
   done
   printf -v "$var" '%s' "$ans"
 }
@@ -125,7 +142,7 @@ ask() {
 ask_secret() {
   local var="$1" q="$2" required="${3:-required}" preset="${!1:-}" ans old="${OLD[$1]:-}"
   if [ -n "$preset" ]; then info "$q: (from the environment)"; return; fi
-  if [ "$ASSUME_YES" = 1 ]; then
+  if [ "$ASSUME_YES" = 1 ] || [ "$QUIET" = 1 ]; then
     printf -v "$var" '%s' "$old"
     [ -n "$old" ] || [ "$required" != required ] || die "$var is required with --yes"
     return
@@ -207,14 +224,14 @@ log "SIEM AI analyst pipeline installer"
 for f in "${FILES[@]}" "$DASHBOARD"; do
   [ -f "$HERE/$f" ] || die "$f not found next to install.sh ($HERE)."
 done
-# The interpreter the hourly job uses; the distribution packages install into it
+# The interpreter the scheduled jobs use; the distribution packages install into it
 PY="${PYTHON:-/usr/bin/python3}"
 [ -x "$PY" ] || PY="$(command -v python3 || true)"
 [ -n "$PY" ] || die "python3 is required."
 "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' \
   || die "Python 3.9 or later is required (found $("$PY" -V 2>&1))."
 command -v sudo >/dev/null || die "sudo is required."
-command -v crontab >/dev/null || warn "crontab not found: the hourly job cannot be scheduled."
+command -v crontab >/dev/null || warn "crontab not found: the jobs cannot be scheduled."
 RUN_USER="$(id -un)"; RUN_GROUP="$(id -gn)"
 info "Run account: $RUN_USER    Install directory: $INSTALL_DIR"
 
@@ -239,7 +256,7 @@ if [ -d "$INSTALL_DIR" ] && ! is_installation "$INSTALL_DIR"; then
   foreign="$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name 'backup-*' \
     ! -name certs ! -name memory ! -name __pycache__ ! -name MEMORY.md \
     ! -name .correlate_state.json ! -name .investigate_state.json ! -name .analyst_notes.json ! -name .standing_notes.json ! -name .ti_cache.json ! -name '*.lock' \
-    ! -name siem_common.py ! -name correlate.py ! -name investigate.py \
+    ! -name siem_common.py ! -name work_queue.py ! -name note_scope.py ! -name note_suggest.py ! -name '.note_suggestions.json' ! -name '.standing_notes.json.lock' ! -name '.investigate_queue.*' ! -name correlate.py ! -name investigate.py \
     ! -name "$DASHBOARD" -printf '%f\n' 2>/dev/null | head -5)" \
     || die "Cannot read $INSTALL_DIR."
   [ -z "$foreign" ] || die "$INSTALL_DIR is not empty and holds no installation of this pipeline
@@ -264,17 +281,23 @@ re-creates the roles, service users and API keys (the old keys are invalidated),
 updates the data stream templates and re-imports the dashboard. Settings in .env
 that this installer does not ask about are kept. The checkpoints and MEMORY.md
 are kept unless you reset them."
+  # The name of the hourly limit before v0.2.7
+  [ -n "${OLD[MAX_INVESTIGATIONS_PER_HOUR]:-}" ] || OLD[MAX_INVESTIGATIONS_PER_HOUR]="${OLD[MAX_INVESTIGATIONS_PER_RUN]:-}"
+  use_defaults
   if confirm "Reset the checkpoints and memory (re-analyze alerts from the last LOOKBACK_HOURS)?" n; then
     RESET_STATE=1
   fi
+  ask_again
 fi
 
 # ---------------------------------------------------------------- settings
 log "Elasticsearch and Kibana"
+[ -z "${OLD[ELASTIC_URL]:-}" ] || use_defaults      # a reinstall keeps its addresses
 explain "ELASTIC_URL: the Elasticsearch HTTPS endpoint, without a trailing slash.
 Plain http:// is accepted only when Elasticsearch runs on this machine."
 ask ELASTIC_URL "Elasticsearch URL" "https://localhost:9200" v_url
 
+use_defaults
 explain "ES_VERIFY_TLS: keep true. false skips the certificate check and exposes the
 API keys to interception; use it only in a test environment."
 ask ES_VERIFY_TLS "Verify the Elasticsearch certificate (true/false)" "true" v_bool
@@ -286,6 +309,7 @@ elif [ -z "$ES_CA_CERT_DEFAULT" ] && { [ -r /etc/elasticsearch/certs/http_ca.crt
     || sudo -n test -r /etc/elasticsearch/certs/http_ca.crt 2>/dev/null; }; then
   ES_CA_CERT_DEFAULT=/etc/elasticsearch/certs/http_ca.crt
 fi
+[ -n "$ES_CA_CERT_DEFAULT" ] || ask_again
 if [[ "$ELASTIC_URL" =~ ^https:// ]] && [ "$ES_VERIFY_TLS" = true ]; then
   explain "ES_CA_CERT: the CA certificate that signed the Elasticsearch HTTP certificate,
 or the self-signed certificate itself, in PEM format. On a self-managed cluster
@@ -299,6 +323,7 @@ else
   ES_CA_CERT=""
 fi
 
+if [ "$REINSTALL" = 1 ]; then use_defaults; else ask_again; fi
 explain "KIBANA_URL: the Kibana endpoint, used to create Security cases and import the
 dashboard. Type none to run without cases and without the dashboard."
 KIBANA_DEFAULT=https://localhost:5601
@@ -306,6 +331,7 @@ KIBANA_DEFAULT=https://localhost:5601
 ask KIBANA_URL "Kibana URL (none: no cases or dashboard)" "$KIBANA_DEFAULT" v_url_or_empty
 [ "$KIBANA_URL" = none ] && KIBANA_URL=""
 if [[ "$KIBANA_URL" =~ ^https:// ]] && [ "$ES_VERIFY_TLS" = true ]; then
+  use_defaults
   explain "KIBANA_CA_CERT: only needed when Kibana's certificate is signed by a different CA
 than Elasticsearch's. Type none to use ES_CA_CERT (or the system trust store)."
   ask KIBANA_CA_CERT "Kibana CA certificate file (none: same as Elasticsearch)" "none" v_file_or_empty
@@ -315,6 +341,7 @@ else
 fi
 KIBANA_SPACE="${KIBANA_SPACE:-${OLD[KIBANA_SPACE]:-}}"
 
+ask_again
 log "Elastic superuser (used only by this installer, never saved)"
 explain "The installer signs in with the username and password of an account that can
 manage roles, users, API keys and index templates, such as the elastic
@@ -325,7 +352,8 @@ a request signed with an API key create another key with its own privileges."
 ask ELASTIC_SUPERUSER "Superuser username" "elastic" v_nonempty
 ask_secret ELASTIC_SUPERUSER_PASSWORD "Password for $ELASTIC_SUPERUSER"
 
-log "Correlation (alert triage)"
+[ "$ASK_ALL" = 1 ] && log "Correlation (alert triage)"
+use_defaults
 explain "MAX_DOCS: row limit for each query (the alert pull and each host's linked
 events). 1000 suits most environments; the maximum is 10000."
 ask MAX_DOCS "MAX_DOCS" "1000" v_int 50 10000
@@ -339,6 +367,7 @@ or type none to clear names kept from an earlier install."
 ask INTEGRATION_IGNORE_RULES "INTEGRATION_IGNORE_RULES" "" v_rule_list
 [ "$INTEGRATION_IGNORE_RULES" = none ] && INTEGRATION_IGNORE_RULES=""
 
+ask_again
 log "Model backend"
 explain "LLM_BACKEND: ollama (a local Ollama server; no data leaves this network),
 litellm (an OpenAI-compatible proxy), or a cloud provider — anthropic, openai,
@@ -385,6 +414,7 @@ copied into the install directory."
 fi
 OLLAMA_NUM_CTX="${OLLAMA_NUM_CTX:-}"
 if [ "$LLM_BACKEND" = ollama ]; then
+  use_defaults
   explain "OLLAMA_NUM_CTX: the context window, in tokens, that Ollama loads the model with.
 Ollama's own default is much smaller and it silently cuts longer prompts, which
 breaks investigations. The default, 262144, is the maximum of the default model,
@@ -393,6 +423,7 @@ more memory on the Ollama server: gemma4:31b at 262144 needs roughly 40 GB of GP
 or unified memory (about 20 GB of weights and as much again for the context). On
 a smaller server, enter a lower value such as 65536."
   ask OLLAMA_NUM_CTX "OLLAMA_NUM_CTX" "262144" v_int 2048 1048576
+  ask_again
 fi
 if [ "$LLM_BACKEND" != ollama ]; then
   explain "LLM_API_KEY: the $LLM_BACKEND API key. It is stored in .env, which only the run
@@ -405,21 +436,22 @@ explain "LLM_MODEL: the model ID exactly as the provider lists it$([ "$LLM_BACKE
 stage needs a model with native tool calling. A small local model can lose track
 over long investigations; a larger model is recommended for production."
 ask LLM_MODEL "LLM_MODEL" "$MODEL_DEF" v_nonempty
+use_defaults
 explain "LLM_MAX_TOKENS: the most output tokens a model reply may use. It must not exceed
 the model's output limit, or every call fails with HTTP 400. 128000 suits
 current frontier models; use the provider's listed maximum for smaller models
 (for example 8192)."
 ask LLM_MAX_TOKENS "LLM_MAX_TOKENS" "128000" v_int 256 1000000
 
-log "Memory, investigation and cases"
+[ "$ASK_ALL" = 1 ] && log "Memory, investigation and cases"
 explain "MEMORY_CONTEXT_DAYS: how many rotated daily memory files (memory/YYYY-MM-DD.md)
 both scripts read in addition to today's MEMORY.md, so incidents that span
 midnight UTC keep their context. 0 reads today's file only."
 ask MEMORY_CONTEXT_DAYS "MEMORY_CONTEXT_DAYS" "1" v_int 0 30
-explain "MAX_INVESTIGATIONS_PER_RUN: investigations per hourly run. Each can take up to
-INVESTIGATION_MAX_MINUTES (30) and uses model tokens; reports beyond the limit
-wait for the next run."
-ask MAX_INVESTIGATIONS_PER_RUN "MAX_INVESTIGATIONS_PER_RUN" "3" v_int 1 50
+explain "MAX_INVESTIGATIONS_PER_HOUR: the most investigations started in an hour. Each can
+take up to INVESTIGATION_MAX_MINUTES (30) and uses model tokens; the other reports
+wait in the queue, the most urgent first. Analyst requests are not limited."
+ask MAX_INVESTIGATIONS_PER_HOUR "MAX_INVESTIGATIONS_PER_HOUR" "3" v_int 1 50
 explain "CLOSE_MIN_CONFIDENCE: the lowest model confidence at which a benign or false
 positive verdict closes the alerts behind it (low, medium or high). Closed alerts
 are tagged and can be reopened. high leaves more alerts for an analyst."
@@ -435,7 +467,7 @@ else
   CASE_MIN_VERDICT="${OLD[CASE_MIN_VERDICT]:-inconclusive}"
 fi
 
-log "Host context and threat intelligence"
+[ "$ASK_ALL" = 1 ] && log "Host context and threat intelligence"
 if [ -n "$KIBANA_URL" ]; then
   explain "FLEET_HOST_CONTEXT: give both models each host's context from Elastic Fleet:
 criticality, environment, role and owner tags (criticality:high, env:production,
@@ -473,14 +505,16 @@ cat <<EOF
   Model               : $LLM_BACKEND / $LLM_MODEL${LLM_URL:+ at $LLM_URL}  (LLM_MAX_TOKENS=$LLM_MAX_TOKENS${OLLAMA_NUM_CTX:+, OLLAMA_NUM_CTX=$OLLAMA_NUM_CTX})${LLM_CA_CERT:+
                         model server CA $LLM_CA_CERT}
   Memory              : MEMORY_CONTEXT_DAYS=$MEMORY_CONTEXT_DAYS
-  Investigation       : MAX_INVESTIGATIONS_PER_RUN=$MAX_INVESTIGATIONS_PER_RUN  CLOSE_MIN_CONFIDENCE=$CLOSE_MIN_CONFIDENCE  CASE_MIN_VERDICT=$CASE_MIN_VERDICT
+  Investigation       : MAX_INVESTIGATIONS_PER_HOUR=$MAX_INVESTIGATIONS_PER_HOUR  CLOSE_MIN_CONFIDENCE=$CLOSE_MIN_CONFIDENCE  CASE_MIN_VERDICT=$CASE_MIN_VERDICT
   Context             : FLEET_HOST_CONTEXT=$FLEET_HOST_CONTEXT  reputation lookups: $( { [ -n "$ABUSEIPDB_API_KEY" ] && printf 'AbuseIPDB '; [ -n "$VIRUSTOTAL_API_KEY" ] && printf 'VirusTotal'; } || true)$([ -z "$ABUSEIPDB_API_KEY$VIRUSTOTAL_API_KEY" ] && printf 'off')
   Elastic objects     : API key correlate-runtime; role siem_investigator, user
                         svc-siem-investigator and its API key siem-investigator; data streams
                         $CORRELATION_INDEX and $INVESTIGATION_INDEX$([ -n "$KIBANA_URL" ] && printf '\n%s' "                        detection rules Endpoint Security (Elastic Defend) and External Alerts
                         (installed and enabled when needed)")
 EOF
-confirm "Proceed?" y || die "Aborted. Nothing was changed."
+ask_again
+[ "$NO_REVIEW" = 1 ] || confirm "Proceed?" y || die "Aborted. Nothing was changed."
+use_defaults
 
 # ---------------------------------------------------------------- packages
 log "Installing Python dependencies"
@@ -856,7 +890,8 @@ if [ "$REINSTALL" = 1 ]; then
   done
   info "previous scripts and .env saved in $BACKUP"
   if [ "$RESET_STATE" = 1 ]; then
-    for f in .correlate_state.json .investigate_state.json MEMORY.md; do
+    for f in .correlate_state.json .investigate_state.json .investigate_queue.db .investigate_queue.db-wal \
+             .investigate_queue.db-shm .investigate_queue.json MEMORY.md; do
       [ -f "$INSTALL_DIR/$f" ] && mv "$INSTALL_DIR/$f" "$BACKUP/"
     done
     [ -d "$INSTALL_DIR/memory" ] && mv "$INSTALL_DIR/memory" "$BACKUP/"
@@ -957,7 +992,7 @@ log "Writing $INSTALL_DIR/.env"
 ENV_FILE="$INSTALL_DIR/.env"
 MANAGED=(ELASTIC_URL ELASTIC_API_KEY INVESTIGATE_API_KEY ES_VERIFY_TLS ES_CA_CERT
   KIBANA_URL KIBANA_CA_CERT KIBANA_SPACE MAX_DOCS LOOKBACK_HOURS LLM_BACKEND
-  LLM_URL LLM_API_KEY LLM_MODEL LLM_MAX_TOKENS MEMORY_CONTEXT_DAYS MAX_INVESTIGATIONS_PER_RUN
+  LLM_URL LLM_API_KEY LLM_MODEL LLM_MAX_TOKENS MEMORY_CONTEXT_DAYS MAX_INVESTIGATIONS_PER_HOUR MAX_INVESTIGATIONS_PER_RUN
   CLOSE_MIN_CONFIDENCE CASE_MIN_VERDICT CORRELATION_INDEX INVESTIGATION_INDEX
   LLM_CA_CERT OLLAMA_NUM_CTX FLEET_HOST_CONTEXT ABUSEIPDB_API_KEY VIRUSTOTAL_API_KEY
   INTERNAL_IP_RANGES INTERNAL_DOMAIN_SUFFIXES STANDING_NOTES_FILE INTEGRATION_IGNORE_RULES)
@@ -991,7 +1026,7 @@ umask_saved="$(umask)"; umask 077
   echo
   echo "# Memory, investigation and cases"
   echo "MEMORY_CONTEXT_DAYS=$MEMORY_CONTEXT_DAYS"
-  echo "MAX_INVESTIGATIONS_PER_RUN=$MAX_INVESTIGATIONS_PER_RUN"
+  echo "MAX_INVESTIGATIONS_PER_HOUR=$MAX_INVESTIGATIONS_PER_HOUR"
   echo "CLOSE_MIN_CONFIDENCE=$CLOSE_MIN_CONFIDENCE"
   echo "CASE_MIN_VERDICT=$CASE_MIN_VERDICT"
   [ "$CORRELATION_INDEX" = siem-host-correlations ] || echo "CORRELATION_INDEX=$CORRELATION_INDEX"
@@ -1148,13 +1183,16 @@ problem = S.model_check(tools=True)
 print("    " + (problem or "the model answered and supports tool calling"))
 sys.exit(1 if problem else 0)' ); then :; else
   MODEL_OK=0
-  warn "The model check failed. Correct LLM_BACKEND, LLM_MODEL, LLM_API_KEY or LLM_URL in $INSTALL_DIR/.env,
+  warn "The model check failed. Correct LLM_BACKEND, LLM_MODEL, LLM_API_KEY, LLM_URL or LLM_MAX_TOKENS in $INSTALL_DIR/.env,
     or run the installer again. Until then each run stops at the same check without using up
     any alerts, so nothing is lost."
 fi
 
 # ---------------------------------------------------------------- first run, cron
-CRON_LINE="0 * * * * $PY $INSTALL_DIR/correlate.py >> /var/log/correlate.log 2>&1; $PY $INSTALL_DIR/investigate.py >> /var/log/investigate.log 2>&1"
+# Triage hourly; investigation on its own, every 5 minutes, so an urgent report
+# does not wait for triage of the other hosts (a run in progress is left alone)
+CRON_LINE="0 * * * * $PY $INSTALL_DIR/correlate.py >> /var/log/correlate.log 2>&1
+*/5 * * * * $PY $INSTALL_DIR/investigate.py >> /var/log/investigate.log 2>&1"
 if [ "$MODEL_OK" = 0 ]; then
   info "Skipping the first correlation run until the model check passes."
 elif [ "$DO_TEST" = 1 ] || { [ -z "$DO_TEST" ] && confirm "Run a first correlation now, to check the data?" y; }; then
@@ -1162,16 +1200,16 @@ elif [ "$DO_TEST" = 1 ] || { [ -z "$DO_TEST" ] && confirm "Run a first correlati
   ( cd "$INSTALL_DIR" && script_env "$PY" correlate.py -v ) || warn "The first run reported an error; see above."
 fi
 if command -v crontab >/dev/null; then
-  CRON_DEFAULT=y; CRON_Q="Schedule the hourly job in $RUN_USER's crontab?"
-  [ "$MODEL_OK" = 0 ] && { CRON_DEFAULT=n; CRON_Q="The model check failed. Schedule the hourly job anyway?"; }
+  CRON_DEFAULT=y; CRON_Q="Schedule triage (hourly) and investigation (every 5 minutes) in $RUN_USER's crontab?"
+  [ "$MODEL_OK" = 0 ] && { CRON_DEFAULT=n; CRON_Q="The model check failed. Schedule the jobs anyway?"; }
   if [ "$DO_CRON" = 1 ] || { [ -z "$DO_CRON" ] && confirm "$CRON_Q" "$CRON_DEFAULT"; }; then
     { crontab -l 2>/dev/null | grep -v -F -e "$INSTALL_DIR/correlate.py" -e "$INSTALL_DIR/investigate.py" || true
       echo "$CRON_LINE"; } | crontab -
     info "scheduled (any previous entry for these scripts was replaced):"
-    info "$CRON_LINE"
+    printf '%s\n' "$CRON_LINE" | sed 's/^/    /'
   else
-    info "Not scheduled. To schedule later, add this line with crontab -e:"
-    info "$CRON_LINE"
+    info "Not scheduled. To schedule later, add these lines with crontab -e:"
+    printf '%s\n' "$CRON_LINE" | sed 's/^/    /'
   fi
 fi
 

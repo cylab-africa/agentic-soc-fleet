@@ -1,18 +1,18 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { ApiError, get, post, type RunIndex, type RunJob, type RunLog, type RunStatus } from '../api';
+import { ApiError, get, post, type QueueEntry, type QueueView, type RunIndex, type RunJob, type RunLog, type RunStatus } from '../api';
 import { Badge, ErrorBox, Loading, Section, Time, useApi } from '../ui';
 
-// Start the SIEM AI investigator on demand (the same commands as the hourly
-// job, with -v) and follow its output. The run itself happens in a separate
+// Start the SIEM AI investigator on demand (the same commands as the scheduled
+// jobs, with -v) and follow its output. The run itself happens in a separate
 // service on the orchestrator, under the investigator's own account.
 
 const JOBS: { id: RunJob; title: string; command: string; effect: string }[] = [
   { id: 'triage', title: 'Triage', command: 'correlate.py -v',
     effect: 'Groups new alerts by host and asks the model for a verdict. Closes alerts it judges benign or false positive.' },
   { id: 'investigate', title: 'Investigation', command: 'investigate.py -v',
-    effect: 'Investigates hosts that triage found malicious or inconclusive, and opens a Kibana case for each.' },
+    effect: 'Works through the investigation queue below, the most urgent host first, and opens Kibana cases.' },
   { id: 'both', title: 'Triage, then investigation', command: 'correlate.py -v; investigate.py -v',
-    effect: 'Both stages in order, exactly as the hourly job runs them.' },
+    effect: 'Both stages, one after the other.' },
 ];
 const ACTIVE = (r: RunStatus) => r.state === 'queued' || r.state === 'running';
 // "report" runs start from a triage report (Investigate this report) and "case"
@@ -59,8 +59,8 @@ function RunHome() {
   return (
     <>
       <Section title="Run the AI investigator now">
-        <p>Runs the same commands as the hourly scheduled job, with detailed output (<span className="mono">-v</span>).
-          A run has the same effect as the scheduled job: triage closes the alerts it judges benign or false positive,
+        <p>Runs the same commands as the scheduled jobs (triage every hour, investigation every 5 minutes), with detailed output (<span className="mono">-v</span>).
+          A run has the same effect: triage closes the alerts it judges benign or false positive,
           and investigations open Kibana cases. Each run is recorded with your username.</p>
         {!data.enabled && <div className="error" role="alert">{data.reason || 'Runs are not set up on this orchestrator.'}</div>}
         {data.enabled && !data.can_run && (
@@ -88,6 +88,7 @@ function RunHome() {
           ))}
         </div>
       </Section>
+      <Queue />
       <Section title="Recent runs">
         {data.runs.length === 0 ? <p className="muted">No runs started from this page yet.</p> : (
           <table>
@@ -107,6 +108,36 @@ function RunHome() {
         )}
       </Section>
     </>
+  );
+}
+
+// Reports waiting for an investigation, most urgent first (the investigator
+// writes this list; it runs one investigation at a time)
+function Queue() {
+  const { data, error, loading, reload } = useApi<QueueView>('/api/queue');
+  useEffect(() => { const t = window.setInterval(reload, 30000); return () => window.clearInterval(t); }, [reload]);
+  const reports = (e: QueueEntry) => e.report_ids.slice(0, 5).map((id, i) => (
+    <Fragment key={id}>{i > 0 && ', '}<a href={`#/siem/triage/${encodeURIComponent(id)}`}>{i + 1}</a></Fragment>));
+  const state = (e: QueueEntry) => e.state === 'running' ? <>investigating since <Time value={e.started_at} /></>
+    : e.ready === false ? <>waits until <Time value={e.not_before} />{e.note ? ` (${e.note})` : ' (investigated recently)'}</> : 'next when its turn comes';
+  return (
+    <Section title="Investigation queue" actions={<button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>}>
+      <ErrorBox error={error} />
+      {data?.missing && <p className="muted">The queue appears here after the investigator's next run.</p>}
+      {data && !data.missing && (data.entries.length === 0 ? <p className="muted">Nothing is waiting.</p> : (
+        <table>
+          <thead><tr><th>#</th><th>Host</th><th>State</th><th>Priority</th><th>Reports</th><th>Queued</th></tr></thead>
+          <tbody>{data.entries.map((e, i) => (
+            <tr key={`${e.host}-${e.state}-${i}`}>
+              <td>{e.position ?? '—'}</td><td>{e.host}</td><td>{state(e)}</td>
+              <td>{e.requested_by ? `requested by ${e.requested_by}` : e.urgent ? 'urgent' : e.score !== undefined ? Math.round(e.score) : '—'}</td>
+              <td>{reports(e)}</td><td><Time value={e.queued_at} /></td>
+            </tr>))}</tbody>
+        </table>
+      ))}
+      {data && !data.missing && <p className="muted small">One investigation at a time, the most urgent first, at most {data.max_per_hour ?? 3} an hour; an analyst's
+        request goes first. Reports on a host that is already waiting join its entry. Updated <Time value={data.updated ?? null} />.</p>}
+    </Section>
   );
 }
 

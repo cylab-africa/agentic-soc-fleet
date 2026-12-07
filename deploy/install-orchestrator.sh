@@ -20,12 +20,18 @@
 # Neither option needs OpenClaw on the orchestrator.
 #
 # This script also upgrades: re-run it from a newer bundle on a v0.2-da3f643 or
-# later install. It detects what is installed (no option menu), shows the
-# installed settings and asks once whether to keep them. It keeps the fleet CA, orchestrator certificate (unless you
-# issue a new one), enrollment secret, report-ingest token, queue, ledger and
-# enrolled nodes. A fleet installed before the rename (openclaw-* units,
-# /etc/openclaw) is not upgraded: the script offers to remove it, then installs
-# fresh, and its nodes enroll again.
+# later install. It detects what is installed (no option menu) and keeps its
+# settings, the fleet CA, orchestrator certificate, enrollment secret,
+# report-ingest token, queue, ledger and enrolled nodes.
+#
+# It asks only for what it cannot know: the Elastic addresses, the fleet and
+# analyst networks, an organization name for a new CA, the Elastic superuser's
+# name and password, and the model provider. Everything else takes its default (or, on an
+# upgrade, the installed value); --ask-all asks every question.
+#
+# A fleet installed before the rename (openclaw-* units, /etc/openclaw) is not
+# upgraded: the script offers to remove it, then installs fresh, and its nodes
+# enroll again.
 #
 # Run from the unpacked orchestrator bundle (deploy/make-bundles.sh)
 # or a copy of the repository, as the account the services will run under
@@ -33,6 +39,7 @@
 #   ./deploy/install-orchestrator.sh                     # asks which option
 #   ./deploy/install-orchestrator.sh --mode investigator
 #   ./deploy/install-orchestrator.sh --mode full
+#   ./deploy/install-orchestrator.sh --ask-all           # ask every setting
 #   ./deploy/install-orchestrator.sh --update-assistant  # update the web UI only
 #   ./deploy/install-orchestrator.sh --remove-assistant  # remove the web UI only
 #
@@ -57,14 +64,15 @@ REPO_ROOT="$(cd "$HERE/.." && pwd)"
 . "$HERE/lib/assistant.sh"
 trap 'fleet_forget_superuser' EXIT
 
-MODE=""; REMOVE_ASSISTANT=0; UPDATE_ASSISTANT=0
+MODE=""; REMOVE_ASSISTANT=0; UPDATE_ASSISTANT=0; ASK_ALL="${ASK_ALL:-0}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) MODE="${2:?--mode needs investigator or full}"; shift 2 ;;
     --mode=*) MODE="${1#*=}"; shift ;;
     --remove-assistant) REMOVE_ASSISTANT=1; shift ;;
     --update-assistant) UPDATE_ASSISTANT=1; shift ;;
-    -h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --ask-all) ASK_ALL=1; shift ;;
+    -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -111,7 +119,9 @@ if [ "$UPDATE_ASSISTANT" = 1 ]; then
     Not changed       : the SIEM AI investigator, the fleet services
 EOF
   confirm_yes "Proceed?" || die "aborted"
+  record_run upgrade
   assistant_install
+  record_run upgrade finished
   log "SIEM AI Assistant updated."
   exit 0
 fi
@@ -138,10 +148,11 @@ elif [ -z "$MODE" ] && investigator_installed; then
   _q="Add fleet dispatch (queue the alerts of open AI cases to security nodes)? Answering no only upgrades what is installed"
   if sudo test -f "$FLEET_SETTINGS"; then
     info "An earlier fleet install did not finish; its answers are offered again."
-    confirm_yes "$_q" && MODE=full
+    confirm_default y "$_q" && MODE=full
   else
-    confirm "$_q" && MODE=full
+    confirm_default n "$_q" && MODE=full
   fi
+  [ "$MODE" = full ] || info "To add fleet dispatch, run with --mode full."
   [ "$MODE" = full ] || MODE=investigator
 fi
 if [ -z "$MODE" ]; then
@@ -161,9 +172,14 @@ info "installation option: $MODE"
 
 WANT_ASSISTANT=0
 if [ "$HAS_ASSISTANT" = 1 ]; then
-  confirm_yes "Update the SIEM AI Assistant web UI too?" && WANT_ASSISTANT=1
+  confirm_default y "Update the SIEM AI Assistant web UI too?" && WANT_ASSISTANT=1
 else
-  confirm_yes "Also install the SIEM AI Assistant web UI (analysts sign in with their Elastic accounts)?" && WANT_ASSISTANT=1
+  # An upgrade does not add a web UI that was declined or removed earlier
+  _def=y; if fleet_installed || investigator_installed; then _def=n; fi
+  confirm_default "$_def" "Also install the SIEM AI Assistant web UI (analysts sign in with their Elastic accounts)?" && WANT_ASSISTANT=1
+fi
+if [ "$WANT_ASSISTANT" = 0 ] && [ "$HAS_ASSISTANT" = 0 ]; then
+  info "The SIEM AI Assistant web UI is not installed by this run (--ask-all offers it)."
 fi
 if [ "$WANT_ASSISTANT" = 0 ] && [ "$HAS_ASSISTANT" = 1 ]; then
   warn "The SIEM AI Assistant is installed and will not be updated by this run, so its Chat may lag
@@ -193,13 +209,14 @@ if [ "$MODE" = full ]; then
     Case reporter     : ${DET_REPORTER:-svc-siem-investigator}
     Dispatch interval : every $DET_EVERY min
 EOF
-    if confirm_yes "Keep these settings?"; then
+    if confirm_default y "Keep these settings?"; then
       KEEP=1
       ORCHESTRATOR_HOSTNAME="$DET_HOSTNAME"; ORCHESTRATOR_IP="$DET_IP"; FLEET_SUBNET_CIDR="$DET_SUBNET"
       ORCHESTRATOR_EXTRA_NAMES="$DET_EXTRA"
-      # Asked on their own even when the rest is kept: who may reach the fleet
-      # ports, and the names nodes connect by, change as nodes are added
-      # (another LAN, remote nodes behind a proxy). Enter keeps each one.
+      # With --ask-all, asked on their own even when the rest is kept: who may
+      # reach the fleet ports, and the names nodes connect by, change as nodes are
+      # added (another LAN, remote nodes behind a proxy). Enter keeps each one.
+      if [ "$ASK_ALL" = 1 ]; then
       echo
       info "Networks nodes connect from (comma-separated CIDRs): the LAN subnet(s) of local nodes"
       info "and, for remote nodes, the proxy's or VPN's address as this host sees it."
@@ -213,6 +230,9 @@ EOF
         -) ORCHESTRATOR_EXTRA_NAMES="" ;;
         *) ORCHESTRATOR_EXTRA_NAMES="$_ans" ;;
       esac
+      else
+        info "Kept. To change them: --ask-all (networks: also sudo agentic-fleet-firewall set ...)"
+      fi
       FLEET_KIBANA_USER="${DET_KIBANA_USER:-svc-fleet-report-sink}"
       CASE_REPORTER="${DET_REPORTER:-svc-siem-investigator}"; DISPATCH_EVERY_MIN="$DET_EVERY"
     fi
@@ -220,20 +240,22 @@ EOF
   if [ "$KEEP" = 0 ]; then
     fleet_forget_elastic
     # Detected values are the defaults; Enter keeps each one
-    prompt ORCHESTRATOR_HOSTNAME "Orchestrator hostname (certificate SAN)" "${DET_HOSTNAME:-$(hostname -s)}"
-    prompt ORCHESTRATOR_IP       "Orchestrator IP address (certificate SAN, node URLs)" "${DET_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-    info "Other names or addresses nodes may use to reach this orchestrator, such as the DNS"
-    info "name of a proxy that remote nodes connect through (comma-separated; '-' for none)."
-    prompt ORCHESTRATOR_EXTRA_NAMES "Other names" "${DET_EXTRA:--}"
+    prompt_default ORCHESTRATOR_HOSTNAME "Orchestrator hostname (certificate SAN)" "${DET_HOSTNAME:-$(hostname -s)}"
+    prompt_default ORCHESTRATOR_IP       "Orchestrator IP address (certificate SAN, node URLs)" "${DET_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+    if [ "$ASK_ALL" = 1 ]; then
+      info "Other names or addresses nodes may use to reach this orchestrator, such as the DNS"
+      info "name of a proxy that remote nodes connect through (comma-separated; '-' for none)."
+    fi
+    prompt_default ORCHESTRATOR_EXTRA_NAMES "Other names" "${DET_EXTRA:--}"
     [ "$ORCHESTRATOR_EXTRA_NAMES" = - ] && ORCHESTRATOR_EXTRA_NAMES=""
     info "Networks nodes connect from, as this host sees them (comma-separated CIDRs): the LAN"
     info "subnet(s) of local nodes and, for remote nodes, the proxy's or VPN's address here."
     info "Only these reach tcp 8770, 8772-8773. Change later: sudo agentic-fleet-firewall set ..."
     prompt FLEET_SUBNET_CIDR     "Fleet networks" "${DET_SUBNET:-10.0.0.0/24}"
     fleet_prompt_elastic
-    prompt FLEET_KIBANA_USER     "Kibana user for the fleet's case reads and comments" "${DET_KIBANA_USER:-svc-fleet-report-sink}"
-    prompt CASE_REPORTER         "Kibana user of the SIEM AI investigator (case reporter)" "${DET_REPORTER:-svc-siem-investigator}"
-    prompt DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
+    prompt_default FLEET_KIBANA_USER     "Kibana user for the fleet's case reads and comments" "${DET_KIBANA_USER:-svc-fleet-report-sink}"
+    prompt_default CASE_REPORTER         "Kibana user of the SIEM AI investigator (case reporter)" "${DET_REPORTER:-svc-siem-investigator}"
+    prompt_default DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
   fi
   fleet_prompt_dashboards
   [[ "$DISPATCH_EVERY_MIN" =~ ^[1-9][0-9]*$ ]] || die "the dispatch interval must be a whole number of minutes"
@@ -243,6 +265,8 @@ EOF
   if [ -s /etc/agentic-fleet/mcp-tls/report-ingest.token ]; then
     REPORT_INGEST_TOKEN="$(cat /etc/agentic-fleet/mcp-tls/report-ingest.token)"
     info "report-ingest token: existing token kept (nodes already use it)"
+  elif [ "$ASK_ALL" != 1 ]; then
+    REPORT_INGEST_TOKEN="${REPORT_INGEST_TOKEN:-$(gen_token)}"
   else
     prompt_or_generate REPORT_INGEST_TOKEN "Report-ingest bearer token (shared with every node)" y
   fi
@@ -257,10 +281,18 @@ elif [ "$WANT_ASSISTANT" = 1 ]; then
     Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
     Elastic TLS       : $(fleet_tls_desc)
 EOF
-    confirm_yes "Keep these settings?" || { fleet_forget_elastic; fleet_prompt_elastic; }
+    confirm_default y "Keep these settings?" || { fleet_forget_elastic; fleet_prompt_elastic; }
   else
     fleet_prompt_elastic
   fi
+fi
+
+[ "$WANT_ASSISTANT" = 1 ] && assistant_ask
+if [ "$MODE" = full ] && [ ! -f /etc/agentic-fleet/ca/ca.crt ]; then
+  ORGANIZATION="${ORGANIZATION:-}"
+  while [ -z "$ORGANIZATION" ]; do
+    prompt ORGANIZATION "Organization name for the new fleet CA certificate (its subject O=)"
+  done
 fi
 
 # ================================================================ review
@@ -272,14 +304,14 @@ if [ "$MODE" = full ]; then
   Service account   : $SERVICE_USER (services run as this account)
   Hostname / IP     : $ORCHESTRATOR_HOSTNAME / $ORCHESTRATOR_IP
   Other names       : ${ORCHESTRATOR_EXTRA_NAMES:-none}
-  Fleet CA          : $([ -f /etc/agentic-fleet/ca/ca.crt ] && echo "existing (/etc/agentic-fleet/ca)" || echo "none yet (asked below)")
+  Fleet CA          : $([ -f /etc/agentic-fleet/ca/ca.crt ] && echo "existing (/etc/agentic-fleet/ca)" || echo "new, for $ORGANIZATION")
   Fleet networks    : $FLEET_SUBNET_CIDR (tcp 8770, 8772-8773)
   Elasticsearch     : $ELASTIC_URL
   Kibana            : $KIBANA_URL${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
   Elastic TLS       : $(fleet_tls_desc)
   Fleet Kibana user : $FLEET_KIBANA_USER (role fleet_case_dispatch)
   Cases dispatched  : open/in-progress, tag ai-investigation, reporter $CASE_REPORTER
-  Dispatch interval : every $DISPATCH_EVERY_MIN min (enabled only after a dry run, if you confirm)
+  Dispatch interval : every $DISPATCH_EVERY_MIN min (a new install enables it after a dry run)
   Report dashboards : $([ "$SHIP_DASHBOARDS" = 1 ] && echo "yes (index agentic-soc-reports, Kibana dashboard)" || echo no)
   Node.js           : $(node -v) ($NODE_BIN)
 EOF
@@ -292,12 +324,14 @@ else
   fi
 fi
 cat <<EOF
-  AI Assistant      : $([ "$WANT_ASSISTANT" = 1 ] && echo "yes (SIEM AI Assistant web UI)" || echo no)
+  AI Assistant      : $([ "$WANT_ASSISTANT" = 1 ] && echo "yes (https port $ASSISTANT_PORT, analysts from $ANALYST_SUBNET)" || echo no)
   AI investigator   : installed or upgraded by siem-investigator/install.sh. It receives
-                      the answers above and the superuser credential, so it asks only
-                      for its own settings (model backend, limits, hourly schedule)
+                      the answers above and the superuser credential, and asks for the
+                      model provider
 EOF
 confirm_yes "Proceed with installation?" || die "aborted"
+RUN_ACTION=install; if fleet_installed || investigator_installed; then RUN_ACTION=upgrade; fi
+record_run "$RUN_ACTION"
 # Saved now, so a re-run after an interruption offers the same answers
 [ "$MODE" = full ] && fleet_save_settings
 
@@ -310,11 +344,12 @@ if [ "$MODE" = investigator ]; then
     fleet_stage_ca
     assistant_install
   fi
+  record_run "$RUN_ACTION" finished
   echo
   log "Orchestrator install complete (AI investigator only)."
   cat <<EOF
 Next:
-  - Check the hourly job and its logs: /var/log/correlate.log, /var/log/investigate.log
+  - Check the scheduled jobs and their logs: /var/log/correlate.log, /var/log/investigate.log
   - Review the AI cases in Kibana (Security > Cases, tag ai-investigation)$([ "$WANT_ASSISTANT" = 1 ] && echo " or in the SIEM AI Assistant")
   - To dispatch the AI cases' alerts to security nodes later, re-run with --mode full.
 EOF
@@ -330,11 +365,7 @@ fleet_stage_ca
 # ------------------------------------------------- fleet CA + orchestrator cert
 if [ ! -f /etc/agentic-fleet/ca/ca.crt ]; then
   warn "No fleet CA found at /etc/agentic-fleet/ca/ca.crt."
-  if confirm_yes "Create a NEW fleet CA on this host? (choose No if the CA lives on a separate provisioning host)"; then
-    ORGANIZATION="${ORGANIZATION:-}"
-    while [ -z "$ORGANIZATION" ]; do
-      prompt ORGANIZATION "Organization name for the fleet CA certificate (its subject O=)"
-    done
+  if confirm_default y "Create a NEW fleet CA on this host? (choose No if the CA lives on a separate provisioning host)"; then
     sudo mkdir -p /etc/agentic-fleet/ca && sudo chown "$USER:$USER" /etc/agentic-fleet/ca
     ( cd /etc/agentic-fleet/ca && umask 077
       openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out ca.key
@@ -354,9 +385,9 @@ if [ -f "$ORCH_CRT" ]; then
   if [ -n "$MISSING" ]; then
     warn "The orchestrator certificate does not list: $MISSING. Nodes that connect by
     one of those names refuse the connection until it is reissued."
-    confirm_yes "Issue a new orchestrator certificate (enrolled nodes accept it: they check it against the fleet CA)?" || NEW_CERT=0
+    confirm_default y "Issue a new orchestrator certificate (enrolled nodes accept it: they check it against the fleet CA)?" || NEW_CERT=0
   else
-    confirm "An orchestrator certificate exists. Issue a new one? (No keeps it; enrolled nodes accept a new one: they check it against the fleet CA)" || NEW_CERT=0
+    confirm_default n "An orchestrator certificate exists. Issue a new one? (No keeps it; enrolled nodes accept a new one: they check it against the fleet CA)" || NEW_CERT=0
   fi
 fi
 if [ "$NEW_CERT" = 0 ]; then
@@ -381,6 +412,7 @@ fi
 
 # ------------------------------------------------- code, Elastic objects, units
 fleet_install_code
+fleet_node_model
 fleet_elastic_key
 fleet_analyst_ignore
 fleet_install_report_sink_code
@@ -406,6 +438,7 @@ if command -v openclaw >/dev/null 2>&1 || [ -x "$HOME/.npm-global/bin/openclaw" 
     the soc-alert-poll job, disable it (openclaw cron disable <job-id>), or alerts are dispatched twice."
 fi
 
+record_run "$RUN_ACTION" finished
 echo
 log "Orchestrator install complete (AI investigator + fleet dispatch)."
 SANS="$(openssl x509 -in /etc/agentic-fleet/mcp-tls/orchestrator.crt -noout -ext subjectAltName 2>/dev/null \
@@ -417,8 +450,8 @@ Next:
     secret (sudo cat /etc/agentic-fleet/enrollment.secret; pass it over a trusted channel).
     Enrollment gives the node the fleet CA, its certificate, the report-ingest token and
     the model defaults, and registers the node's remediation key here.
-  - Model defaults offered to nodes: /etc/agentic-fleet/node-model.env (written by
-    deploy/setup-ollama-tls.sh; edit it for another model endpoint).
+  - Model offered to nodes: this orchestrator's (/etc/agentic-fleet/node-model.env). Each
+    node's installer can choose another, and asks for its own API key.
   - Enrolled nodes appear in:  node $V02_DIR/registration/queue-status.js
   - Watch dispatch:  journalctl -u agentic-fleet-case-dispatch -n 30
   - Node findings appear on each case as comments by $FLEET_KIBANA_USER.

@@ -61,14 +61,33 @@ then opens it in Kibana under your name with the report as its description.
 A triage report's page says whether it was investigated and, if not, why:
 for example a `malicious` verdict whose confidence is not in
 `INVESTIGATE_MIN_CONFIDENCE`, a host still in its `INVESTIGATE_COOLDOWN_HOURS`
-window, or a report waiting for the next hourly run. Any of them can be
+window, or its place in the investigation queue. Any of them can be
 investigated at once with **Investigate this report**.
 
 When you close an AI case, the Close dialog asks for a disposition: true
 positive, authorized (a penetration test, admin work, a deployment), false
 positive, benign, or undetermined. The case is tagged
 `disposition:<choice>`, and a "Disposition:" line is added to your closing
-comment, which the investigator reads as your decision.
+comment. Within about 15 minutes the comment is proposed as an analyst note.
+
+**Investigation queue.** Triage runs hourly; investigation runs on its own every
+5 minutes and takes reports from a queue, one at a time, the most urgent first:
+verdict and confidence, then alert severity and the host's criticality, plus
+`INVESTIGATE_QUEUE_AGING` points per hour waited. At most
+`MAX_INVESTIGATIONS_PER_HOUR` (default 3) start in an hour. New reports on a host
+that is waiting, or in its cooldown, join its entry and are investigated
+together. A malicious report with high confidence does not wait for the cooldown,
+and an analyst's request goes first and is outside the limit. The queue is on the
+**Run analysis** page.
+
+**Analyst notes** (Memory page) are what you want the AI to know. A note lasts
+until you remove it or its end date, and goes only to the hosts, host IP ranges
+and alert names it is about; a note without any goes into every report. Comments
+on closed AI cases are proposed as notes, or as updates of notes you have, to
+accept, edit or dismiss (nothing is proposed when a note already covers the case), and similar
+notes are suggested for merging (the merged note never covers more than the
+originals, which can be restored). Each note shows how many verdicts rested on
+it; one unused for 30 days is marked for review, never removed.
 
 **Closure hold.** When an analyst closes an AI case, later investigations that
 repeat it do not reopen it: for `ANALYST_NOTE_DAYS` (default 7), an
@@ -91,7 +110,7 @@ If the host already has an open AI case, the report is added to it instead.
 
 The assistant also offers **Run analysis** (start the investigator now),
 **Chat** (questions answered with read-only SIEM queries that run with your own
-Elastic privileges), **Memory** (the investigator's notes and standing notes),
+Elastic privileges), **Memory** (the investigator's memory and the analyst notes),
 and **Settings** (superusers can change the investigator's settings). See
 [`assistant/README.md`](../assistant/README.md).
 
@@ -162,7 +181,7 @@ When a pentest runs against hosts the SIEM monitors:
 4. The gaps inform SIEM rule changes.
 
 Alerts from authorized pentest hosts are expected activity during the test.
-Record the hosts and the test window as standing notes in the SIEM AI Assistant
+Record the hosts and the test window as analyst notes in the SIEM AI Assistant
 so their alerts are judged in that light, rather than hard-coding addresses. A
 permanent scanner or other SOC infrastructure belongs in `SOC_COMPONENTS`
 instead (see [What the AI knows about this SOC](#what-the-ai-knows-about-this-soc)).
@@ -193,8 +212,11 @@ component, the model is told so, with what the SOC's software creates on that
 host (narrowed to the node's OS when Elastic Fleet reports it), and the case
 report says so in a **Deployment context** section. The rules given to the
 model keep it checking path, time, account and command line: fleet-named
-services on a host that never enrolled, or created long after enrollment, stay
-suspicious.
+services on a host that never enrolled, or changed at a time when the fleet's
+installer was not running, stay suspicious. The installers record when they run
+(`install-times`, in `/etc/agentic-fleet` or `%ProgramData%\agentic-fleet`), and
+nodes report it when they poll, so an upgrade or reinstall is not taken for
+tampering.
 
 Each node also describes its own fleet software to its model, from the
 `fleet-footprint.json` installed with its code, the orchestrator address in its
@@ -207,7 +229,7 @@ python3 /opt/siem_ai_investigator/investigate.py --deployment-context           
 python3 /opt/siem_ai_investigator/investigate.py --deployment-context <host-or-ip>
 ```
 
-`DEPLOYMENT_CONTEXT=false` turns it off. Use standing notes for what only people
+`DEPLOYMENT_CONTEXT=false` turns it off. Use analyst notes for what only people
 know, such as a penetration test window.
 
 ## Report dashboards

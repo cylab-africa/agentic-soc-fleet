@@ -71,12 +71,14 @@ function migrateQueue(db) {
 //   host_id_reported  the last machine ID a poll reported, when it differs
 //   current_hostname  the name the node reported on its latest poll
 //   names             every name the node has had (JSON list), enrolled first
+//   installs          the node's last installer runs, as it reports them (JSON list)
 function migrateBindings(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(bindings)').all().map(c => c.name));
   if (!cols.has('host_id'))          db.exec('ALTER TABLE bindings ADD COLUMN host_id TEXT');
   if (!cols.has('host_id_reported')) db.exec('ALTER TABLE bindings ADD COLUMN host_id_reported TEXT');
   if (!cols.has('current_hostname')) db.exec('ALTER TABLE bindings ADD COLUMN current_hostname TEXT');
   if (!cols.has('names'))            db.exec('ALTER TABLE bindings ADD COLUMN names TEXT');
+  if (!cols.has('installs'))         db.exec('ALTER TABLE bindings ADD COLUMN installs TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS bindings_host_id ON bindings(host_id)');
 }
 
@@ -272,6 +274,15 @@ export function upsertBinding(db, uid, b, opts = {}) {
   });
 }
 
+// The installer runs a node reports, checked: at most 5, exact fields only.
+function cleanInstalls(list) {
+  const ts = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+  return (Array.isArray(list) ? list : []).slice(-5)
+    .filter(i => i && ts.test(i.started) && ['install', 'upgrade', 'uninstall'].includes(i.action))
+    .map(i => ({ started: i.started, finished: ts.test(i.finished) ? i.finished : null, action: i.action,
+                 version: typeof i.version === 'string' && /^[\w.+-]{1,60}$/.test(i.version) ? i.version : null }));
+}
+
 // On each poll. Returns the identity changes for the caller to ledger:
 //   { renamed: {from, to} }       the host now has another name (followed)
 //   { host_id_set: id }           first machine ID from a node enrolled before
@@ -279,7 +290,8 @@ export function upsertBinding(db, uid, b, opts = {}) {
 //                                 enrolled certificate)
 //   { host_id_mismatch: {pinned, reported} }  a different machine ID than the
 //                                 pinned one, first time it is seen (NOT adopted)
-export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id }) {
+//   { installs: [...] }           installer runs the node had not reported before
+export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id, installs }) {
   const cur = db.prepare('SELECT * FROM bindings WHERE node_uid=?').get(uid);
   if (!cur) return {};
   const out = {};
@@ -305,6 +317,18 @@ export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id 
               host_id=?, host_id_reported=? WHERE node_uid=?`)
     .run(JSON.stringify(ips || []), JSON.stringify(mergedMacs), last_seen, current,
          JSON.stringify(names), pinned, reported, uid);
+  const runs = cleanInstalls(installs);
+  if (runs.length) {
+    let before = [];
+    try { before = JSON.parse(cur.installs || '[]'); } catch { /* rewritten below */ }
+    const text = JSON.stringify(runs);
+    if (text !== JSON.stringify(before)) {
+      db.prepare('UPDATE bindings SET installs=? WHERE node_uid=?').run(text, uid);
+      const seen = new Set(before.map(i => i && i.started));
+      const fresh = runs.filter(i => !seen.has(i.started));
+      if (fresh.length) out.installs = fresh;
+    }
+  }
   return out;
 }
 

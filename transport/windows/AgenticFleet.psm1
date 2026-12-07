@@ -449,6 +449,22 @@ function Assert-FleetUrl {
   throw "$Name uses plain HTTP to $h, which would send $What unencrypted. Use https:// (plain HTTP is allowed only for this machine)."
 }
 
+# When the fleet software was installed, upgraded or removed here, as the installer
+# recorded it in install-times: "<start> <end or -> <action> <version>" lines, UTC.
+function Get-FleetInstallTimes ([int]$Max = 5) {
+  $out = @()
+  $f = Join-Path (Get-FleetPaths).Root 'install-times'
+  try { $lines = @([System.IO.File]::ReadAllLines($f)) } catch { return ,@() }
+  foreach ($line in $lines) {
+    if ($line -notmatch '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (\S+) (install|upgrade|uninstall)(?: ([\w.+-]{1,60}))?\s*$') { continue }
+    $m = $Matches
+    $fin = $null; if ($m[2] -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') { $fin = $Matches[0] }
+    $ver = $null; if ($m.ContainsKey(4)) { $ver = $m[4] }
+    $out += [ordered]@{ started = $m[1]; finished = $fin; action = $m[3]; version = $ver }
+  }
+  return ,@($out | Select-Object -Last $Max)
+}
+
 # ------------------------------------------------------------------ network identity
 
 function Get-FleetHostId {

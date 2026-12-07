@@ -7,9 +7,45 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.7] — 2026-12-07
+
+### Added
+- **Investigation queue.** Triage and investigation have separate cron entries
+  (hourly, and every 5 minutes). Investigations come from a queue that survives
+  restarts (`.investigate_queue.db`), one at a time, the most urgent first by
+  verdict, confidence, severity and host criticality, with waiting time counted.
+  Reports on a host that is waiting or in its cooldown are investigated together
+  instead of one being skipped. A malicious report with high confidence skips the
+  cooldown; **Investigate this report** goes first, and waits its turn when an
+  investigation is in progress. The queue is on the Run analysis page, and a
+  report's page gives its place.
+- **Analyst notes** replace standing notes and analyst decisions. A note lasts
+  until it is removed (or an optional end date) and reaches only the hosts, IP
+  ranges and alerts it names. Closed cases propose notes, and similar notes are
+  suggested for merging; an analyst accepts each. A closed case that an existing
+  note or proposal already covers proposes nothing, and one that adds to a note
+  proposes an update of it, shown before and after. Reports record the notes' text
+  (`analyst_notes_text`) and the notes a verdict rested on (`notes_applied`).
+- **Install times.** The installers record when they run, and nodes report it,
+  so the AI does not take the fleet's own upgrade or reinstall for tampering.
+
+### Changed
+- **The orchestrator installer asks only for what it cannot know**, including
+  the model provider; `--ask-all` asks for everything, as before. An upgrade now
+  also upgrades the investigator without asking.
+- **Nodes use the orchestrator's model provider and model** unless another is
+  chosen in the node installer, which asks for the API key.
+- `MAX_INVESTIGATIONS_PER_RUN` is now `MAX_INVESTIGATIONS_PER_HOUR` (the old
+  value is kept). A report during a host's cooldown is no longer added to its
+  case as a comment; it waits in the queue.
+
+### Fixed
+- A damaged notes file is reported and left alone; adding a note used to replace
+  it.
 
 ## [v0.2.6] — 2026-12-04
 

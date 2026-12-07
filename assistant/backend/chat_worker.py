@@ -254,7 +254,7 @@ How to work:
 - You cannot change anything: no alert, case, rule or host. If the analyst asks
   for a change, explain which Kibana page or which step of their process does it.
 
-Analyst decisions (cases a human analyst closed, with comments) and standing
+Analyst decisions (cases a human analyst closed, with comments) and analyst
 notes (context analysts recorded, such as an authorized test or a known-good
 tool) outrank earlier AI verdicts in the memory section. Their absence is not
 evidence either way.
@@ -305,9 +305,9 @@ def build_prompt(ctx, step, calls_left, final, nudge):
 {clip(req.get('decisions'), 6000) or 'none'}
 </analyst_decisions>
 
-<standing_notes>
-{clip(req.get('standing_notes'), 6000) or 'none'}
-</standing_notes>
+<analyst_notes>
+{clip(req.get('analyst_notes'), 6000) or 'none'}
+</analyst_notes>
 
 <deployment_context>
 {DEPLOYMENT_TEXT}

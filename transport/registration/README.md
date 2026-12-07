@@ -58,7 +58,7 @@ Runs on the orchestrator (or a host trusted to hold the fleet CA key).
 | `REG_ENROLLMENT_SECRET_FILE` | — (**required**) | The shared enrollment secret, at least 32 characters. |
 | `REG_REPORT_TOKEN_FILE` | `$REG_TLS_DIR/report-ingest.token` | Report-ingest token sent to nodes. |
 | `REG_EXEC_KEY_INCOMING` | `/var/lib/agentic-fleet/exec-keys-incoming` | Where nodes' remediation keys are dropped for `import-exec-keys.sh`. |
-| `REG_NODE_MODEL_FILE` | `/etc/agentic-fleet/node-model.env` | Optional model defaults (`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`) sent to nodes. |
+| `REG_NODE_MODEL_FILE` | `/etc/agentic-fleet/node-model.env` | The model nodes use by default, written by `install-orchestrator.sh` (`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`) sent to nodes. |
 | `REG_CERT_DAYS` | `1095` | Issued client-cert validity (3 years). |
 
 `import-exec-keys.sh` runs as root from `agentic-fleet-exec-keys.path`: it

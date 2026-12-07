@@ -168,7 +168,8 @@ function Invoke-Poll {
   # hostname and host_id let the orchestrator follow a rename: cases are routed by
   # host_id (the SIEM's host.id) before names
   $body = ConvertTo-FleetJson ([ordered]@{ ips = $net.ips; macs = $net.macs; hostname = (Get-FleetHostName)
-                                           host_id = (Get-FleetHostId); ack = $acked; slots = $slots })
+                                           host_id = (Get-FleetHostId); ack = $acked; slots = $slots
+                                           installs = (Get-FleetInstallTimes) })
   $r = Invoke-FleetHttp -Url $cfg.poll_url -Body $body -TimeoutSec 60 `
          -ClientCertificate (Get-FleetClientCertificate) -CaFile (Join-Path $paths.Tls 'ca.crt')
   if ($r.Status -ne 200) { throw "poll failed: HTTP $($r.Status) $($r.Body)" }

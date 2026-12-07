@@ -78,7 +78,7 @@ if [ "$UNINSTALL" = 1 ]; then
   info "pf: addresses blocked by the executor stay blocked until reboot (sudo pfctl -a com.apple/agentic-fleet -F all clears them)"
   if confirm_no "Also delete $CONF_DIR (settings, certificates, key, secrets), $SPOOL_DIR and $LOG_DIR? The node would have to enroll again."; then
     as_root rm -rf "$CONF_DIR" "$(dirname "$SPOOL_DIR")" "$LOG_DIR" "$EXEC_DB_DIR"; info "removed them (and the executor's approval log)"
-  else info "kept $CONF_DIR"; fi
+  else info "kept $CONF_DIR"; node_record_run uninstall finished; fi
   exit 0
 fi
 
@@ -287,6 +287,7 @@ if [ "$DRY" != 1 ]; then
   as_root tail -n 2 "$LOG_DIR/exec.log" 2>/dev/null | sed 's/^/    /' || true
 fi
 
+node_record_run "$RUN_ACTION" finished
 echo
 log "macOS node install complete."
 info "Logs     : $LOG_DIR/poll.log  (each investigation also leaves a .log in $SPOOL_DIR)"

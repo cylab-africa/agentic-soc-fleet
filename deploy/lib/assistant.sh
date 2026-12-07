@@ -141,8 +141,10 @@ assistant_chat() {
       sudo add-apt-repository universe && sudo apt-get install -y python3-requests python3-dotenv"
   fi
   sudo install -d -o root -g root -m 755 "$lib"
-  sudo install -o root -g root -m 644 "$REPO_ROOT/siem-investigator/siem_common.py" \
-    "$REPO_ROOT/siem-investigator/investigate.py" "$lib/"
+  local m
+  for m in siem_common note_scope note_suggest work_queue investigate; do
+    sudo install -o root -g root -m 644 "$REPO_ROOT/siem-investigator/$m.py" "$lib/"
+  done
   sudo install -m 600 -o "$USER" -g "$USER" /dev/null "$envf"
   {
     echo "# SIEM AI Assistant chat settings, read by chat_worker.py through the investigator's"
@@ -190,6 +192,29 @@ assistant_env_get() {
   sudo sed -n "s/^$1=//p" "$ASSISTANT_ETC/assistant.env" | tail -n1
 }
 
+# Sets ASSISTANT_PORT and ANALYST_SUBNET: the installed values (installs before
+# ANALYST_SUBNET was stored in assistant.env: the firewall rule for the port), else
+# the default port, and a question for the subnet. Called with the other questions
+# at the start of a run; assistant_install calls it again, which asks nothing new.
+assistant_ask() {
+  [ "${ASSISTANT_ASKED:-0}" = 1 ] && return 0
+  ASSISTANT_ASKED=1
+  ASSISTANT_OLD_PORT="$(assistant_env_get ASSISTANT_PORT)"
+  ASSISTANT_OLD_SUBNET="$(assistant_env_get ANALYST_SUBNET)"
+  if [ -z "$ASSISTANT_OLD_SUBNET" ] && [ -n "$ASSISTANT_OLD_PORT" ] && command -v ufw >/dev/null 2>&1; then
+    ASSISTANT_OLD_SUBNET="$(sudo ufw status 2>/dev/null | awk -v p="$ASSISTANT_OLD_PORT/tcp" '$1 == p && $2 == "ALLOW" {print $3; exit}')"
+    if [ "$ASSISTANT_OLD_SUBNET" = "Anywhere" ]; then ASSISTANT_OLD_SUBNET=""; fi
+  fi
+  ASSISTANT_PORT="${ASSISTANT_PORT:-}"; ANALYST_SUBNET="${ANALYST_SUBNET:-}"
+  prompt_default ASSISTANT_PORT "SIEM AI Assistant HTTPS port" "${ASSISTANT_OLD_PORT:-8443}"
+  local def_subnet="${FLEET_SUBNET_CIDR:-10.0.0.0/24}"; def_subnet="${def_subnet%%,*}"   # the first fleet network
+  if [ -n "$ASSISTANT_OLD_SUBNET" ]; then
+    prompt_default ANALYST_SUBNET "Analyst subnet allowed to reach it (CIDR)" "$ASSISTANT_OLD_SUBNET"
+  else
+    prompt ANALYST_SUBNET "Analyst subnet allowed to reach the SIEM AI Assistant (CIDR)" "$def_subnet"
+  fi
+}
+
 assistant_install() {
   local src="$REPO_ROOT/assistant" dist="$REPO_ROOT/assistant/web/dist"
   [ -f "$dist/index.html" ] || { warn "The SIEM AI Assistant web UI is not built ($dist). Use the bundle from
@@ -202,28 +227,16 @@ assistant_install() {
   local host ip port subnet
   host="${ORCHESTRATOR_HOSTNAME:-$(hostname -s)}"
   ip="${ORCHESTRATOR_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-  # On a reinstall or upgrade, the port and analyst subnet default to the values
-  # in the existing assistant.env (installs before ANALYST_SUBNET was stored
-  # there: the firewall rule for the port)
-  local old_port old_subnet
-  old_port="$(assistant_env_get ASSISTANT_PORT)"
-  old_subnet="$(assistant_env_get ANALYST_SUBNET)"
-  if [ -z "$old_subnet" ] && [ -n "$old_port" ] && command -v ufw >/dev/null 2>&1; then
-    old_subnet="$(sudo ufw status 2>/dev/null | awk -v p="$old_port/tcp" '$1 == p && $2 == "ALLOW" {print $3; exit}')"
-    if [ "$old_subnet" = "Anywhere" ]; then old_subnet=""; fi
-  fi
-  ASSISTANT_PORT="${ASSISTANT_PORT:-}"; prompt ASSISTANT_PORT "SIEM AI Assistant HTTPS port" "${old_port:-8443}"
+  assistant_ask
+  local old_port="$ASSISTANT_OLD_PORT" old_subnet="$ASSISTANT_OLD_SUBNET"
   port="$ASSISTANT_PORT"
-  ANALYST_SUBNET="${ANALYST_SUBNET:-}"
-  local def_subnet="${FLEET_SUBNET_CIDR:-10.0.0.0/24}"; def_subnet="${def_subnet%%,*}"   # the first fleet network
-  prompt ANALYST_SUBNET "Analyst subnet allowed to reach it (CIDR)" "${old_subnet:-$def_subnet}"
   subnet="$ANALYST_SUBNET"
 
   # Code: root-owned, so the service account cannot change what it runs
   sudo install -d -o root -g root -m 755 "$ASSISTANT_DIR" "$ASSISTANT_DIR/backend" "$ASSISTANT_DIR/web"
   sudo install -o root -g root -m 644 "$src/backend/soc_assistant.py" "$src/backend/pipeline_runner.py" \
     "$src/backend/chat_worker.py" "$src/backend/settings_agent.py" "$src/backend/settings_schema.json" \
-    "$ASSISTANT_DIR/backend/"
+    "$REPO_ROOT/siem-investigator/note_scope.py" "$ASSISTANT_DIR/backend/"
   sudo rm -rf "$ASSISTANT_DIR/web.new" && sudo cp -r "$dist" "$ASSISTANT_DIR/web.new"
   sudo chown -R root:root "$ASSISTANT_DIR/web.new" && sudo chmod -R a+rX,go-w "$ASSISTANT_DIR/web.new"
   sudo rm -rf "$ASSISTANT_DIR/web" && sudo mv "$ASSISTANT_DIR/web.new" "$ASSISTANT_DIR/web"
@@ -231,7 +244,7 @@ assistant_install() {
 
   # TLS certificate: from the fleet CA when this host holds it, else self-signed (test)
   if sudo test -s "$ASSISTANT_ETC/assistant.crt" && \
-     { [ "${ASSISTANT_KEEP_CREDENTIALS:-0}" = 1 ] || ! confirm "A SIEM AI Assistant certificate exists. Issue a new one? (No keeps it)"; }; then
+     { [ "${ASSISTANT_KEEP_CREDENTIALS:-0}" = 1 ] || ! confirm_default n "A SIEM AI Assistant certificate exists. Issue a new one? (No keeps it)"; }; then
     info "keeping $ASSISTANT_ETC/assistant.crt"
   elif sudo test -r /etc/agentic-fleet/ca/ca.key; then
     assistant_issue_cert "$host" "$ip"
@@ -247,7 +260,7 @@ assistant_install() {
 
   # The backend's own key: grant_api_key only
   if sudo test -s "$ASSISTANT_ETC/grant.apikey" && \
-     { [ "${ASSISTANT_KEEP_CREDENTIALS:-0}" = 1 ] || ! confirm "The SIEM AI Assistant's grant key exists. Create a new one? (No keeps it)"; }; then
+     { [ "${ASSISTANT_KEEP_CREDENTIALS:-0}" = 1 ] || ! confirm_default n "The SIEM AI Assistant's grant key exists. Create a new one? (No keeps it)"; }; then
     info "keeping $ASSISTANT_ETC/grant.apikey"
   else
     log "Creating Elastic role soc_assistant_grant (grant_api_key only), user svc-soc-assistant and its key"
@@ -327,7 +340,7 @@ EOF
   if investigator_installed && sudo test -f "$INVESTIGATOR_DIR/MEMORY.md" \
      && ! sudo -u "$USER" test -r "$INVESTIGATOR_DIR/MEMORY.md" 2>/dev/null; then
     local mgrp; mgrp="$(stat -c %G "$INVESTIGATOR_DIR")"
-    if confirm_yes "The assistant's account ($USER) cannot read the investigator's memory, so the Memory page would be empty. Add $USER to the group $mgrp for read access?"; then
+    if confirm_default y "The assistant's account ($USER) cannot read the investigator's memory, so the Memory page would be empty. Add $USER to the group $mgrp for read access?"; then
       sudo usermod -aG "$mgrp" "$USER" && info "$USER added to $mgrp (takes effect when soc-assistant starts below)"
     else
       warn "The Memory page stays empty until $USER can read $INVESTIGATOR_DIR/MEMORY.md (sudo usermod -aG $mgrp $USER, then restart soc-assistant)."
@@ -391,7 +404,7 @@ EOF
 
 # Remove the SIEM AI Assistant: its services, firewall rule, files and, if the
 # operator agrees, its Elastic user, role and key. The investigator, the fleet
-# and the standing notes in the investigator's directory (which triage and
+# and the analyst notes in the investigator's directory (which triage and
 # investigation still read) are left as they are.
 assistant_remove() {
   local port subnet es ca ins u
@@ -427,6 +440,6 @@ assistant_remove() {
   info "removed $ASSISTANT_DIR, $ASSISTANT_ETC, $RUNS_DIR and $SETTINGS_DIR"
   if investigator_installed; then
     local nf; nf="$(investigator_env STANDING_NOTES_FILE)"
-    info "The investigator keeps the standing notes (${nf:-$INVESTIGATOR_DIR/.standing_notes.json}); triage and investigation still read them until they expire."
+    info "The investigator keeps the analyst notes (${nf:-$INVESTIGATOR_DIR/.standing_notes.json}); triage and investigation still read them."
   fi
 }

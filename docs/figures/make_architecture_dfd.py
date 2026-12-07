@@ -92,7 +92,7 @@ entity(1030, 58, 220, 66, "Analyst", "Kibana and the SIEM AI Assistant;\ncloses 
 entity(1040, 565, 210, 56, "Model endpoint", "Ollama (local, TLS proxy) or a cloud API")
 
 # ---------------------------------------------------------------- orchestrator
-process(70, 205, 250, 100, "1.0", "SIEM AI investigator", "hourly: correlate alerts by host;\ninvestigate with read-only queries")
+process(70, 205, 250, 100, "1.0", "SIEM AI investigator", "correlate alerts by host hourly;\ninvestigate with read-only queries")
 process(390, 205, 240, 100, "2.0", "Case dispatcher", "every few minutes: routes each AI\ncase to its node by host.id")
 process(700, 205, 270, 100, "3.0", "SIEM AI Assistant", "web UI on TCP 8443; acts under\neach analyst's own SIEM key")
 store(70, 345, 250, 50, "D2", "Fleet CA and secrets", "CA key, enrollment secret, tokens")

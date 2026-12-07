@@ -7,7 +7,7 @@ the AI cases, node reports, fleet state and the shared memory, and lets an
 authorized analyst run the investigator on demand (Run analysis). Its other
 writes are each previewed first: chat answers questions with read-only queries,
 and an analyst can comment on and close AI cases (with their own key), add
-standing notes and change settings (through the settings service), and send
+analyst notes and change settings (through the settings service), and send
 directives to enrolled nodes (through the directive tool).
 
 ![SIEM AI Assistant, level 1 data flow of 3.0: the analyst's browser signs in over HTTPS; the web backend (3.1, soc_assistant.py) grants an API key on the analyst's behalf and runs every SIEM query, case comment and close with it; a chat worker (3.2) answers each question in its own process with the analyst's key and read-only query tools, calling the model; run requests go to the run service (3.3, the investigator's account, correlate.py and investigate.py), settings and standing notes to the settings service (3.4, the investigator's account, .env and notes), and directives to the directive tool (3.5), which writes the fleet state (D1). The backend reads the report spool (D3), the investigator's memory (D6) and fleet.db read-only.](../docs/figures/SIEM_AI_Assistant_Data_Flow.png)
@@ -59,14 +59,14 @@ Tabs, in order; sign-in always opens **Investigations**.
 | Investigations | Two views: **Investigations** (`siem-host-investigations`) and **Triage** (`siem-host-correlations`, written by `correlate.py`), filter by host and verdict, newest first, 10 per page by default (10, 20, 50 or 100), with **Refresh** (on the list and on each report); detail with the report. A triage report says whether it was investigated and, if not, why (the investigator's qualifying rule and settings as last exported, the investigation index, the host's cooldown), and has **Investigate this report** (a Run analysis run of `investigate.py -v --report <id>`); an investigation report with no case has **Open case…** (`investigate.py -v --open-case <id>`) | analyst's key |
 | Node reports | the report-sink spool, joined to cases through `case-tasks.json`; **Open case…** escalates a report that has no case (see below) | local; the case with the analyst's key |
 | Fleet | `fleet.db`: nodes, last poll (flagged after 15 min), queue per node, case dispatches, expiries; ledger hash chain verified on each load. Fleet network access: the fleet networks (`/etc/agentic-fleet/orchestrator.env`), their firewall rules at the last `agentic-fleet-firewall` run (`firewall-status.json`) and whether ufw is on (`/etc/ufw/ufw.conf`); changing them needs `sudo agentic-fleet-firewall` on the orchestrator | local, read-only |
-| Memory | `MEMORY.md`, the rotated `memory/YYYY-MM-DD.md` files, and the analyst decisions in effect (`.analyst_notes.json`) | local, read-only |
+| Memory | `MEMORY.md`, the rotated `memory/YYYY-MM-DD.md` files, the analyst notes, and recently closed cases (`.analyst_notes.json`) | local, read-only |
 | Chat | Questions answered by the model with the investigator's read-only query tools and a read-only list of the AI cases; "Ask about this case/report" buttons on case and report pages | analyst's key |
 | Settings | The investigator's `.env`: all 88 settings by category, with defaults; superusers can change them; **Test the configuration** opens Run analysis | settings service |
 | Run analysis | Start triage (`correlate.py -v`), investigation (`investigate.py -v`) or both, and follow the output live; recent runs, including those started from a triage report | see below |
 
 ## Run analysis
 
-A run is the hourly job started by hand, with `-v`, so it has the same effect:
+A run is a scheduled job started by hand, with `-v`, so it has the same effect:
 triage closes the alerts it judges benign or false positive, and
 investigations open Kibana cases.
 
@@ -87,8 +87,7 @@ investigations open Kibana cases.
 
 **Investigate this report** (on a triage report) queues a run of job `report`:
 `investigate.py -v --report <id>`. It investigates that one correlation report
-whatever its verdict, confidence (`INVESTIGATE_MIN_CONFIDENCE`) or the hourly
-checkpoint, and opens or updates a case if the result calls for one. The
+whatever its verdict or confidence (`INVESTIGATE_MIN_CONFIDENCE`), ahead of everything in the investigation queue, and opens or updates a case if the result calls for one. The
 backend first reads the report with the analyst's own key; the report ID
 (Elasticsearch `_id`, `[A-Za-z0-9_-]`) is checked on both sides and passed to
 the script as its own argument. Same permission and one-run-at-a-time rule as
@@ -203,7 +202,7 @@ Entries in `.env` that are not current settings are listed separately.
   .env" so they can be removed.
 - **Reading:** each page load asks the same service for a fresh copy with the
   keys masked. The assistant never opens `.env`.
-- **When changes apply:** the next run (hourly, or Run analysis). Chat keeps
+- **When changes apply:** the next run (scheduled, or Run analysis). Chat keeps
   the model settings copied at installation (`chat.env`); re-run the installer
   to refresh them.
 
@@ -218,12 +217,12 @@ the analyst's name.
 
 | Write | Where | Who | How |
 |---|---|---|---|
-| **Standing notes** | Memory tab | Add: `ASSISTANT_RUN_PRIVILEGES` (could close alerts). Remove: the author or an Elastic superuser | `siem-ai-settings.service` (investigator account) writes `.standing_notes.json` in the investigator's directory: `{id, text, host or null, created_by, created_at, expires_at}`, 5–1,000 characters, 1–365 days, at most 200 active |
+| **Analyst notes** | Memory tab | Add, accept or dismiss a suggestion: `ASSISTANT_RUN_PRIVILEGES` (could close alerts). Edit, remove, restore: the author or an Elastic superuser | `siem-ai-settings.service` (investigator account) writes `.standing_notes.json` in the investigator's directory; what a note holds is in `siem-investigator/note_scope.py` |
 | **Directives to a node** | Fleet tab (**Send directive**), or a case (**Send to node**, shown only when the case's host is enrolled with this orchestrator) | `ASSISTANT_RUN_PRIVILEGES` | `operator-directive.js` builds the text (the analyst's objective, a fixed read-only rule, and from a case its title and AI report inside an untrusted-data block), queues it as `op-<node>-<time>` with a 1–168 hour expiry, and records it in the ledger with `by: <analyst>`. From a case, the task is linked to the case, so the node's finding is posted there as a comment |
 | **Case comment** | Case page | Whatever Kibana allows the analyst's key | `POST /api/cases/{id}/comments` with the analyst's own key |
 | **Close case** | Case page | Whatever Kibana allows the analyst's key | A required disposition (true positive, authorized, false positive, benign, undetermined) and comment; the comment, with a "Disposition:" line added, is posted, then `PATCH /api/cases` sets the case to closed and tags it `disposition:<choice>` (replacing any earlier disposition tag), with the analyst's key. The preview shows the comment and tag and says whether alert status sync will close the attached alerts |
 
-**Standing notes** are context such as an authorized test window or a known-good tool. Chat, triage and investigation all read them: triage and investigation give each host's active notes (its own and those for all hosts) to the model next to the analyst decisions, and record the IDs of the notes they used in each report (`standing_note_ids`). The file is the investigator's `STANDING_NOTES_FILE` (default `.standing_notes.json` in its directory); the settings service writes whichever file the investigator's `.env` names, so writer and reader always agree.
+**Analyst notes** are context such as an authorized test or a known-good tool. A note lasts until it is removed or its optional end date. Triage and investigation give the model the notes that match the host and its alerts (at most `NOTES_PER_REPORT`), record their IDs (`standing_note_ids`), their text (`analyst_notes_text`) and the ones the verdict rests on (`notes_applied`); chat reads all active notes. The investigator proposes a note from each AI case closed with a comment and suggests merges of similar notes (`note_suggest.py`, `NOTE_SUGGESTIONS=false` turns it off); nothing changes until an analyst accepts. A merge that would cover more than the notes it replaces is refused. Removed, edited and merged notes are kept in the file. Notes from before v0.2.7 keep their host and end date.
 
 **Directives** are always read-only: the node's agent is told not to change
 the host or remediate. Remediation still needs an approval minted on the
@@ -239,7 +238,7 @@ orchestrator, which the assistant cannot do.
   cookie is `SameSite=Strict`.
 - **Rate limits:** 5 failed sign-ins per username, or 20 per IP address,
   within 10 minutes. Sign-ins, refusals and sign-outs are logged to the journal.
-- **Writes:** sign-in, sign-out, run requests, chat questions, settings changes, standing notes, directives and case comments or closures (`POST`) only; `PUT`,
+- **Writes:** sign-in, sign-out, run requests, chat questions, settings changes, analyst notes, directives and case comments or closures (`POST`) only; `PUT`,
   `PATCH` and `DELETE` return 405.
 - **Path checks:** report, memory and case IDs are checked against strict
   patterns, and static files cannot be served from outside the build directory.
@@ -294,7 +293,7 @@ Answering no to the assistant question leaves an installed assistant as it is
 This stops and deletes its services, firewall rule, `/opt/soc-assistant`,
 `/etc/agentic-fleet/assistant` and its run and settings directories, and, if
 you agree, deletes its Elastic user, role and key (with an Elastic superuser
-credential, not stored). The investigator, the fleet and the standing notes
+credential, not stored). The investigator, the fleet and the analyst notes
 (still read by triage and investigation until they expire) are not changed.
 
 ### Manual setup (without the installer)

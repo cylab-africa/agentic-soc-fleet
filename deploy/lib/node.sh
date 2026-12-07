@@ -71,6 +71,23 @@ node_version_ok() {
   [[ "$maj" =~ ^[0-9]+$ && "$min" =~ ^[0-9]+$ ]] && { [ "$maj" -gt 22 ] || { [ "$maj" -eq 22 ] && [ "$min" -ge 5 ]; }; }
 }
 
+# Records this run in $CONF_DIR/install-times, so the fleet's own install or upgrade
+# is not taken for tampering: the node's investigations and, through its polls, the
+# orchestrator's read it. node_record_run install|upgrade|uninstall [finished]
+# (the end is - until the run finishes; the last 20 runs are kept).
+INSTALL_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+node_record_run() {
+  local f="$CONF_DIR/install-times" end=- ver tmp
+  [ "${2:-}" = finished ] && end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ver="$(head -n1 "${BUNDLE:-.}/VERSION" 2>/dev/null | tr -cd 'A-Za-z0-9._+-' || true)"
+  tmp="$(mktemp)"
+  { as_root cat "$f" 2>/dev/null | grep -v "^$INSTALL_STARTED " | tail -n 19 || true
+    echo "$INSTALL_STARTED $end $1${ver:+ $ver}"; } > "$tmp"
+  as_root mkdir -p "$CONF_DIR"
+  as_root install -m 644 "$tmp" "$f" || warn "could not record this run in $f"
+  rm -f "$tmp"
+}
+
 # ------------------------------------------------------------------ settings
 
 ENV_FILE=""; HAVE_SETTINGS=0; KEEP=0
@@ -127,20 +144,52 @@ node_ask_settings() {
   fi
 }
 
-# Model settings, after enrollment. Defaults: what the orchestrator offered at
-# this enrollment, otherwise the current settings.
+# Model settings, after enrollment. A node uses the orchestrator's model provider
+# and model (what enrollment brought) unless the operator picks another. The API
+# key never comes from the orchestrator: it is asked here, unless the node keeps
+# the model it has.
 node_ask_model() {
   local d_backend="" d_url="" d_model="" d_ca="" k v
-  if [ "$DO_ENROLL" = 1 ] && as_root test -s "$CONF_DIR/model-defaults.json"; then
+  OLD_BACKEND="$LLM_BACKEND"
+  local use_offer=0
+  if [ "$ASK_MODEL" = 1 ] && as_root test -s "$CONF_DIR/model-defaults.json"; then
     while IFS='=' read -r k v; do
       case "$k" in LLM_BACKEND) d_backend="$v" ;; LLM_URL) d_url="$v" ;; LLM_MODEL) d_model="$v" ;; LLM_CA_CERT) d_ca="$v" ;; esac
     done < <(as_root "$NODE_BIN" -e '
       const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")) || {};
       for (const k of ["LLM_BACKEND", "LLM_URL", "LLM_MODEL", "LLM_CA_CERT"])
         if (typeof d[k] === "string" && /^[^\n=]*$/.test(d[k]) && d[k]) console.log(k + "=" + d[k]);' "$CONF_DIR/model-defaults.json" 2>/dev/null || true)
-    [ -n "$d_url" ] && info "The orchestrator offers: ${d_backend:-ollama} ${d_model:-(no model name)} at $d_url"
+    [ -n "$d_url" ] && d_backend="${d_backend:-ollama}"
   fi
-  if [ "$ASK_MODEL" = 1 ]; then
+  if [ -n "$d_backend" ]; then
+    echo
+    info "The orchestrator's model: $d_backend ${d_model:-(no model name)}${d_url:+ at $d_url}"
+    confirm_no "Use a different model provider or model on this node?" || use_offer=1
+  fi
+  if [ "$use_offer" = 1 ]; then
+    LLM_BACKEND="$(lower "$d_backend")"; LLM_URL="$d_url"
+    if [ -z "$LLM_URL" ] && [ "$LLM_BACKEND" = ollama ]; then
+      info "The orchestrator's Ollama answers only on the orchestrator (deploy/setup-ollama-tls.sh there"
+      info "opens it to nodes). Enter the URL this node reaches Ollama at."
+    fi
+    while ! url_ok "$LLM_URL"; do
+      [ -z "$LLM_URL" ] || warn "Plain http:// to another host would send prompts unencrypted. Use https:// (see deploy/setup-ollama-tls.sh)."
+      ask_required LLM_URL "Model URL" ""
+    done
+    LLM_MODEL="$d_model"
+    [ -n "$LLM_MODEL" ] || ask_required LLM_MODEL "Model name" ""
+    case "$d_ca" in
+      fleet) LLM_CA_CERT="$TLS_DIR/ca.crt" ;;
+      private)
+        ask LLM_CA_IN "CA certificate file of the model server (blank for a public CA)" ""
+        LLM_CA_CERT=""
+        if [ -n "$LLM_CA_IN" ]; then
+          [ -f "$LLM_CA_IN" ] || die "file not found: $LLM_CA_IN"
+          LLM_CA_SRC="$LLM_CA_IN"; LLM_CA_CERT="$TLS_DIR/llm-ca.crt"
+        fi ;;
+      *) LLM_CA_CERT="" ;;
+    esac
+  elif [ "$ASK_MODEL" = 1 ]; then
     echo
     info "Model for investigations on this node. Prompts carry command lines, user names and"
     info "addresses, so the URL must be https:// unless the model runs on this machine."
@@ -184,7 +233,7 @@ node_ask_model() {
     info 'Model endpoint certificate: "fleet" if it is behind deploy/setup-ollama-tls.sh (fleet CA),'
     info 'a CA file path for another private CA, or blank for a public endpoint (system trusted roots).'
     local ca_def="$LLM_CA_CERT"; [ "$LLM_CA_CERT" = "$TLS_DIR/ca.crt" ] && ca_def=fleet
-    [ -n "$d_url" ] && [ "$LLM_URL" = "$d_url" ] && ca_def="${d_ca:-$ca_def}"
+    [ -n "$d_url" ] && [ "$LLM_URL" = "$d_url" ] && [ "$d_ca" != private ] && ca_def="${d_ca:-$ca_def}"
     ask LLM_CA_IN "Model CA (fleet, a file path, or blank)" "$ca_def"
     case "$LLM_CA_IN" in
       "") LLM_CA_CERT="" ;;
@@ -198,13 +247,15 @@ node_ask_model() {
   case "$LLM_BACKEND" in
     ollama) ;;
     *)
-      if ! as_root test -s "$SECRETS_DIR/llm-api.key" || [ "$ASK_MODEL" = 1 ]; then
-        while :; do
-          ask_secret NEW_API_KEY "Model API key$(as_root test -s "$SECRETS_DIR/llm-api.key" && echo ' (blank keeps the current one)')"
-          [ -n "$NEW_API_KEY" ] || as_root test -s "$SECRETS_DIR/llm-api.key" && break
-          warn "The $LLM_BACKEND backend needs an API key."
-        done
-      fi ;;
+      # A key for another provider is not offered: it would only be refused
+      local keep=0
+      as_root test -s "$SECRETS_DIR/llm-api.key" && [ "$LLM_BACKEND" = "$OLD_BACKEND" ] && keep=1
+      # Keeping the model keeps its key
+      while [ "$ASK_MODEL" = 1 ] || [ "$keep" = 0 ]; do
+        ask_secret NEW_API_KEY "$LLM_BACKEND API key$([ "$keep" = 1 ] && echo ' (blank keeps the current one)')"
+        { [ -n "$NEW_API_KEY" ] || [ "$keep" = 1 ]; } && break
+        warn "The $LLM_BACKEND backend needs an API key."
+      done ;;
   esac
 }
 
@@ -213,7 +264,7 @@ node_review() {
   log "Review"
   info "Node host name : $NODE_ID"
   info "Orchestrator   : https://$ORCH:8773/poll (poll), https://$ORCH:8770/mcp (reports)"
-  if [ "$ASK_MODEL" = 1 ]; then info "Model          : $([ "$DO_ENROLL" = 1 ] && echo "asked after enrollment (the orchestrator's defaults are offered)" || echo "asked after you proceed")"
+  if [ "$ASK_MODEL" = 1 ]; then info "Model          : $([ "$DO_ENROLL" = 1 ] && echo "the orchestrator's, unless you choose another after enrollment" || echo "asked after you proceed")"
   else info "Model          : $LLM_BACKEND $LLM_MODEL at $LLM_URL"; fi
   info "Enroll         : $([ "$DO_ENROLL" = 1 ] && echo 'yes (CA, certificate, token and model defaults from the orchestrator)' || echo 'no (already enrolled)')"
   info "Node.js        : $NODE_BIN ($("$NODE_BIN" -v))"
@@ -230,6 +281,8 @@ node_review() {
 node_install_code() {
   local src="$1"
   log "Installing the node code in $CODE_DIR"
+  RUN_ACTION=install; [ "$HAVE_SETTINGS" = 1 ] && RUN_ACTION=upgrade
+  node_record_run "$RUN_ACTION"
   as_root mkdir -p "$CODE_DIR"
   # Flat, as on Windows: the subfolders of earlier installs and the previous
   # files go (the macOS runtime/ folder stays).

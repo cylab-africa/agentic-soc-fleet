@@ -59,7 +59,7 @@ orchestrator:
 | Fleet CA certificate | Verifying the orchestrator on every later connection, and the fleet's Ollama TLS proxy |
 | This node's certificate (3 years), for a key made on the node | Polling and report submission over mutual TLS |
 | Report-ingest token | Submitting reports |
-| Model defaults (`/etc/agentic-fleet/node-model.env`, written by `deploy/setup-ollama-tls.sh`) | Offered as the installer's model answers |
+| The orchestrator's model provider and model (`/etc/agentic-fleet/node-model.env`) | Used unless you choose another for this node. The API key never comes from the orchestrator: the installer asks for it |
 
 The node also generates its own remediation key and registers it with the
 orchestrator, which stores it in `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`
@@ -93,8 +93,9 @@ warns and investigations fail until the model settings are fixed.
 
 **Re-running the installer** shows the installed settings and asks two separate
 questions: whether to keep the host name and orchestrator, and, when a model is
-set, whether to change the model (backend, URL, name and API key). A node with
-no model yet is always asked for one. So changing only the model means Yes to
+set, whether to change the model (backend, URL, name and API key). A node with no
+model yet uses the orchestrator's unless you choose another, and asks for the API
+key. So changing only the model means Yes to
 the first and Yes to the second.
 
 ## Windows

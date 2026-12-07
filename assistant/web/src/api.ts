@@ -122,7 +122,19 @@ export interface SettingsView {
   stale: boolean; can_edit: boolean; admin_requirement: string;
 }
 
-export interface StandingNote { id: string; text: string; host: string | null; created_by: string; created_at: string; expires_at: string; active: boolean }
-export interface NotesView { enabled: boolean; reason: string | null; stale: boolean; notes: StandingNote[]; can_add: boolean; is_admin: boolean; me: string }
+export interface NoteScope { hosts: string[]; networks: string[]; alerts: string[]; expires_at: string | null }
+export interface AnalystNote extends NoteScope { id: string; text: string; scope: string; state: 'active' | 'removed' | 'replaced' | 'merged';
+  created_by: string; created_at: string; edited_by?: string; changed_by?: string; changed_at?: string; active: boolean;
+  source?: { case_id: string; title: string | null }; merged_from?: string[];
+  applied: number | null; last_applied: string | null; review: boolean }
+export interface NoteProposal extends NoteScope { key: string; text: string; by_model: boolean; updates?: string; case_id: string; title: string; url: string | null;
+  host: string; closed_by: string | null; closed_at: string; comments: { author: string; at: string; text: string }[] }
+export interface NoteMerge extends NoteScope { id: string; ids: string[]; text: string; reason: string }
+export interface NotesView { enabled: boolean; reason: string | null; stale: boolean; notes: AnalystNote[]; proposals: NoteProposal[];
+  merges: NoteMerge[]; review_days: number; can_add: boolean; is_admin: boolean; me: string }
+export interface QueueEntry { host: string; state: 'queued' | 'running' | 'done' | 'failed' | 'expired' | 'skipped'; requested_by: string | null;
+  urgent: boolean; queued_at: string | null; not_before: string | null; started_at: string | null; finished_at: string | null;
+  attempts: number; note: string | null; report_ids: string[]; position?: number; score?: number; ready?: boolean }
+export interface QueueView { entries: QueueEntry[]; recent?: QueueEntry[]; updated?: string; max_per_hour?: number; missing?: boolean }
 export interface DirectivePreview { ok: true; node: string; node_uid: string; last_seen: string | null; task_id_example: string; ttl_hours: number; case_id: string | null; directive: string }
 export interface DirectiveResult { ok: true; task_id: string; node: string; expires_at: string; depth: number; case_id: string | null }

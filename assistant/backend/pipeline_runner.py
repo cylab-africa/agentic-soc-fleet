@@ -4,14 +4,15 @@
 Started by systemd (siem-ai-run.service, triggered by siem-ai-run.path when
 PIPELINE_RUNS_DIR/requests is not empty), as the investigator's own account,
 in the investigator's directory. For each request, oldest first, it runs the
-same commands as the hourly cron job, with -v:
+same commands as the scheduled jobs, with -v:
 
     triage       correlate.py -v
     investigate  investigate.py -v
-    both         correlate.py -v, then investigate.py -v (as cron: the second
-                 runs whatever the first returned)
-    report       investigate.py -v --report <id>: one correlation report,
-                 whatever its verdict, confidence or the checkpoint
+    both         correlate.py -v, then investigate.py -v (whatever the first
+                 returned)
+    report       investigate.py -v --report <id> --requested-by <user>: one
+                 correlation report, whatever its verdict or confidence,
+                 ahead of everything in the investigation queue
     case         investigate.py -v --open-case <id> --requested-by <user>: a
                  Kibana case for a saved investigation that opened none (for
                  example one held back by a recent analyst closure)
@@ -21,7 +22,7 @@ Output goes to PIPELINE_RUNS_DIR/<id>.log; progress and exit codes to
 only its job name chooses what runs, from the fixed list above; nothing in it
 is passed to a shell. The values passed to a script are a report or case
 job's document ID, as its own argument, after checking it against
-REPORT_ID_RE, and for a case job the requester's name (word characters, '.',
+REPORT_ID_RE, and the requester's name (word characters, '.',
 '@' and '-' only). If a scheduled run holds the investigator's
 lock, the script exits at once and the run is marked skipped.
 
@@ -51,6 +52,7 @@ JOBS = {"triage": ["correlate.py"], "investigate": ["investigate.py"],
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an Elasticsearch document _id
 LOCKED = "Previous run still in progress"
+QUEUED = "An investigation is in progress"      # investigate.py QUEUED_MARK
 
 
 def now():
@@ -86,7 +88,7 @@ def run_one(req_path):
         say(f"ignoring invalid request {os.path.basename(req_path)}")
         os.unlink(req_path)
         return
-    extra_args = (["--report", report_id] if job == "report"
+    extra_args = (["--report", report_id] + (["--requested-by", user] if user else []) if job == "report"
                   else ["--open-case", report_id, "--requested-by", user] if job == "case" else [])
     st = {"id": rid, "job": job, "requested_by": user, "requested_at": req.get("requested_at"),
           "state": "running", "started_at": now(), "finished_at": None, "note": None,
@@ -96,7 +98,7 @@ def run_one(req_path):
     os.unlink(req_path)
     say(f"run {rid} ({job}{' ' + report_id if report_id else ''}) for {user}: started")
     log_path = os.path.join(RUNS, f"{rid}.log")
-    skipped = []
+    skipped, queued = [], False
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PIPELINE_", "RUN_"))}
     with open(log_path, "ab", buffering=0) as log:
         for step in st["steps"]:
@@ -120,14 +122,20 @@ def run_one(req_path):
             # The investigator exits 0 at once when a scheduled run holds its lock
             with open(log_path, "rb") as fh:
                 fh.seek(start)
-                if LOCKED.encode() in fh.read(65536):
+                head = fh.read(65536)
+                if LOCKED.encode() in head:
                     skipped.append(step["script"])
+                if QUEUED.encode() in head:
+                    queued = True
             write_status(st)
     failed = any(s["exit_code"] for s in st["steps"])
     st["state"] = "failed" if failed else "skipped" if len(skipped) == len(st["steps"]) else "finished"
     if skipped:
         st["note"] = (f"{' and '.join(skipped)} did not run: a scheduled run held the "
                       "investigator's lock")
+    if queued:
+        st["note"] = ("Queued: an investigation is in progress, and this report is first in line "
+                      "after it. Its result appears under Investigations, not in this log.")
     st["finished_at"] = now()
     write_status(st)
     codes = ", ".join("%s %s" % (s["script"], s["exit_code"]) for s in st["steps"])

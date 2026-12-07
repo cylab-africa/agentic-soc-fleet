@@ -16,6 +16,7 @@
   "nodes": {
     "linux": [
       "the install: an administrator runs the installer in an interactive or remote session (console, RDP or SSH) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized",
+      "each installer run (first install, upgrade or reinstall): as root through sudo, it stops agentic-fleet-poll-client and agentic-fleet-exec, deletes and replaces the files in /opt/agentic-fleet, rewrites /etc/agentic-fleet/node.env and the unit files, reloads systemd and starts the services again; these stops, deletions and changes are the installer's, not tampering, when they fall in a recorded run",
       "systemd service agentic-fleet-poll-client (root): node /opt/agentic-fleet/poll-client.js, polling the orchestrator",
       "systemd socket and service agentic-fleet-exec (root): node /opt/agentic-fleet/exec-service.js on the Unix socket /run/agentic-fleet-exec.sock (remediation executor, dry-run unless installed live)",
       "unit files /etc/systemd/system/agentic-fleet-poll-client.service, agentic-fleet-exec.service and agentic-fleet-exec.socket",
@@ -26,6 +27,7 @@
     ],
     "macos": [
       "the install: an administrator runs the installer in an interactive or remote session (console, RDP or SSH) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized",
+      "each installer run (first install, upgrade or reinstall): as root through sudo, it runs launchctl bootout on agentic-fleet.poll-client and agentic-fleet.exec, deletes and replaces the files in /opt/agentic-fleet, rewrites /etc/agentic-fleet/node.env and the two LaunchDaemon property lists, and runs launchctl bootstrap again; these stops, deletions and changes are the installer's, not tampering, when they fall in a recorded run",
       "LaunchDaemon agentic-fleet.poll-client (/Library/LaunchDaemons/agentic-fleet.poll-client.plist, root): the Node.js runtime in /opt/agentic-fleet/runtime running /opt/agentic-fleet/poll-client.js",
       "LaunchDaemon agentic-fleet.exec (/Library/LaunchDaemons/agentic-fleet.exec.plist, root): exec-service.js on the Unix socket /var/run/agentic-fleet/exec.sock (remediation executor, dry-run unless installed live)",
       "code and the Node.js runtime (from nodejs.org) in /opt/agentic-fleet; settings, certificates and secrets in /etc/agentic-fleet; directives and reports in /var/db/agentic-fleet/spool; approval log in /var/db/agentic-fleet-exec; logs in /Library/Logs/agentic-fleet",
@@ -35,6 +37,7 @@
     ],
     "windows": [
       "the install: an administrator runs the installer in an interactive or remote session (console or RDP) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized; it runs install-node-windows.ps1 with -ExecutionPolicy Bypass",
+      "each installer run (first install, upgrade or reinstall): install-node-windows.ps1 in an elevated PowerShell stops, unregisters and registers again the scheduled tasks 'Agentic Fleet Poll' and 'Agentic Fleet Exec', deletes and replaces the files in C:\\Program Files\\agentic-fleet, sets their permissions and rewrites node.json; these task deletions, file deletions and changes are the installer's, not tampering, when they fall in a recorded run",
       "scheduled task 'Agentic Fleet Poll' (SYSTEM, at startup): powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:\\Program Files\\agentic-fleet\\poll-client.ps1\"",
       "scheduled task 'Agentic Fleet Exec' (SYSTEM, at startup): the same powershell.exe command line with exec-service.ps1, listening on 127.0.0.1:8774 only (remediation executor, dry-run unless installed live)",
       "code in C:\\Program Files\\agentic-fleet; settings (node.json), certificates, secrets, spool, logs and the approval log in C:\\ProgramData\\agentic-fleet (SYSTEM and Administrators only)",

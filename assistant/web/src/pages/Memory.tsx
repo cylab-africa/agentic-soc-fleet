@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import type { MemoryIndex } from '../api';
 import { ErrorBox, KibanaButton, Loading, Section, Time, Untrusted, useApi } from '../ui';
-import StandingNotes from './Notes';
+import AnalystNotes from './Notes';
 
 const PAGE_SIZES = [10, 20, 50, 100];
 
 export default function MemoryPage({ day }: { day?: string }) {
   const index = useApi<MemoryIndex>('/api/memory');
   const dayDoc = useApi<{ day: string; text: string }>(day ? `/api/memory/${encodeURIComponent(day)}` : null);
-  // Analyst decisions come in one response; they are paged here so a long
+  // Closed cases come in one response; they are paged here so a long
   // list does not push the memory files down the page
   const [perPage, setPerPage] = useState(PAGE_SIZES[0]);
   const [page, setPage] = useState(1);
@@ -32,9 +32,9 @@ export default function MemoryPage({ day }: { day?: string }) {
         </ul>
       </aside>
       <div>
-        <StandingNotes />
-        <Section title="Analyst decisions in effect">
-          {total === 0 ? <p className="muted">No AI case closed by an analyst in the decision window.</p> : (
+        <AnalystNotes />
+        <Section title="Recently closed cases">
+          {total === 0 ? <p className="muted">No AI case closed by an analyst recently.</p> : (
             shown.map((n) => (
               <article key={n.case_id} className="comment">
                 <header><strong>{n.host}</strong> · closed by {n.closed_by || 'an analyst'} at <Time value={n.closed_at} />

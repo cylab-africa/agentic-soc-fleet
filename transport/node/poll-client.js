@@ -28,6 +28,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { machineId, currentHostname } from './host-id.js';
+import { installTimes } from './install-times.js';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -175,7 +176,8 @@ function pollOnce() {
     const slots = Math.max(0, MAX_CONCURRENT - running(st));
     // hostname and host_id let the orchestrator follow a rename: cases are routed
     // by host_id (the SIEM's host.id) before names
-    const body = JSON.stringify({ ips, macs, hostname: currentHostname(), host_id: machineId(), ack: acked, slots });
+    const body = JSON.stringify({ ips, macs, hostname: currentHostname(), host_id: machineId(), ack: acked, slots,
+                                  installs: installTimes() });
     const u = new URL(URL_);
     const opts = {
       method: 'POST', hostname: u.hostname, port: u.port || 443, path: u.pathname,

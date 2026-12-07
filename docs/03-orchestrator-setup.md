@@ -1,16 +1,17 @@
 # Orchestrator Setup
 
 `deploy/install-orchestrator.sh` installs and upgrades the orchestrator. It
-asks for every setting, shows them for review, and then installs. Re-running it
+asks only for what it cannot know, shows the settings for review, and then
+installs; everything else takes its default, or on an upgrade the installed
+value. `--ask-all` asks for every setting. Re-running it
 from a newer bundle upgrades in place and keeps the fleet CA, secrets, queue,
 ledger and enrolled nodes.
 
-Questions about something the install needs (proceeding, a new fleet CA,
-upgrading an outdated investigator) default to yes: press Enter. Questions that
-replace or remove something (a new certificate or key, removing an old install)
-default to no. The answers are saved in `/etc/agentic-fleet/orchestrator.env`
+By default an install creates what it needs (a new fleet CA, the SIEM AI
+Assistant, an upgraded investigator) and keeps existing certificates and keys.
+The answers are saved in `/etc/agentic-fleet/orchestrator.env`
 as soon as you confirm the review, so if a run stops partway, running the
-installer again offers the same answers ("Keep these settings?").
+installer again uses the same answers.
 
 A step-by-step test run, with the checks for every SIEM AI Assistant feature,
 is in [runbook-orchestrator-case-dispatch.md](runbook-orchestrator-case-dispatch.md).
@@ -66,31 +67,34 @@ Run it as the account the services will run under, not with `sudo`:
 
 | Option | Installs |
 |---|---|
-| `--mode investigator` | The SIEM AI investigator only (`correlate.py`, `investigate.py`, hourly). It opens Kibana cases; nothing is dispatched to nodes. |
+| `--mode investigator` | The SIEM AI investigator only (`correlate.py` hourly, `investigate.py` every 5 minutes). It opens Kibana cases; nothing is dispatched to nodes. |
 | `--mode full` | The investigator plus fleet dispatch: fleet CA and orchestrator certificate, report sink, registration and poll servers, directive queue, case dispatcher, daily audit, and the approval-minting tool for remediation. |
 
-Either option offers the SIEM AI Assistant web UI. Without `--mode`, the
-installer asks. On a host where the fleet is already installed, it detects
-what is there and asks only whether to keep the installed settings.
+Either option installs the SIEM AI Assistant web UI (an upgrade does not add it
+where it was declined; `--ask-all` offers it). Without `--mode`, a new install
+asks which option. On a host where the fleet is already installed, it detects
+what is there and keeps its settings.
 
-The installer asks for:
+A new install asks for the values marked **asked**. The rest are asked only with
+`--ask-all`:
 
 | Prompt | Notes |
 |---|---|
-| Elasticsearch URL, Kibana URL, Kibana space | Defaults come from the investigator's settings if it is installed |
-| How to check the Elastic certificates | A CA file, the system's trusted CAs, or not checked (test clusters only) |
-| Elastic superuser name and password | Kept in memory for this run, never written |
+| Elasticsearch URL and Kibana URL (**asked**), Kibana space (the default space) | Defaults come from the investigator's settings if it is installed |
+| How to check the Elastic certificates (**asked**, unless a CA file is found) | A CA file, the system's trusted CAs, or not checked (test clusters only) |
+| Elastic superuser name (Enter for `elastic`) and password (**asked**, also on an upgrade) | Kept in memory for this run, never written |
 | Orchestrator host name and IP address | Go into the orchestrator certificate; nodes connect to one of them |
 | Other names | More names or addresses for the certificate, such as a proxy's DNS name that remote nodes connect to (section 10). `-` for none |
-| Fleet networks (CIDR, comma-separated) | Only these reach tcp 8770, 8772 and 8773 (section 9) |
+| Fleet networks (**asked**; CIDR, comma-separated) | Only these reach tcp 8770, 8772 and 8773 (section 9) |
 | Kibana user for the fleet's case comments | Default `svc-fleet-report-sink` |
 | Case reporter | The investigator's Kibana user, default `svc-siem-investigator` |
 | Case dispatch interval | Minutes, default 5 |
-| Ship node reports to Kibana dashboards | Default yes: creates the `agentic-soc-reports` index template, a write-only ingest key and the **SIEM AI Reports** dashboard (triage, investigation and node reports), and turns on shipping. Asked on every run. See [10-report-dashboards.md](10-report-dashboards.md) |
-| Organization name | Subject of a new fleet CA |
-| Report-ingest token | Generate, or paste one. Nodes receive it at enrollment |
-| SIEM AI Assistant: port and analyst subnet | Default port 8443 |
-| Enable the case dispatch timer | After a dry run that shows what would be queued |
+| Ship node reports to Kibana dashboards | Default yes: creates the `agentic-soc-reports` index template, a write-only ingest key and the **SIEM AI Reports** dashboard (triage, investigation and node reports), and turns on shipping. See [10-report-dashboards.md](10-report-dashboards.md) |
+| Organization name (**asked**) | Subject of a new fleet CA |
+| Report-ingest token | Generated, or paste one. Nodes receive it at enrollment |
+| SIEM AI Assistant: analyst subnet (**asked**) and port | Default port 8443 |
+| Model provider, model, its URL and API key (**asked**, also on an upgrade: Enter keeps each) | For the investigator. Nodes are offered the same provider and model, never the key |
+| Enable the case dispatch timer | A new install enables it after a dry run that shows what would be queued |
 
 ## 4. What it creates
 
@@ -101,7 +105,7 @@ The installer asks for:
 | Queue, ledger, reports | `/var/lib/agentic-fleet/state` (`fleet.db`), `/var/lib/agentic-fleet/reports` |
 | Code | `~/agentic-fleet`, `~/agentic-fleet-report-sink`, `/opt/agentic-fleet-mint` (root-owned approval minting), `/usr/local/sbin/agentic-fleet-firewall` (section 9) |
 | Firewall | `ufw` allow rules for the fleet networks on tcp 8770 and 8772-8773; `/etc/agentic-fleet/firewall-status.json` (last check, read by the assistant's Fleet tab) |
-| SIEM AI investigator | `/opt/siem_ai_investigator` (hourly cron job) |
+| SIEM AI investigator | `/opt/siem_ai_investigator` (two cron jobs: triage hourly, investigation every 5 minutes) |
 | Elastic objects | Role `fleet_case_dispatch` and user `svc-fleet-report-sink` with an API key; for the assistant, role `soc_assistant_grant` and user `svc-soc-assistant`; the investigator's own role, user and keys |
 
 The fleet's Kibana user is added to the investigator's
@@ -171,20 +175,23 @@ On the orchestrator (`local` and `issue`), the script also writes
 `/etc/agentic-fleet/node-model.env`: backend `ollama`, URL
 `https://<HOST>:11443`, model CA `fleet`, and the model name (`--model <name>`,
 or the investigator's model when it uses Ollama). Enrollment hands these to
-each node, and its installer offers them. For another endpoint, edit the file
-(`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`; never an API key).
+each node, and its installer uses them unless you choose another model there.
+
+Without `setup-ollama-tls.sh`, `install-orchestrator.sh` writes the same file on
+every run from the investigator's model (never its API key), so nodes use the
+orchestrator's provider and model by default. An Ollama that answers only on the
+orchestrator is of no use to nodes: their installer then asks for a URL. To offer
+another endpoint, write the file by hand without the installers' first comment
+line (`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`; never an API key).
 
 ## 7. Upgrade, update and remove
 
 - **Upgrade:** unpack a newer bundle and run
   `./deploy/install-orchestrator.sh --mode full` again. It keeps the fleet CA,
-  enrollment secret, report-ingest token, queue, ledger and enrolled nodes, and
-  asks before issuing a new orchestrator certificate. Enrolled nodes accept a
-  new one: they check it against the fleet CA. When the certificate does not
+  enrollment secret, report-ingest token, queue, ledger and enrolled nodes. Enrolled nodes accept a new orchestrator certificate: they check it against the fleet CA. When the certificate does not
   list a name you gave (for example a proxy name added for remote nodes), the
-  installer says so and offers to issue a new one by default. Even when you
-  keep the installed settings, it asks for the fleet networks and the other
-  names on their own (Enter keeps each).
+  installer says so and issues a new one. It keeps the installed settings; to
+  change the fleet networks or the other names, run it with `--ask-all`.
 - **SIEM AI Assistant only:** `./deploy/install-orchestrator.sh --update-assistant`
   updates it from the bundle; `--remove-assistant` removes it.
 - **Open browser tabs** keep running the previous web UI until reloaded (see
@@ -276,7 +283,7 @@ the proxy never holds a fleet key.
 | Local node: Orchestrator host name or IP address | The orchestrator's internal IP or name, as before |
 
 An orchestrator already installed gets the proxy's name by re-running
-`./deploy/install-orchestrator.sh`: it asks for the other names and the fleet
+`./deploy/install-orchestrator.sh --ask-all`: it asks for the other names and the fleet
 networks even when you keep the other settings, and offers a new certificate
 when a name is missing. Local nodes keep working, since the name and address
 they use stay in the certificate. The fleet networks can also be changed on

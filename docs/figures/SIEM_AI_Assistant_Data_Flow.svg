@@ -49,7 +49,7 @@
 <text x="790.0" y="532.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Settings service</text>
 <text x="790.0" y="549.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">siem-ai-settings, the investigator's</text>
 <text x="790.0" y="561.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">account: reads and changes its</text>
-<text x="790.0" y="574.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">.env and the standing notes</text>
+<text x="790.0" y="574.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">.env and the analyst notes</text>
 <rect x="660" y="620" width="260" height="110" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
 <line x1="660" y1="642" x2="920" y2="642" stroke="#1F3864" stroke-width="1.4"/>
 <text x="790.0" y="636.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.5</text>
@@ -131,6 +131,6 @@
 <text x="90" y="445.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data flow</text>
 <path d="M52,459 L82,459" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
 <text x="90" y="463.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Model calls</text>
-<text x="40" y="815" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Every analyst write is previewed first. Case comments and closes use the analyst's own Elastic key; runs, settings, standing notes and directives go through request files to services</text>
+<text x="40" y="815" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Every analyst write is previewed first. Case comments and closes use the analyst's own Elastic key; runs, settings, analyst notes and directives go through request files to services</text>
 <text x="40" y="830" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">running as the investigator's account, or through the directive tool. The backend's own credential can only grant API keys and reads no data.</text>
 </svg>

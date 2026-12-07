@@ -25,7 +25,7 @@ f.process(660, 190, 260, 110, "3.2", "Chat worker",
 f.process(660, 335, 260, 120, "3.3", "Run service",
           "siem-ai-run, the investigator's\naccount: correlate.py, investigate.py\n(Run analysis, Investigate this\nreport, Open case)")
 f.process(660, 480, 260, 110, "3.4", "Settings service",
-          "siem-ai-settings, the investigator's\naccount: reads and changes its\n.env and the standing notes")
+          "siem-ai-settings, the investigator's\naccount: reads and changes its\n.env and the analyst notes")
 f.process(660, 620, 260, 110, "3.5", "Directive tool",
           "operator-directive.js: queues a\ndirective for an enrolled node;\nrecords the analyst in the ledger")
 
@@ -71,7 +71,7 @@ f.legend(40, 335, w=210, items=("entity", "process", "store", "main", "flow", "m
          main_label="Analyst's session or key", model_label="Model calls")
 
 f.t(40, 815, "Every analyst write is previewed first. Case comments and closes use the analyst's own Elastic key; runs, "
-             "settings, standing notes and directives go through request files to services", 9, anchor="start",
+             "settings, analyst notes and directives go through request files to services", 9, anchor="start",
     color="#595959", italic=True)
 f.t(40, 830, "running as the investigator's account, or through the directive tool. The backend's own credential can only "
              "grant API keys and reads no data.", 9, anchor="start", color="#595959", italic=True)

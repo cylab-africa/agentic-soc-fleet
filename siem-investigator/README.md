@@ -31,8 +31,9 @@ Use the orchestrator installer, which runs `install.sh` here:
 ```
 
 `install.sh` runs as a login account that can use `sudo` (not as root), asks
-for an Elastic superuser credential that it does not store, and schedules the
-hourly job with cron.
+for an Elastic superuser credential that it does not store, and schedules triage
+(hourly) and investigation (every 5 minutes) with cron. It asks only for what it cannot
+know; `--ask-all` asks for every setting.
 
 **One installation per Elasticsearch cluster.** The installer uses fixed names
 for the Elastic objects it creates (API key `correlate-runtime`, role

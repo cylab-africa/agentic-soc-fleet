@@ -49,6 +49,21 @@ restart_user_gateway() {
   fi
 }
 
+# Records an installer run in /etc/agentic-fleet/install-times, so the AI does not
+# take the SOC's own install or upgrade for tampering (siem_common.py reads it).
+# record_run install|upgrade [finished]
+RUN_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+record_run() {
+  local f=/etc/agentic-fleet/install-times end=- tmp
+  [ "${2:-}" = finished ] && end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  tmp="$(mktemp)"
+  { sudo cat "$f" 2>/dev/null | grep -v "^$RUN_STARTED " | tail -n 19 || true
+    echo "$RUN_STARTED $end $1"; } > "$tmp"
+  [ -d /etc/agentic-fleet ] || sudo install -d -m 755 -o root -g root /etc/agentic-fleet
+  sudo install -m 644 -o root -g root "$tmp" "$f" || warn "could not record this run in $f"
+  rm -f "$tmp"
+}
+
 # ---------- prompting ----------
 # prompt VAR "Question" ["default"]  -> sets global $VAR (keeps existing non-empty value)
 prompt() {
@@ -58,6 +73,19 @@ prompt() {
   if [ -n "$__def" ]; then read -r -p "$__q [$__def]: " __ans; __ans="${__ans:-$__def}"
   else read -r -p "$__q: " __ans; fi
   printf -v "$__var" '%s' "$__ans"
+}
+# ASK_ALL=1 (install-orchestrator.sh --ask-all) asks every question. Otherwise the
+# questions that have a usable default take it without asking:
+# prompt_default VAR "Question" "default", and
+# confirm_default y|n "Question" -> true when the answer (or the default) is yes
+prompt_default() {
+  if [ "${ASK_ALL:-0}" = 1 ]; then prompt "$@"; return; fi
+  local __cur; __cur="$(eval "printf '%s' \"\${$1:-}\"")"
+  [ -n "$__cur" ] || printf -v "$1" '%s' "${3:-}"
+}
+confirm_default() {
+  if [ "${ASK_ALL:-0}" != 1 ]; then [ "$1" = y ]; return; fi
+  if [ "$1" = y ]; then confirm_yes "$2"; else confirm "$2"; fi
 }
 # prompt_secret VAR "Question"  -> hidden input
 prompt_secret() {

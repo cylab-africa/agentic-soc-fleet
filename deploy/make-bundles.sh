@@ -69,7 +69,7 @@ mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
 # tools-macos.js is included so the same tree serves macOS nodes.
 U="$WORK/ubuntu"
 mkdir -p "$U/agentic-fleet" "$U/deploy"
-cp "$T/node/"{host-id,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client}.js \
+cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client}.js \
    "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$U/agentic-fleet/"
 mkdir -p "$U/deploy/lib"
 cp "$DP/install-node-linux.sh" "$U/deploy/"; cp "$DP/lib/node.sh" "$U/deploy/lib/"

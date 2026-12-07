@@ -45,7 +45,7 @@ app.post('/poll', (req, res) => {
   const uid = findBindingByFingerprint(db, norm(peer.fingerprint256));
   if (!uid) return res.status(403).json({ error: 'certificate not bound to a known node (re-enroll)' });
 
-  const { ips, macs, ack, hostname: reportedName, host_id } = req.body || {};
+  const { ips, macs, ack, hostname: reportedName, host_id, installs } = req.body || {};
   const now = new Date().toISOString();
   // Authoritative current IP set (DHCP-safe); merge any new MACs; follow a
   // rename; adopt the machine ID of a node enrolled before nodes sent one.
@@ -55,11 +55,13 @@ app.post('/poll', (req, res) => {
     last_seen: now,
     hostname: typeof reportedName === 'string' ? reportedName : undefined,
     host_id: typeof host_id === 'string' ? host_id : undefined,
+    installs,
   });
   if (changed.renamed) {
     ledgerAppend(db, { event: 'rename', node_uid: uid, data: changed.renamed });
     console.log(`node ${uid} renamed: ${changed.renamed.from} -> ${changed.renamed.to}`);
   }
+  if (changed.installs) ledgerAppend(db, { event: 'node-install', node_uid: uid, data: { runs: changed.installs } });
   if (changed.host_id_set) ledgerAppend(db, { event: 'host-id', node_uid: uid, data: { host_id: changed.host_id_set } });
   if (changed.host_id_mismatch) {
     ledgerAppend(db, { event: 'host-id-mismatch', node_uid: uid, data: changed.host_id_mismatch });

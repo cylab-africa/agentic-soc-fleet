@@ -83,7 +83,7 @@ if [ "$UNINSTALL" = 1 ]; then
   info "    /etc/apt/preferences.d/agentic-fleet-nodesource /etc/apt/apt.conf.d/52agentic-fleet-nodesource"
   if confirm_no "Also delete $CONF_DIR (settings, certificates, key, secrets) and $SPOOL_DIR (reports)? The node would have to enroll again."; then
     as_root rm -rf "$CONF_DIR" "$(dirname "$SPOOL_DIR")" "$FLEET_ROOT/var/lib/agentic-fleet-exec"; info "removed $CONF_DIR, $(dirname "$SPOOL_DIR") and the executor's approval log"
-  else info "kept $CONF_DIR"; fi
+  else info "kept $CONF_DIR"; node_record_run uninstall finished; fi
   exit 0
 fi
 
@@ -387,6 +387,7 @@ if [ "$DRY" != 1 ]; then
   else warn "$EXEC_UNIT.socket is not active: journalctl -u $EXEC_UNIT -n 30"; fi
 fi
 
+node_record_run "$RUN_ACTION" finished
 echo
 log "Linux node install complete."
 info "Logs     : journalctl -u $UNIT  (each investigation also leaves a .log in $SPOOL_DIR)"

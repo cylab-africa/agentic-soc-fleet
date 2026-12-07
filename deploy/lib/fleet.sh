@@ -112,7 +112,9 @@ investigator_install() {
         export ES_VERIFY_TLS=true ES_CA_CERT="${ELASTIC_CA_CERT:-none}" KIBANA_CA_CERT="${kca:-none}"
       fi
     fi
-    exec ./install.sh --no-test ) \
+    # The review was confirmed above: install.sh asks for the model and goes on
+    [ "${ASK_ALL:-0}" = 1 ] && set -- --ask-all || set -- --no-review
+    exec ./install.sh --no-test "$@" ) \
     || die "the SIEM AI investigator installer failed; fix the error above and re-run."
 }
 
@@ -123,15 +125,15 @@ investigator_offer() {
     if ! investigator_current; then
       warn "The SIEM AI investigator in $INVESTIGATOR_DIR predates ANALYST_IGNORE_USERS. Upgrade it,
     or the fleet's case comments will be read as analyst decisions."
-      if confirm_yes "Upgrade the SIEM AI investigator now (recommended)?"; then investigator_install
+      if confirm_default y "Upgrade the SIEM AI investigator now (recommended)?"; then investigator_install
       else warn "Keeping the old investigator. Upgrade it before enabling case dispatch."; fi
-    elif confirm "The SIEM AI investigator is installed in $INVESTIGATOR_DIR. Run its installer again (upgrade or change settings)?"; then
+    elif confirm_default y "The SIEM AI investigator is installed in $INVESTIGATOR_DIR. Run its installer again (upgrade or change settings)?"; then
       investigator_install
     else
       info "keeping the existing SIEM AI investigator installation."
     fi
   else
-    if [ "${1:-}" = required ] && ! confirm_yes "No SIEM AI investigator in $INVESTIGATOR_DIR. Install it now (case dispatch needs it)?"; then
+    if [ "${1:-}" = required ] && ! confirm_default y "No SIEM AI investigator in $INVESTIGATOR_DIR. Install it now (case dispatch needs it)?"; then
       die "Case dispatch needs the SIEM AI investigator. Install it, or set INVESTIGATOR_DIR to its directory, and re-run."
     fi
     investigator_install
@@ -248,12 +250,13 @@ EOF
 }
 
 # Node-report dashboards: ship each node report to the agentic-soc-reports
-# index and import the Kibana dashboard (docs/10-report-dashboards.md). Asked on
-# every run; the default is the previous answer, else yes.
+# index and import the Kibana dashboard (docs/10-report-dashboards.md). The
+# previous answer, else yes; asked only with --ask-all.
 fleet_prompt_dashboards() {
   local def
   def="$(file_kv "$FLEET_SETTINGS" SHIP_DASHBOARDS)"
   [ -n "$def" ] || def=1
+  if [ "${ASK_ALL:-0}" != 1 ]; then SHIP_DASHBOARDS="$def"; return 0; fi
   echo
   info "Node reports can also go to an Elasticsearch index (agentic-soc-reports), shown with the"
   info "triage and investigation reports in the Kibana dashboard SIEM AI Reports. The installer"
@@ -287,7 +290,7 @@ fleet_dashboards() {
                "$REPO_ROOT/deploy/config/agentic-soc-reports.index-template.json" | sha256sum | cut -d' ' -f1)"
   [ "$(sudo cat "$DASH_STAMP" 2>/dev/null)" = "$stamp" ] || changed=1
   if sudo test -s "$DASH_KEY_FILE" && \
-     ! confirm "A dashboard ingest key exists ($DASH_KEY_FILE). Create a new one? (No keeps it)"; then
+     ! confirm_default n "A dashboard ingest key exists ($DASH_KEY_FILE). Create a new one? (No keeps it)"; then
     new_key=false
     if [ "$changed" = 1 ]; then
       info "This bundle's SIEM AI Reports dashboard or index template is new; updating them in Kibana."
@@ -373,7 +376,14 @@ fleet_prompt_elastic() {
   fleet_elastic_defaults
   prompt ELASTIC_URL "Elasticsearch URL" "${DEF_ELASTIC_URL:-https://elastic.example.edu:9200}"
   prompt KIBANA_URL  "Kibana URL" "${DEF_KIBANA_URL:-https://kibana.example.edu:5601}"
-  prompt KIBANA_SPACE "Kibana space ID for the AI cases (press Enter for the default space)" "$DEF_KIBANA_SPACE"
+  prompt_default KIBANA_SPACE "Kibana space ID for the AI cases (press Enter for the default space)" "$DEF_KIBANA_SPACE"
+  # A CA file that is already known (an earlier install, or Elasticsearch on
+  # this server) is used without asking
+  if [ "${ASK_ALL:-0}" != 1 ] && [ "$DEF_TLS" = 1 ] && [ -n "${DEF_CA:-}" ] && sudo test -r "$DEF_CA"; then
+    ELASTIC_CA_CERT="$DEF_CA"; ELASTIC_TLS_INSECURE=0
+    info "Elastic certificates are checked with $DEF_CA"
+    return 0
+  fi
   echo
   echo "  How should the Elasticsearch and Kibana certificates be checked?"
   echo "    1) With a CA certificate file, such as http_ca.crt from a self-managed Elasticsearch"
@@ -417,7 +427,7 @@ fleet_superuser() {
   [ -n "${ES_SU_PW:-}" ] && return 0
   info "Needs an Elastic superuser credential, used only while this script runs and never written."
   ES_SU="${ES_SU:-}"; prompt ES_SU "Elastic superuser name" "elastic"
-  prompt_secret ES_SU_PW "Elastic superuser password"
+  prompt_secret ES_SU_PW "Password for $ES_SU"
 }
 fleet_forget_superuser() { unset ES_SU_PW; }
 
@@ -467,7 +477,7 @@ fleet_install_report_sink_code() {
 fleet_elastic_key() {
   sudo install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_USER" /etc/agentic-fleet/siem
   if sudo test -s "$FLEET_KEY_FILE" && \
-     ! confirm "A fleet API key exists ($FLEET_KEY_FILE). Create a new one? (No keeps it)"; then
+     ! confirm_default n "A fleet API key exists ($FLEET_KEY_FILE). Create a new one? (No keeps it)"; then
     info "keeping $FLEET_KEY_FILE"; return 0
   fi
   log "Creating Kibana role fleet_case_dispatch, user $FLEET_KIBANA_USER and its API key"
@@ -587,6 +597,59 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
+}
+
+# The model that enrollment offers nodes: the investigator's provider and model,
+# never its API key. An Ollama that only answers on this host is of no use to a
+# node, so then the endpoint opened by setup-ollama-tls.sh is kept, or the URL is
+# left for the node's installer to ask. A file written by hand is left alone.
+NODE_MODEL_FILE=/etc/agentic-fleet/node-model.env
+fleet_node_model() {
+  local backend url model ca out_ca="" old
+  backend="$(investigator_env LLM_BACKEND | tr '[:upper:]' '[:lower:]')"; model="$(investigator_env LLM_MODEL)"
+  url="$(investigator_env LLM_URL)"; ca="$(investigator_env LLM_CA_CERT)"
+  [ -n "$backend" ] && [ -n "$model" ] || return 0
+  if [ -z "$url" ]; then
+    # The providers' own endpoints, as in siem_common.py
+    case "$backend" in
+      ollama) url=http://localhost:11434 ;;
+      anthropic) url=https://api.anthropic.com ;;
+      openai) url=https://api.openai.com/v1 ;;
+      gemini) url=https://generativelanguage.googleapis.com/v1beta ;;
+      xai|grok) url=https://api.x.ai/v1 ;;
+      deepseek) url=https://api.deepseek.com/v1 ;;
+      moonshot|kimi) url=https://api.moonshot.ai/v1 ;;
+      mistral) url=https://api.mistral.ai/v1 ;;
+      qwen) url=https://dashscope-intl.aliyuncs.com/compatible-mode/v1 ;;
+      groq) url=https://api.groq.com/openai/v1 ;;
+      openrouter) url=https://openrouter.ai/api/v1 ;;
+      together) url=https://api.together.xyz/v1 ;;
+      fireworks) url=https://api.fireworks.ai/inference/v1 ;;
+    esac
+  fi
+  old=""; sudo test -f "$NODE_MODEL_FILE" && old="$(sudo head -n1 "$NODE_MODEL_FILE")"
+  case "$old" in
+    ""|*install-orchestrator.sh*) ;;
+    *setup-ollama-tls.sh*)
+      if [ "$backend" = ollama ]; then info "Model offered to nodes: the endpoint from setup-ollama-tls.sh ($NODE_MODEL_FILE)"; return 0; fi ;;
+    *) info "Model offered to nodes: $NODE_MODEL_FILE, kept (not written by this installer)"; return 0 ;;
+  esac
+  case "$url" in
+    https://localhost*|https://127.*|https://\[::1\]*|http://*) url="" ;;
+  esac
+  if [ -n "$url" ] && [ -n "$ca" ]; then
+    if sudo cmp -s "$ca" /etc/agentic-fleet/ca/ca.crt; then out_ca=fleet; else out_ca=private; fi
+  fi
+  sudo test -f "$NODE_MODEL_FILE" && sudo cp -p "$NODE_MODEL_FILE" "$NODE_MODEL_FILE.bak"
+  printf '%s\n' "# Model offered to nodes at enrollment: the orchestrator's (written by install-orchestrator.sh on every run)." \
+    "# No secrets: each node's installer asks for its own API key." \
+    "LLM_BACKEND=$backend" "LLM_URL=$url" "LLM_MODEL=$model" "LLM_CA_CERT=$out_ca" \
+    | sudo tee "$NODE_MODEL_FILE.new" >/dev/null
+  sudo chmod 644 "$NODE_MODEL_FILE.new"; sudo mv "$NODE_MODEL_FILE.new" "$NODE_MODEL_FILE"
+  info "Model offered to nodes: $backend $model${url:+ at $url} ($NODE_MODEL_FILE)"
+  if [ -z "$url" ]; then
+    info "The orchestrator's model server answers only on this host; to let nodes use it, run deploy/setup-ollama-tls.sh local"
+  fi
 }
 
 # Uses CASE_REPORTER, DISPATCH_EVERY_MIN. An existing settings file is kept,
@@ -727,12 +790,12 @@ fleet_restart_services() {
   done
 }
 
-# Dry run (shadow mode), then enable the timer only on confirmation.
-# FLEET_FRESH=1 (a new install): Enter enables the timer; on a re-run it does not.
+# Dry run (shadow mode), then enable the timer (asked only with --ask-all).
+# FLEET_FRESH=1 (a new install) enables it; a re-run leaves a timer that is off as it is.
 fleet_dispatch_dry_run_and_enable() {
   log "Case dispatcher dry run (shadow mode: nothing is queued)"
-  local rc ask=confirm
-  [ "${FLEET_FRESH:-0}" = 1 ] && ask=confirm_yes
+  local rc def=n
+  [ "${FLEET_FRESH:-0}" = 1 ] && def=y
   set +e
   ( set -a; . /etc/agentic-fleet/siem/case-dispatch.env; set +a
     exec "$NODE_BIN" "$V02_DIR/case-dispatch/case-dispatch.js" --dry-run )
@@ -744,7 +807,7 @@ fleet_dispatch_dry_run_and_enable() {
   elif systemctl is-enabled --quiet agentic-fleet-case-dispatch.timer 2>/dev/null; then
     sudo systemctl restart agentic-fleet-case-dispatch.timer
     info "agentic-fleet-case-dispatch.timer already enabled (restarted)"
-  elif "$ask" "Enable the case dispatch timer now (queues the alerts listed above for their nodes)?"; then
+  elif confirm_default "$def" "Enable the case dispatch timer now (queues the alerts listed above for their nodes)?"; then
     sudo systemctl enable --now agentic-fleet-case-dispatch.timer
     info "agentic-fleet-case-dispatch.timer enabled"
   else

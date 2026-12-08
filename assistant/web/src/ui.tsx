@@ -76,6 +76,49 @@ export function Section({ title, actions, children }: { title: string; actions?:
   );
 }
 
+export const PAGE_SIZES = [10, 20, 50, 100];
+
+// Previous and Next, the range shown, and a page size. Hidden while everything
+// fits on the smallest page.
+export function Pager({ page, perPage, total, reachable = total, busy, onPage, onPerPage, note }: { page: number; perPage: number;
+  total: number; reachable?: number; busy?: boolean; onPage: (p: number) => void; onPerPage: (n: number) => void; note?: string }) {
+  if (total <= PAGE_SIZES[0]) return null;
+  const pages = Math.max(1, Math.ceil(reachable / perPage));
+  const from = (page - 1) * perPage;
+  return (
+    <div className="pager">
+      <button type="button" disabled={busy || page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
+      <span>Page {page} of {pages}</span>
+      <button type="button" disabled={busy || page >= pages} onClick={() => onPage(page + 1)}>Next</button>
+      <span className="muted small">{Math.min(from + 1, total).toLocaleString()}–{Math.min(from + perPage, total).toLocaleString()} of {total.toLocaleString()}{note}</span>
+      <label className="small">Per page{' '}
+        <select value={perPage} onChange={(e) => { onPerPage(Number(e.target.value)); onPage(1); }}>
+          {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+// Pages of a list that came in one response.
+export function usePaged<T>(items: T[]) {
+  const [perPage, setPerPage] = useState(PAGE_SIZES[0]);
+  const [wanted, setPage] = useState(1);
+  const page = Math.min(wanted, Math.max(1, Math.ceil(items.length / perPage)));
+  return { shown: items.slice((page - 1) * perPage, page * perPage), setPage,
+           pager: <Pager page={page} perPage={perPage} total={items.length} onPage={setPage} onPerPage={setPerPage} /> };
+}
+
+// Page and page size of a list the server pages. When the list shrinks, the
+// last page that still exists is shown.
+export function usePageState(total: number | undefined) {
+  const [perPage, setPerPage] = useState(PAGE_SIZES[0]);
+  const [page, setPage] = useState(1);
+  const pages = total === undefined ? null : Math.max(1, Math.ceil(total / perPage));
+  useEffect(() => { if (pages !== null && page > pages) setPage(pages); }, [page, pages]);
+  return { page, setPage, perPage, setPerPage };
+}
+
 // A clearly visible link out to Kibana, styled as a button.
 export function KibanaButton({ href, label = 'Open in Kibana' }: { href: string | null | undefined; label?: string }) {
   if (!href) return null;

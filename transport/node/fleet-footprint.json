@@ -10,7 +10,7 @@
     "systemd services agentic-fleet-report-sink (tcp 8770), agentic-fleet-registration (tcp 8772) and agentic-fleet-poll (tcp 8773), running node from the service account's ~/agentic-fleet and ~/agentic-fleet-report-sink",
     "systemd timers agentic-fleet-case-dispatch (every few minutes: reads AI cases from Kibana and queues directives) and agentic-fleet-audit (daily ledger check)",
     "systemd path unit agentic-fleet-exec-keys (root, runs /opt/agentic-fleet-mint/import-exec-keys.sh when a node enrolls)",
-    "files under /etc/agentic-fleet (fleet CA, certificates, settings), /var/lib/agentic-fleet (queue, ledger, report spool) and /opt/agentic-fleet-mint",
+    "files under /etc/agentic-fleet (AI Fleet CA, certificates, settings), /var/lib/agentic-fleet (queue, ledger, report spool) and /opt/agentic-fleet-mint",
     "inbound connections from enrolled nodes to tcp 8770, 8772 and 8773; outbound HTTPS to Kibana from the case dispatcher and the report sink"
   ],
   "nodes": {
@@ -43,8 +43,8 @@
       "code in C:\\Program Files\\agentic-fleet; settings (node.json), certificates, secrets, spool, logs and the approval log in C:\\ProgramData\\agentic-fleet (SYSTEM and Administrators only)",
       "per directive: powershell.exe running investigate-node.ps1 as a child of the poll task, using read-only cmdlets and queries (such as Get-CimInstance, Get-WinEvent, Get-Process, Get-NetTCPConnection, Get-FileHash and registry reads)",
       "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint",
-      "PowerShell Add-Type compiling the fleet's C# helper (AgenticFleet.psm1) when the installer, the poll task or a directive starts: csc.exe and cvtres.exe run as children of powershell.exe and write a temporary DLL under the user's Temp directory or C:\\Windows\\SystemTemp, deleted afterwards",
-      "Windows automatic root certificate update: the first time the node reaches its model endpoint over HTTPS, svchost (CryptSvc) may add that endpoint's public root certificate to the LocalMachine AuthRoot store; the fleet CA itself is never added to a Windows certificate store"
+      "PowerShell Add-Type compiling the AI Fleet's C# helper (AgenticFleet.psm1) when the installer, the poll task or a directive starts: csc.exe and cvtres.exe run as children of powershell.exe and write a temporary DLL under the user's Temp directory or C:\\Windows\\SystemTemp, deleted afterwards",
+      "Windows automatic root certificate update: the first time the node reaches its model endpoint over HTTPS, svchost (CryptSvc) may add that endpoint's public root certificate to the LocalMachine AuthRoot store; the AI Fleet CA itself is never added to a Windows certificate store"
     ]
   }
 }

@@ -11,15 +11,15 @@ const JOBS: { id: RunJob; title: string; command: string; effect: string }[] = [
     effect: 'Groups new alerts by host and asks the model for a verdict. Closes alerts it judges benign or false positive.' },
   { id: 'investigate', title: 'Investigation', command: 'investigate.py -v',
     effect: 'Works through the investigation queue below, the most urgent host first, and opens Kibana cases.' },
-  { id: 'both', title: 'Triage, then investigation', command: 'correlate.py -v; investigate.py -v',
+  { id: 'both', title: 'Triage, Then Investigation', command: 'correlate.py -v; investigate.py -v',
     effect: 'Both stages, one after the other.' },
 ];
 const ACTIVE = (r: RunStatus) => r.state === 'queued' || r.state === 'running';
 // "report" runs start from a triage report (Investigate this report) and "case"
 // runs from an investigation (Open case), not from this page
 const jobTitle = (j: string, r?: RunStatus) =>
-  j === 'report' ? `Investigate one report${r?.report_host ? ` (${r.report_host})` : ''}`
-  : j === 'case' ? `Open a case${r?.report_host ? ` (${r.report_host})` : ''}`
+  j === 'report' ? `Investigate One Report${r?.report_host ? ` (${r.report_host})` : ''}`
+  : j === 'case' ? `Open a Case${r?.report_host ? ` (${r.report_host})` : ''}`
   : JOBS.find((x) => x.id === j)?.title ?? j;
 const sourceLink = (r: RunStatus) =>
   r.job === 'report' ? `#/siem/triage/${encodeURIComponent(r.report_id || '')}`
@@ -58,7 +58,7 @@ function RunHome() {
 
   return (
     <>
-      <Section title="Run the AI investigator now">
+      <Section title="Run the AI Investigator Now">
         <p>Runs the same commands as the scheduled jobs (triage every hour, investigation every 5 minutes), with detailed output (<span className="mono">-v</span>).
           A run has the same effect: triage closes the alerts it judges benign or false positive,
           and investigations open Kibana cases. Each run is recorded with your username.</p>
@@ -89,7 +89,7 @@ function RunHome() {
         </div>
       </Section>
       <Queue />
-      <Section title="Recent runs">
+      <Section title="Recent Runs">
         {data.runs.length === 0 ? <p className="muted">No runs started from this page yet.</p> : (
           <table>
             <thead><tr><th>Requested</th><th>Job</th><th>By</th><th>State</th><th>Finished</th></tr></thead>
@@ -121,7 +121,7 @@ function Queue() {
   const state = (e: QueueEntry) => e.state === 'running' ? <>investigating since <Time value={e.started_at} /></>
     : e.ready === false ? <>waits until <Time value={e.not_before} />{e.note ? ` (${e.note})` : ' (investigated recently)'}</> : 'next when its turn comes';
   return (
-    <Section title="Investigation queue" actions={<button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>}>
+    <Section title="Investigation Queue" actions={<button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>}>
       <ErrorBox error={error} />
       {data?.missing && <p className="muted">The queue appears here after the investigator's next run.</p>}
       {data && !data.missing && (data.entries.length === 0 ? <p className="muted">Nothing is waiting.</p> : (
@@ -182,7 +182,7 @@ function RunView({ id }: { id: string }) {
   return (
     <>
       {back}
-      <Section title={`${jobTitle(run.job, run)} run`}>
+      <Section title={`${jobTitle(run.job, run)} Run`}>
         <dl className="facts">
           {(run.job === 'report' || run.job === 'case') && run.report_id && <><dt>{run.job === 'case' ? 'Investigation' : 'Triage report'}</dt><dd>
             <a href={sourceLink(run)} className="mono">{run.report_id}</a></dd></>}

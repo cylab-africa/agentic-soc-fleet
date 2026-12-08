@@ -1,13 +1,15 @@
 import type { Fleet, FleetNetwork, FleetNode } from '../api';
-import { Ago, Badge, ErrorBox, Loading, Section, Time, useApi } from '../ui';
+import { Ago, Badge, ErrorBox, Loading, Section, Time, useApi, usePaged } from '../ui';
 
 const STALE_MIN = 15;   // a node polls every 5 minutes by default
 
 export default function FleetPage() {
   const { data, error, loading, reload } = useApi<Fleet>('/api/fleet');
+  const nodes = usePaged(data?.nodes ?? []);
+  const tasks = usePaged(data?.case_tasks ?? []);
   const refresh = <button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>;
   if (error) return <ErrorBox error={error} />;
-  if (!data) return <Loading what="fleet state" />;
+  if (!data) return <Loading what="AI Fleet state" />;
   // No time, an unparseable time, or an old one: the node is not polling
   const stale = (t: string | null) => {
     const ms = t ? new Date(t).getTime() : NaN;
@@ -21,7 +23,7 @@ export default function FleetPage() {
           <table>
             <thead><tr><th>Node</th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th></th></tr></thead>
             <tbody>
-              {data.nodes.map((n) => (
+              {nodes.shown.map((n) => (
                 <tr key={n.node_uid}>
                   <td><strong>{n.hostname}</strong><div className="muted small">{n.node_uid}</div>
                     {n.enrolled_as && n.enrolled_as !== n.hostname && <div className="small">enrolled as {n.enrolled_as}</div>}
@@ -38,11 +40,12 @@ export default function FleetPage() {
             </tbody>
           </table>
         )}
+        {nodes.pager}
       </Section>
 
       {data.network && <NetworkSection net={data.network} />}
 
-      <Section title="Audit ledger">
+      <Section title="Audit Ledger">
         <p>
           {data.ledger.ok
             ? <span className="ok">Hash chain intact</span>
@@ -64,12 +67,12 @@ export default function FleetPage() {
         </details>
       </Section>
 
-      <Section title="Case dispatches">
+      <Section title="Case Dispatches">
         {data.case_tasks.length === 0 ? <p className="muted">No case dispatches yet.</p> : (
           <table>
             <thead><tr><th>Task</th><th>Case</th><th>Node</th><th>Severity</th><th>Alerts</th><th>Last dispatched</th><th>Expired</th></tr></thead>
             <tbody>
-              {data.case_tasks.map((t) => (
+              {tasks.shown.map((t) => (
                 <tr key={t.task_id}>
                   <td className="mono small"><a href={`#/reports/${encodeURIComponent(t.task_id)}`}>{t.task_id}</a></td>
                   <td><a href={`#/cases/${encodeURIComponent(t.case_id)}`}>open case</a></td>
@@ -80,9 +83,10 @@ export default function FleetPage() {
             </tbody>
           </table>
         )}
+        {tasks.pager}
       </Section>
 
-      <Section title="Expired directives">
+      <Section title="Expired Directives">
         {data.expired.length === 0 ? <p className="muted">None. Every queued investigation was fetched in time.</p> : (
           <>
             <p className="muted">A node did not fetch these before they expired, so it did not investigate them.</p>
@@ -99,13 +103,13 @@ export default function FleetPage() {
   );
 }
 
-// Read-only: changing who may reach the fleet ports needs sudo on the orchestrator.
+// Read-only: changing who may reach the AI Fleet ports needs sudo on the orchestrator.
 function NetworkSection({ net }: { net: FleetNetwork }) {
   const off = net.ufw_installed && net.ufw_enabled === false;
   return (
-    <Section title="Fleet network access">
+    <Section title="Fleet Network Access">
       <p className="muted small">
-        Networks allowed to reach the fleet ports (tcp {net.ports.join(', ')}): the subnets of local nodes
+        Networks allowed to reach the AI Fleet ports (tcp {net.ports.join(', ')}): the subnets of local nodes
         and, for remote nodes, the address a proxy or VPN connects from. To change them, run one of these
         on the orchestrator (a bare address means that one host):
       </p>
@@ -115,11 +119,11 @@ function NetworkSection({ net }: { net: FleetNetwork }) {
         <li><span className="mono">sudo agentic-fleet-firewall set 192.0.2.0/24,198.51.100.7</span>: replace the
           whole list with these networks</li>
       </ul>
-      {!net.ufw_installed && <p className="bad">ufw is not installed: nothing limits who can reach the fleet ports.</p>}
+      {!net.ufw_installed && <p className="bad">ufw is not installed: nothing limits who can reach the AI Fleet ports.</p>}
       {off && <p className="bad">The firewall (ufw) is off: these rules are saved but not enforced, so any host that
-        can route to the orchestrator reaches the fleet ports.</p>}
+        can route to the orchestrator reaches the AI Fleet ports.</p>}
       {net.ufw_enabled && <p className="ok">Firewall (ufw) on.</p>}
-      {net.networks.length === 0 ? <p className="muted">No fleet networks saved.</p> : (
+      {net.networks.length === 0 ? <p className="muted">No AI Fleet networks saved.</p> : (
         <table>
           <thead><tr><th>Network</th><th>Firewall rules</th></tr></thead>
           <tbody>
@@ -134,7 +138,7 @@ function NetworkSection({ net }: { net: FleetNetwork }) {
         </table>
       )}
       {net.other_rules.length > 0 && <p className="warn small">Also allowed by rules not in the list: {net.other_rules.join('; ')}</p>}
-      {net.open_to_anyone.length > 0 && <p className="bad small">Rules that open a fleet port to anyone: {net.open_to_anyone.join('; ')}</p>}
+      {net.open_to_anyone.length > 0 && <p className="bad small">Rules that open an AI Fleet port to anyone: {net.open_to_anyone.join('; ')}</p>}
       <p className="muted small">
         {net.checked_at ? <>Rules last checked <Time value={net.checked_at} /> (sudo agentic-fleet-firewall show checks again).</>
           : <>Rules not checked yet: run sudo agentic-fleet-firewall show on the orchestrator.</>}

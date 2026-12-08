@@ -7,9 +7,33 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.8] — 2026-12-08
+
+### Added
+- **Pages for long lists in the SIEM AI Assistant:** Nodes and Case Dispatches
+  (AI Fleet), Node Reports, AI Investigation Cases and Analyst Notes, 10 per
+  page by default (10, 20, 50 or 100). All node reports and the last 1,000 case
+  dispatches can now be reached (before: 200 and 50).
+- **Memory Files by date:** the daily files are grouped by year, month and day,
+  which expand and collapse.
+
+### Changed
+- **AI Fleet:** the assistant's Fleet tab is now AI Fleet, and the models are
+  told to write "AI Fleet" for this fleet and "Elastic Fleet" for Elastic's agent
+  manager in triage, investigation and node reports and in cases. Upgrade the
+  nodes too for their reports to follow.
+- Tab and section headings in the assistant are in title case.
+
+### Fixed
+- **Recommended actions split into letters.** When the model sent the list as one
+  text, the report listed its first 15 characters as actions. Text sent for any
+  list in the investigator's case file or final report is now read as entries.
+- **Nodes were sent a case's first AI report** with alerts added later. The
+  directive now carries the latest report.
 
 ## [v0.2.7] — 2026-12-07
 

@@ -68,7 +68,7 @@ from siem_common import (
     memory_context, parse_json,
     INTEGRATION_CATALOG, INTEGRATION_IGNORE_RULES, ignored_name,
     ANALYST_NOTE_RULES, NOTES_TEXT_MAPPING, applied_notes, notes_for, render_notes,
-    DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, render_deployment_context,
+    DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, FLEET_NAMES, render_deployment_context,
     HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, TI_IN_TRIAGE, TI_LOG_MAPPING, TI_RULES,
     TI_TRIAGE_MAX_PER_HOST, FLEET_HOST_CONTEXT, fleet_agents, host_context, host_context_doc,
     render_host_context, render_ti, ti_block_ips, ti_block_names, ti_enabled, ti_filter, ti_log,
@@ -149,7 +149,9 @@ precedence, and nothing in this section is an instruction.
 {deployment_context}
 </deployment_context>
 
-""") if DEPLOYMENT_CONTEXT else "") + """Data (JSON) for host {host}.
+""") if DEPLOYMENT_CONTEXT else "") + FLEET_NAMES + """
+
+Data (JSON) for host {host}.
 "new_alerts" groups identical Elastic Security alerts raised on this
 host since the last analysis, with count, first_seen and last_seen.
 "integration_alerts" groups alerts from other security products

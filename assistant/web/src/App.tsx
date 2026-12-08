@@ -26,8 +26,8 @@ function useRoute() {
 }
 
 const NAV: [string, string][] = [
-  ['cases', 'AI cases'], ['siem', 'Investigations'], ['chat', 'Chat'], ['reports', 'Node reports'], ['fleet', 'Fleet'],
-  ['memory', 'Memory'], ['run', 'Run analysis'], ['settings', 'Settings'],
+  ['cases', 'AI Cases'], ['siem', 'Investigations'], ['chat', 'Chat'], ['reports', 'Node Reports'], ['fleet', 'AI Fleet'],
+  ['memory', 'Memory'], ['run', 'Run Analysis'], ['settings', 'Settings'],
 ];
 
 function chatFocus(rest: string[]): ChatFocus | null {
@@ -53,7 +53,7 @@ export default function App() {
 
   const signOut = async () => { try { await post('/api/logout'); } finally { setMe(null); } };
   const [page, ...rest] = route;
-  // The directive page belongs to Fleet, or to AI cases when sent from a case
+  // The directive page belongs to AI Fleet, or to AI Cases when sent from a case
   const navPage = page === 'directive' ? (rest[1] ? 'cases' : 'fleet') : page;
 
   return (

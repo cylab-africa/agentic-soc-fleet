@@ -6,7 +6,7 @@
 # install-orchestrator.sh installs this as /usr/local/sbin/agentic-fleet-firewall
 # and uses it for the install, so the installer and an administrator change the
 # setting the same way. It needs root (sudo) because it changes ufw rules; the
-# SIEM AI Assistant only reads the result (its Fleet tab).
+# SIEM AI Assistant only reads the result (its AI Fleet tab).
 #
 #   sudo agentic-fleet-firewall show                  settings, ufw state, rules
 #   sudo agentic-fleet-firewall set CIDR[,CIDR...]    allow exactly these networks

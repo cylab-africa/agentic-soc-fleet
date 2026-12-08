@@ -74,7 +74,7 @@ th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: up
 .tab { display: inline-block; padding: .3rem .7rem; border: 1px solid var(--border); background: transparent;
   color: var(--text); border-radius: 6px; margin-right: .25rem; cursor: pointer; text-decoration: none; font: inherit; }
 .tab.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-.pager { display: flex; gap: .75rem; align-items: center; margin-top: .75rem; }
+.pager { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: .75rem; }
 
 input, select, button { font: inherit; }
 input, select { padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
@@ -92,6 +92,11 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
 .split { display: grid; grid-template-columns: 220px 1fr; gap: 1rem; align-items: start; }
 .plain { list-style: none; padding: 0; margin: .5rem 0 0; }
 .plain a { display: block; padding: .2rem .4rem; border-radius: 4px; text-decoration: none; }
+.nested { margin: 0 0 0 .9rem; }
+.branch { display: flex; align-items: center; gap: .4rem; width: 100%; padding: .2rem .4rem; background: none; border: none;
+  color: var(--text); text-align: left; }
+.chevron { display: inline-block; width: .7em; line-height: 1; transition: transform .12s; }
+.branch[aria-expanded="true"] .chevron { transform: rotate(90deg); }
 .plain a.active { background: var(--accent); color: var(--accent-text); }
 
 @media (max-width: 760px) {

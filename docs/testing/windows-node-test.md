@@ -46,7 +46,7 @@ Checks:
 - [ ] `%ProgramData%\agentic-fleet\logs\poll.log` shows polls with no errors.
 - [ ] `icacls $env:ProgramData\agentic-fleet\secrets` lists only
       Administrators and SYSTEM.
-- [ ] The node appears in the Fleet tab of the SIEM AI Assistant (or in
+- [ ] The node appears in the AI Fleet tab of the SIEM AI Assistant (or in
       `node ~/agentic-fleet/registration/queue-status.js` on the orchestrator).
 - [ ] On the orchestrator, `sudo ls /etc/agentic-fleet/exec-keys/` lists
       `<NODE_HOSTNAME>.key` (`journalctl -u agentic-fleet-exec-keys -n 5`

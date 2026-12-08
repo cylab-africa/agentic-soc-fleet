@@ -40,9 +40,9 @@ export default function DirectivePage({ node, caseId }: { node: string; caseId?:
   return (
     <>
       {back}
-      <Section title={`Send a directive to ${hostname}`}>
+      <Section title={`Send a Directive to ${hostname}`}>
         <p className="muted small">The node's AI agent investigates its own host and reports back; the report appears under
-          Node reports{caseId ? ' and as a comment on the case' : ''}. Directives are read-only: the agent is told not to
+          Node Reports{caseId ? ' and as a comment on the case' : ''}. Directives are read-only: the agent is told not to
           change the host or remediate. The ledger records the directive under your name.</p>
         {!s.enabled && <div className="error" role="alert">{s.reason}</div>}
         {s.enabled && !s.can_send && <div className="error" role="alert">Your Elastic role does not permit sending directives (it requires a role that can close alerts).</div>}
@@ -51,7 +51,7 @@ export default function DirectivePage({ node, caseId }: { node: string; caseId?:
         {done ? (
           <div className="notice" role="status">
             Queued <span className="mono">{done.task_id}</span> for {done.node}; it expires <Time value={done.expires_at} /> if the
-            node does not fetch it ({done.depth} waiting for this node). <a href="#/reports">Node reports</a>
+            node does not fetch it ({done.depth} waiting for this node). <a href="#/reports">Node Reports</a>
           </div>
         ) : !preview ? (
           <>

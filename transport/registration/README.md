@@ -150,7 +150,7 @@ escalated so a silent failure still surfaces rather than looping forever.
 
 The installers run both sides as services (`agentic-fleet-poll` on the
 orchestrator, the poll client on each node), and analysts send directives from
-the SIEM AI Assistant's Fleet tab. Run these by hand only for development, on a
+the SIEM AI Assistant's AI Fleet tab. Run these by hand only for development, on a
 test system without the installed services (the poll server would otherwise
 find port 8773 in use):
 

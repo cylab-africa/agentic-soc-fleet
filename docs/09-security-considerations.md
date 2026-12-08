@@ -25,7 +25,7 @@ names and addresses, to the repository.
 - The orchestrator installer limits those ports to the fleet networks, and the
   SIEM AI Assistant's port to the analyst subnet, with `ufw`. The rules are
   only enforced while `ufw` is active; the installer, `agentic-fleet-firewall`
-  and the assistant's Fleet tab warn when it is not.
+  and the assistant's AI Fleet tab warn when it is not.
 - Remote nodes behind a proxy: the proxy must pass TLS through, so client
   certificates still authenticate nodes end to end. Allowing the proxy's
   address lets anyone who reaches the proxy reach the enrollment port, so limit

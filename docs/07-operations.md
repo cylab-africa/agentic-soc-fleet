@@ -35,7 +35,7 @@ logged as unroutable.
 Unroutable cases are in `journalctl -u agentic-fleet-case-dispatch`, with the
 reason. `HOST_NODE_OVERRIDES` in `/etc/agentic-fleet/siem/case-dispatch.env`
 sends a host's cases to a given node (`host=node-0123abcd4567`), overriding
-both. The Fleet tab shows each node's machine ID, its enrolled name when it has
+both. The AI Fleet tab shows each node's machine ID, its enrolled name when it has
 been renamed, and warnings for a machine ID shared by two nodes (a cloned
 image: regenerate the ID on the clones and re-enroll them) or one that changed
 since enrollment (kept; re-enroll the node if it really changed). Renames and
@@ -46,7 +46,7 @@ machine-ID changes are recorded in the ledger (`rename`, `host-id`,
 
 From the SIEM AI Assistant:
 
-- **Fleet > Send directive:** a free-form objective for one node. Preview it,
+- **AI Fleet > Send directive:** a free-form objective for one node. Preview it,
   then queue it. The ledger records it under your name.
 - **Case > Send to node** (shown when the case's host is enrolled): the same,
   with the case's title and report attached as untrusted data. The finding is
@@ -55,7 +55,7 @@ From the SIEM AI Assistant:
 Directives are read-only: a node cannot change the host while investigating,
 whatever the directive says.
 
-A node report with no case (a directive sent from the Fleet tab) can be
+A node report with no case (a directive sent from the AI Fleet tab) can be
 escalated with **Open case…** on the report: the assistant previews the case,
 then opens it in Kibana under your name with the report as its description.
 A triage report's page says whether it was investigated and, if not, why:
@@ -78,9 +78,9 @@ verdict and confidence, then alert severity and the host's criticality, plus
 that is waiting, or in its cooldown, join its entry and are investigated
 together. A malicious report with high confidence does not wait for the cooldown,
 and an analyst's request goes first and is outside the limit. The queue is on the
-**Run analysis** page.
+**Run Analysis** page.
 
-**Analyst notes** (Memory page) are what you want the AI to know. A note lasts
+**Analyst Notes** (Memory page) are what you want the AI to know. A note lasts
 until you remove it or its end date, and goes only to the hosts, host IP ranges
 and alert names it is about; a note without any goes into every report. Comments
 on closed AI cases are proposed as notes, or as updates of notes you have, to
@@ -108,7 +108,7 @@ the case with its own account, with the alerts attached, recorded under your
 name, so the case dispatcher sends it to the host's node like any other AI case.
 If the host already has an open AI case, the report is added to it instead.
 
-The assistant also offers **Run analysis** (start the investigator now),
+The assistant also offers **Run Analysis** (start the investigator now),
 **Chat** (questions answered with read-only SIEM queries that run with your own
 Elastic privileges), **Memory** (the investigator's memory and the analyst notes),
 and **Settings** (superusers can change the investigator's settings). See

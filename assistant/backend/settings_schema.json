@@ -18,19 +18,19 @@
   },
   {
    "id": "cases",
-   "title": "Kibana cases"
+   "title": "Kibana Cases"
   },
   {
    "id": "memory",
-   "title": "Memory and analyst decisions"
+   "title": "Memory and Analyst Notes"
   },
   {
    "id": "context",
-   "title": "Host context and threat intelligence"
+   "title": "Host Context and Threat Intelligence"
   },
   {
    "id": "storage",
-   "title": "Data streams and files"
+   "title": "Data Streams and Files"
   }
  ],
  "settings": [

@@ -1334,7 +1334,7 @@ def _node_line(n):
     addrs = ", ".join(n["addresses"]) or "no identifying address"
     other = n.get("other_addresses") or []
     if other:
-        addrs += ("; also reports " + ", ".join(other) + ", outside the fleet networks or shared "
+        addrs += ("; also reports " + ", ".join(other) + ", outside the AI Fleet networks or shared "
                   "with another host, so not evidence that a host with that address is this node")
     return f"- {n['name']} ({addrs}): {when}; last poll {n['last_poll'] or 'never'}"
 
@@ -1391,7 +1391,7 @@ def render_deployment_context(host=None, addresses=(), os_hint=None):
                  "the helper services siem-ai-run and siem-ai-settings")
     if fleet:
         ports = fp.get("ports") or {}
-        L.append("- the security fleet, which sends directives to enrolled nodes and posts their "
+        L.append("- the AI Fleet (this SOC's security fleet), which sends directives to enrolled nodes and posts their "
                  "reports on Kibana cases" + (f" (nodes connect from {', '.join(o['fleet_networks'])})"
                                              if o["fleet_networks"] else ""))
         L += [f"  - {one_line(x, 400)}" for x in fp.get("orchestrator") or []]
@@ -1406,7 +1406,7 @@ def render_deployment_context(host=None, addresses=(), os_hint=None):
         L.append(f"AI model endpoint: {ctx['model_endpoint']}.")
     if fleet:
         nodes = fleet["nodes"]
-        L.append(f"Enrolled fleet nodes ({len(nodes)}):" if nodes else "Enrolled fleet nodes: none.")
+        L.append(f"Enrolled AI Fleet nodes ({len(nodes)}):" if nodes else "Enrolled AI Fleet nodes: none.")
         L += [_node_line(n) for n in nodes[:DEPLOYMENT_NODES_SHOWN]]
         if len(nodes) > DEPLOYMENT_NODES_SHOWN:
             L.append(f"- {len(nodes) - DEPLOYMENT_NODES_SHOWN} more nodes not listed")
@@ -1415,7 +1415,7 @@ def render_deployment_context(host=None, addresses=(), os_hint=None):
         L += [f"- {c['name']}: {c['role']}" for c in ctx["components"]]
     if host is None:
         if fleet and fleet["nodes"]:
-            L.append("What the fleet's node software creates on each enrolled node:")
+            L.append("What the AI Fleet's node software creates on each enrolled node:")
             L += _node_os_footprint(fp)
         return "\n".join(L)
     role, info = deployment_role(host, addresses)
@@ -1423,16 +1423,16 @@ def render_deployment_context(host=None, addresses=(), os_hint=None):
         L.append(f"This host ({host}) is the SOC orchestrator described above: the services, "
                  "scheduled runs and connections listed for it are expected here.")
     elif role == "node":
-        L.append(f"This host ({host}) is an enrolled fleet node:")
+        L.append(f"This host ({host}) is an enrolled AI Fleet node:")
         L.append(_node_line(info))
         only = _os_key(os_hint)
         lines = _node_os_footprint(fp, only)
         if only and lines:
-            L.append("The fleet's node software creates the following on it, at or shortly "
+            L.append("The AI Fleet's node software creates the following on it, at or shortly "
                      "after the enrollment time or during an installer run:")
         else:
             lines = _node_os_footprint(fp)
-            L.append("The fleet's node software creates the following, at or shortly after the "
+            L.append("The AI Fleet's node software creates the following, at or shortly after the "
                      "enrollment time or during an installer run (the list for this host's operating system applies):")
         L += lines
     elif role == "component":
@@ -1442,10 +1442,18 @@ def render_deployment_context(host=None, addresses=(), os_hint=None):
     return "\n".join(L)
 
 
+# Two products are called Fleet; reports and cases must say which
+FLEET_NAMES = """Names: "AI Fleet" is this SOC's security fleet (its orchestrator services,
+nodes and node software, installed as agentic-fleet). "Elastic Fleet" is
+Elastic's manager of Elastic Agents. In everything you write, use one of these
+two names, never "Fleet", "the fleet" or "fleet node" alone: say "AI Fleet
+node", "AI Fleet installer", "enrolled in Elastic Fleet". Copy file paths, and
+the names of services and tasks, exactly."""
+
 DEPLOYMENT_CONTEXT_RULES = """Deployment context lists this SOC's own components. It is worked out from
 the SOC's installation and enrollment records, not from analyst notes or from
 the hosts' own logs or agents. Use it to recognize the SOC's own activity: on an
-enrolled node, the listed fleet services, scheduled tasks, files and processes
+enrolled node, the listed AI Fleet services, scheduled tasks, files and processes
 created at or shortly after its enrollment time or changed, stopped, deleted or
 replaced while its installer ran (an upgrade or reinstall), the collection commands its
 investigations run, and its connections to the orchestrator on the listed
@@ -1453,12 +1461,12 @@ ports; on the orchestrator, the listed services, the scheduled investigator runs
 and their queries to Elasticsearch, Kibana and the model endpoint. Such activity
 is expected: do not call it suspicious only because it is persistence, a
 service, a scheduled task, a PowerShell command line or a network connection.
-It stays suspicious when it does not fit: fleet-named services or files on a
+It stays suspicious when it does not fit: AI Fleet-named (agentic-fleet) services or files on a
 host that is not an enrolled node, created or changed far from both the enrollment
 and every installer run, at other paths, running other commands or as other accounts, or connections to the
 orchestrator on other ports. An attacker can copy a name, so check the path,
 time, account and command line, not only the name. The installer run times of a node
-come from the node itself, so they explain changes to the fleet's own software and
+come from the node itself, so they explain changes to the AI Fleet's own software and
 nothing else that happened at the same time. The context covers only the
 SOC's own software: it says nothing about other activity on these hosts, and a
 host's absence from it is not evidence either way."""
@@ -1582,14 +1590,14 @@ def host_context(name, agents=None):
                  if any(n == key or n.split(".")[0] == short for n in a["names"])]
     if not found:
         return {"enrolled": False, "host": str(name), "criticality": "unknown",
-                "note": "not enrolled in Fleet"}
+                "note": "not enrolled in Elastic Fleet"}
     best = max(found, key=lambda a: a.get("last_checkin") or "")
     ctx = {"enrolled": True, "host": str(name)}
     ctx.update({k: v for k, v in best.items() if k != "names" and v not in (None, [], "")})
     ctx["ips"] = best["ips"][:10]
     if len(found) > 1:
         ctx["agents_matched"] = len(found)
-        ctx["note"] = (f"{len(found)} Fleet agents match this host name (for example a "
+        ctx["note"] = (f"{len(found)} Elastic Fleet agents match this host name (for example a "
                        "re-enrolled host); the one that checked in last is shown")
     return ctx
 
@@ -1597,9 +1605,9 @@ def host_context(name, agents=None):
 def render_host_context(ctx):
     """One or two lines for a prompt."""
     if ctx is None:
-        return "unavailable (Fleet could not be read)"
+        return "unavailable (Elastic Fleet could not be read)"
     if not ctx.get("enrolled"):
-        return f"{ctx['host']}: not enrolled in Fleet (no Elastic Agent reports this host)."
+        return f"{ctx['host']}: not enrolled in Elastic Fleet (no Elastic Agent reports this host)."
     parts = [f"criticality {ctx.get('criticality', 'unknown')}"]
     parts += [f"{k} {ctx[k]}" for k in ("env", "role", "owner") if ctx.get(k)]
     if ctx.get("os"):
@@ -1640,7 +1648,7 @@ HOST_CONTEXT_MAPPING = {"properties": {
 HOST_CONTEXT_RULES = """Host context comes from Elastic Fleet. Criticality, environment, role
 and owner are tags an operator set; the rest is reported by the host's own
 agent, which an attacker on that host can alter. Use it to weigh impact,
-not as proof. "Not enrolled in Fleet" means no Elastic Agent reports the
+not as proof. "Not enrolled in Elastic Fleet" means no Elastic Agent reports the
 host, such as an unmanaged or network-only device. It is not evidence of
 malice by itself, and an unknown criticality says nothing about the
 activity."""

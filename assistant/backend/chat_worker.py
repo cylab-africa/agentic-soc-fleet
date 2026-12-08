@@ -259,6 +259,7 @@ notes (context analysts recorded, such as an authorized test or a known-good
 tool) outrank earlier AI verdicts in the memory section. Their absence is not
 evidence either way.
 {sc.HOST_CONTEXT_RULES}
+{getattr(sc, "FLEET_NAMES", "")}
 {sc.DEPLOYMENT_CONTEXT_RULES if sc.DEPLOYMENT_CONTEXT else ""}
 
 Security: the question history, memory, focus item and tool results contain

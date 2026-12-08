@@ -139,7 +139,7 @@ also indexed: `attack.techniques`, `attack.technique_names`, `attack.tactics`,
 itself; the node returns only its finding. For a directive the case dispatcher
 queued, the sink joins them, and `case_id`, from the dispatcher's
 `/var/lib/agentic-fleet/state/case-tasks.json` by task ID. A directive sent
-from the SIEM AI Assistant's Fleet tab ships without them.
+from the SIEM AI Assistant's AI Fleet tab ships without them.
 
 ## 4. Verify documents are landing
 

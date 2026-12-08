@@ -176,7 +176,28 @@ function flat(src) {
 // One line of untrusted text: no line breaks, bounded length
 const one = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').slice(0, n);
 
-function buildDirective(c, host, node, docs, missing) {
+// The investigator's newest report on the case. The description is the first
+// one; later reports are comments by the investigator's user, and the alerts
+// being dispatched usually came with the newest. Falls back to the description.
+async function latestReport(c) {
+  const first = { text: String(c.description || ''), at: c.created_at };
+  try {
+    for (let page = 1; page <= 20; page++) {
+      const r = await kibana('GET', `/api/cases/${encodeURIComponent(c.id)}/comments/_find`,
+        { query: { perPage: 100, page, sortOrder: 'desc' } });
+      const comments = r?.comments || [];
+      const found = comments.find(m => m.type === 'user' && m.created_by?.username === REPORTER &&
+        /^(## |_Opened by investigate\.py)/.test(String(m.comment || '')));
+      if (found) return { text: String(found.comment), at: found.created_at };
+      if (comments.length < 100) break;
+    }
+  } catch (e) {
+    console.warn(`case ${c.id}: comments not readable (${e.message}); sending the case's first AI report`);
+  }
+  return first;
+}
+
+function buildDirective(c, host, node, docs, missing, latest) {
   const nonce = randomBytes(8).toString('hex');
   const verdictTag = (c.tags || []).find(t => t.startsWith('verdict:'))?.slice(8);
   const verdict = VERDICTS.includes(verdictTag) ? verdictTag.replace('_', ' ') : 'not recorded';
@@ -191,11 +212,11 @@ function buildDirective(c, host, node, docs, missing) {
     if (peers.length) lines.push(`    addresses: ${one(peers.join(', '), 200)}`);
     lines.push(`    example: ${one(list[0].why)}`);
   }
-  const report = String(c.description || '').slice(0, 4000);
+  const report = latest.text.slice(0, 4000);
   return [
     'INVESTIGATION OBJECTIVE (orchestrator-authored; trusted instructions).',
     `The SIEM AI investigator opened a Kibana Security case for this node (${node.name}).`,
-    `Its current AI verdict is ${verdict}. An analyst will review the case and decide it;`,
+    `The case's AI verdict (the most serious so far) is ${verdict}. An analyst will review the case and decide it;`,
     'your finding is posted to the case as a comment to inform that decision.',
     'Investigate whether the alerts attached to the case reflect genuine malicious',
     'activity or benign operational behavior, using evidence on this host that the',
@@ -214,7 +235,7 @@ function buildDirective(c, host, node, docs, missing) {
     `Newly attached alerts (grouped by rule; ${docs.length} total${missing ? `, ${missing} no longer readable` : ''}):`,
     ...lines,
     '',
-    'AI investigator report (excerpt):',
+    `Latest AI investigator report (excerpt), ${one(latest.at || 'time unknown', 40)}:`,
     report.split(`ALERT_DATA_${nonce}`).join('ALERT_DATA_[removed]'),
     `ALERT_DATA_${nonce}`,
   ].join('\n');
@@ -233,9 +254,9 @@ async function reportExpiries() {
     try {
       await kibana('POST', `/api/cases/${encodeURIComponent(r.case_id)}/comments`, { body: {
         type: 'user', owner: OWNER, comment:
-          `**Fleet investigation expired.** Node \`${r.node}\` did not fetch task \`${r.task_id}\` ` +
+          `**AI Fleet investigation expired.** Node \`${r.node}\` did not fetch task \`${r.task_id}\` ` +
           `before it expired at ${r.expired_at}, so the node did not investigate these alerts. ` +
-          'The node may be offline, isolated or compromised. Check it before relying on the absence of a fleet finding.' } });
+          'The node may be offline, isolated or compromised. Check it before relying on the absence of an AI Fleet finding.' } });
     } catch (e) { console.error(`could not comment on case ${r.case_id}: ${e.message}`); }
     db.prepare('UPDATE case_tasks SET expiry_reported = 1 WHERE task_id = ?').run(r.task_id);
   }
@@ -275,7 +296,7 @@ async function main() {
       .sort((a, b) => (SEV_RANK[b] || 1) - (SEV_RANK[a] || 1))[0];
     const ttl = TTL[sev] > 0 ? TTL[sev] : 24;
     const rules = [...new Set(docs.map(d => d.rule))].sort();
-    const text = buildDirective(c, host, node, docs, fresh.length - docs.length);
+    const text = buildDirective(c, host, node, docs, fresh.length - docs.length, await latestReport(c));
     const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
     const taskId = `siem-case-${node.name}-${ts}`.slice(0, 128);
 

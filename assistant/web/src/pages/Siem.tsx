@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { ApiError, post, type RunIndex, type RunStatus, type SiemDoc } from '../api';
-import { Badge, ErrorBox, Loading, Section, Time, Untrusted, useApi } from '../ui';
+import { Badge, ErrorBox, Loading, PAGE_SIZES, Pager, Section, Time, Untrusted, useApi } from '../ui';
 
-const PAGE_SIZES = [10, 20, 50, 100];
 interface DocPage { items: SiemDoc[]; total: number; from: number; size: number; max_from: number }
 
 // "triage" is the correlation stage (correlate.py, index siem-host-correlations)
@@ -28,11 +27,10 @@ function DocList({ kind }: { kind: Kind }) {
   const { data, error, loading, reload } = useApi<DocPage>(path);
   // Elasticsearch pages no further than its result window (10,000 by default)
   const reachable = data ? Math.min(data.total, data.max_from + data.size) : 0;
-  const pages = data ? Math.max(1, Math.ceil(reachable / perPage)) : 1;
   const refresh = <button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>;
 
   return (
-    <Section title="AI investigator reports" actions={refresh}>
+    <Section title="AI Investigator Reports" actions={refresh}>
       <div className="toolbar">
         <div role="tablist" aria-label="Report type">
           {(['investigations', 'triage'] as Kind[]).map((k) => (
@@ -68,22 +66,8 @@ function DocList({ kind }: { kind: Kind }) {
           </tbody>
         </table>
       ))}
-      {data && data.total > 0 && (
-        <div className="pager">
-          <button type="button" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>Page {page} of {pages}</span>
-          <button type="button" disabled={page >= pages || loading} onClick={() => setPage(page + 1)}>Next</button>
-          <span className="muted small">
-            {data.from + 1}–{data.from + data.items.length} of {data.total.toLocaleString()}
-            {reachable < data.total ? ` (the first ${reachable.toLocaleString()} can be paged; filter to narrow)` : ''}
-          </span>
-          <label className="small">Per page{' '}
-            <select value={perPage} onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}>
-              {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
-        </div>
-      )}
+      {data && <Pager page={page} perPage={perPage} total={data.total} reachable={reachable} busy={loading} onPage={setPage} onPerPage={setPerPage}
+        note={reachable < data.total ? ` (the first ${reachable.toLocaleString()} can be paged; filter to narrow)` : ''} />}
     </Section>
   );
 }
@@ -123,7 +107,7 @@ function DocView({ kind, id }: { kind: Kind; id: string }) {
       <Section title="Report">
         <Untrusted text={s(data.report_markdown) || s(data.summary)} label="AI report (quotes SIEM data), shown as plain text" />
       </Section>
-      <Section title="All fields">
+      <Section title="All Fields">
         <details><summary>Show the stored document</summary>
           <Untrusted text={JSON.stringify(Object.fromEntries(Object.entries(data).filter(([k]) => !SKIP.has(k))), null, 2)}
                      label="Stored fields, shown as plain text" />

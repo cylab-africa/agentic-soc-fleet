@@ -27,7 +27,7 @@ node ~/agentic-fleet/registration/queue-status.js
 ```
 
 The node is listed under its host name with a recent last poll. It also shows
-in the assistant's Fleet tab. On the node:
+in the assistant's AI Fleet tab. On the node:
 
 | OS | Check |
 |---|---|
@@ -37,14 +37,14 @@ in the assistant's Fleet tab. On the node:
 
 ## An investigation round trip
 
-1. In the SIEM AI Assistant, open **Fleet**, choose the node, and **Send
+1. In the SIEM AI Assistant, open **AI Fleet**, choose the node, and **Send
    directive** (for example "List logons in the last 24 hours and any new
    services"). **Preview** shows the exact directive; **Queue directive** shows
    its task ID.
 2. On the node's next poll (default within 5 minutes), the directive appears
    in the node's spool with a `.log` while it runs.
 3. Within the deadline (default 25 minutes) the report arrives: in the
-   assistant under **Node reports**, and in `/var/lib/agentic-fleet/reports/`
+   assistant under **Node Reports**, and in `/var/lib/agentic-fleet/reports/`
    on the orchestrator. The report has a verdict, findings, the queries it
    ran, and what it could not determine.
 

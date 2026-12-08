@@ -107,7 +107,7 @@ if [ "$UPDATE_ASSISTANT" = 1 ]; then
   [ -n "$ELASTIC_URL" ] && [ -n "$ASSISTANT_PORT" ] \
     || die "$ASSISTANT_ETC/assistant.env lacks ELASTIC_URL or ASSISTANT_PORT. Re-run with --mode to set it up again."
   ASSISTANT_KEEP_CREDENTIALS=1
-  investigator_installed || warn "No SIEM AI investigator in $INVESTIGATOR_DIR: Chat, Memory, Settings and Run analysis need it."
+  investigator_installed || warn "No SIEM AI investigator in $INVESTIGATOR_DIR: Chat, Memory, Settings and Run Analysis need it."
   cat <<EOF
 
   Update the SIEM AI Assistant from this bundle:

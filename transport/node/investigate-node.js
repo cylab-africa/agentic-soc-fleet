@@ -377,7 +377,7 @@ const failed = evidence.filter(e => e.error);
 if (failed.length) warnings.push(`${failed.length} quer${failed.length === 1 ? 'y' : 'ies'} failed (${failed.map(e => e.id).join(', ')}): what they would have shown was not checked.`);
 if (warnings.length) L.push('', 'Check', ...warnings.map(w => `- ${w}`));
 const secs = Math.round((Date.now() - started) / 1000);
-L.push('', `Engine: agentic-fleet node loop v0.2 (Node.js ${process.version}, ${platformName}, uid ${process.getuid()}); model ${model.backend}/${model.model}; ` +
+L.push('', `Engine: AI Fleet node loop v0.2 (Node.js ${process.version}, ${platformName}, uid ${process.getuid()}); model ${model.backend}/${model.model}; ` +
   (deploymentContext ? '' : 'deployment context off (NODE_DEPLOYMENT_CONTEXT); ') +
   `${step} step(s), ${evidence.length} quer${evidence.length === 1 ? 'y' : 'ies'}, about ${tokens} tokens, ${secs} s; ended: ${endReason}. ` +
   'Read-only collection; nothing on this host was changed.');

@@ -104,7 +104,7 @@ A new install asks for the values marked **asked**. The rest are asked only with
 | Settings, certificates, secrets | `/etc/agentic-fleet` (root only): `ca/` (fleet CA), `mcp-tls/` (orchestrator certificate), `enrollment.secret`, `orchestrator.env`, `siem/` (case dispatcher settings and the fleet's Kibana API key), `exec-keys/` (per-node remediation keys, received at enrollment), `node-model.env` (model defaults for nodes, if set) |
 | Queue, ledger, reports | `/var/lib/agentic-fleet/state` (`fleet.db`), `/var/lib/agentic-fleet/reports` |
 | Code | `~/agentic-fleet`, `~/agentic-fleet-report-sink`, `/opt/agentic-fleet-mint` (root-owned approval minting), `/usr/local/sbin/agentic-fleet-firewall` (section 9) |
-| Firewall | `ufw` allow rules for the fleet networks on tcp 8770 and 8772-8773; `/etc/agentic-fleet/firewall-status.json` (last check, read by the assistant's Fleet tab) |
+| Firewall | `ufw` allow rules for the fleet networks on tcp 8770 and 8772-8773; `/etc/agentic-fleet/firewall-status.json` (last check, read by the assistant's AI Fleet tab) |
 | SIEM AI investigator | `/opt/siem_ai_investigator` (two cron jobs: triage hourly, investigation every 5 minutes) |
 | Elastic objects | Role `fleet_case_dispatch` and user `svc-fleet-report-sink` with an API key; for the assistant, role `soc_assistant_grant` and user `svc-soc-assistant`; the investigator's own role, user and keys |
 
@@ -129,7 +129,7 @@ remediation key in `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`. Set the
 model defaults before enrolling nodes, so their installers can offer them.
 
 **Install the node** ([04-security-node-setup.md](04-security-node-setup.md)).
-It appears in the Fleet tab of the SIEM AI Assistant and in:
+It appears in the AI Fleet tab of the SIEM AI Assistant and in:
 
    ```bash
    node ~/agentic-fleet/registration/queue-status.js
@@ -245,8 +245,8 @@ refuses `/0` and an empty list. Each change is written to
 to the journal (`journalctl -t agentic-fleet-firewall`).
 
 **ufw must be on.** `ufw` saves rules while it is off, so they look applied but
-nothing is enforced. The command, the installer and the assistant's Fleet tab
-(Fleet network access) say so when it is off. None of them turns it on, since
+nothing is enforced. The command, the installer and the assistant's AI Fleet tab
+(Fleet Network Access) say so when it is off. None of them turns it on, since
 that could cut off SSH. To turn it on:
 
 ```bash
@@ -255,7 +255,7 @@ sudo ss -tlnp            # every other service this host offers needs a rule too
 sudo ufw enable
 ```
 
-The Fleet tab shows the networks, whether their rules were present at the last
+The AI Fleet tab shows the networks, whether their rules were present at the last
 `agentic-fleet-firewall` run, and whether `ufw` is on. It cannot change them.
 
 ## 10. Remote nodes (proxy or VPN)

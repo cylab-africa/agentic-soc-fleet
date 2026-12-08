@@ -1042,7 +1042,7 @@ def fleet_overview():
         case_tasks = []
         if "case_tasks" in tables:
             case_tasks = [dict(r) for r in con.execute(
-                "SELECT * FROM case_tasks ORDER BY last_dispatched_at DESC LIMIT 50")]
+                "SELECT * FROM case_tasks ORDER BY last_dispatched_at DESC LIMIT 1000")]
     # A machine ID that several nodes report cannot route a case (cloned VM images)
     seen = {}
     for n in nodes:
@@ -1115,14 +1115,21 @@ def load_case_tasks():
         return {}
 
 
-def list_reports(limit=200):
+def list_reports(start=0, size=10):
+    """One page of the report spool, newest first; only that page's files are read."""
     out, ct, opened = [], load_case_tasks(), load_report_cases()
     try:
         names = [n for n in os.listdir(CFG.report_spool) if n.endswith(".json")]
     except OSError:
-        return []
-    names.sort(key=lambda n: os.path.getmtime(os.path.join(CFG.report_spool, n)), reverse=True)
-    for n in names[:limit]:
+        return {"reports": [], "total": 0}
+
+    def mtime(n):
+        try:
+            return os.path.getmtime(os.path.join(CFG.report_spool, n))
+        except OSError:          # removed since it was listed
+            return 0
+    names.sort(key=lambda n: (mtime(n), n), reverse=True)
+    for n in names[start:start + size]:
         try:
             with open(os.path.join(CFG.report_spool, n), encoding="utf-8") as fh:
                 r = json.load(fh)
@@ -1133,7 +1140,7 @@ def list_reports(limit=200):
                     "received": r.get("received"),
                     "preview": re.sub(r"\s+", " ", str(r.get("findings", "")))[:240],
                     "case_id": (ct.get(tid) or opened.get(tid) or {}).get("case_id")})
-    return out
+    return {"reports": out, "total": len(names)}
 
 
 def get_report(task_id):
@@ -1468,9 +1475,9 @@ def get_report_doc(key, index, doc_id):
 CASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def find_cases(key, status, page, search):
+def find_cases(key, status, page, search, per_page=10):
     q = {"owner": "securitySolution", "tags": CFG.case_tag, "sortField": "updatedAt",
-         "sortOrder": "desc", "perPage": 50, "page": max(1, page)}
+         "sortOrder": "desc", "perPage": min(100, max(1, per_page)), "page": max(1, page)}
     if status in ("open", "in-progress", "closed"):
         q["status"] = status
     if search:
@@ -1790,7 +1797,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/fleet":
                 return self.send_json(200, fleet_overview())
             if path == "/api/reports":
-                return self.send_json(200, {"reports": list_reports()})
+                return self.send_json(200, list_reports(
+                    max(0, int(arg("from", "0") or 0)), min(100, max(1, int(arg("size", "10") or 10)))))
             m = re.fullmatch(r"/api/reports/([^/]+)", path)
             if m:
                 r = get_report(urllib.parse.unquote(m.group(1)))
@@ -1854,7 +1862,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, r) if r else self.error(404, "No such run.")
             if path == "/api/cases":
                 return self.send_json(200, find_cases(s.key, arg("status", "open"),
-                                                      int(arg("page", "1") or 1), arg("search")))
+                                                      int(arg("page", "1") or 1), arg("search"),
+                                                      int(arg("per_page", "10") or 10)))
             m = re.fullmatch(r"/api/cases/([^/]+)", path)
             if m and CASE_ID_RE.match(m.group(1)):
                 return self.send_json(200, get_case(s.key, m.group(1)))

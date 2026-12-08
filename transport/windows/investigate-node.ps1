@@ -456,7 +456,7 @@ if ($failed.Count) { [void]$warnings.Add("$($failed.Count) quer$(if ($failed.Cou
 if ($warnings.Count) { $lines.Add(''); $lines.Add('Check'); foreach ($w in $warnings) { $lines.Add("- $w") } }
 $secs = [int]([DateTime]::UtcNow - $started).TotalSeconds
 $lines.Add('')
-$lines.Add("Engine: agentic-fleet node loop v0.2 (Windows PowerShell $($PSVersionTable.PSVersion)); model $($model.backend)/$($model.model); " +
+$lines.Add("Engine: AI Fleet node loop v0.2 (Windows PowerShell $($PSVersionTable.PSVersion)); model $($model.backend)/$($model.model); " +
            $(if ($deploymentContext) { '' } else { 'deployment context off (NODE_DEPLOYMENT_CONTEXT); ' }) +
            "$step step(s), $($evidence.Count) quer$(if ($evidence.Count -eq 1) { 'y' } else { 'ies' }), about $($script:tokens) tokens, $secs s; ended: $endReason. " +
            'Read-only collection; nothing on this host was changed.')

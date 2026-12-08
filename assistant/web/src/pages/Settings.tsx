@@ -61,11 +61,11 @@ export default function SettingsPage() {
 
   return (
     <>
-      <Section title="Investigator settings" actions={<a className="button-link" href="#/run">Test the configuration</a>}>
+      <Section title="Investigator Settings" actions={<a className="button-link" href="#/run">Test the configuration</a>}>
         <p className="muted small">
           The SIEM AI investigator's settings{data.env_file ? <> in <span className="mono">{data.env_file}</span></> : null},
           grouped by category. Unset settings show their defaults. Changes take effect on the next run (a scheduled one, or
-          Run analysis). Chat follows the model settings from its next question.
+          Run Analysis). Chat follows the model settings from its next question.
           {data.snapshot_at && <> Read <Time value={data.snapshot_at} />{data.modified && <>, file last changed <Time value={data.modified} /></>}.</>}
         </p>
         {!data.enabled && <div className="error" role="alert">{data.reason}</div>}
@@ -103,7 +103,7 @@ export default function SettingsPage() {
       ) : null)}
 
       {data.other.length > 0 && !onlySet && !filter && (
-        <Section title="Other entries in .env">
+        <Section title="Other Entries in .env">
           <p className="muted small">Lines that are not current settings, such as older or misspelled names. Shown read-only; remove them from .env.</p>
           <table className="settings"><tbody>
             {data.other.map((o) => (

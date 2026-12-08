@@ -55,7 +55,7 @@ from siem_common import (
     fmt_ts, KibanaError, kibana, kibana_app_url, load_json, log, waiting,
     INTEGRATION_IGNORE_RULES, ignored_name, detection_name, promotion_rule,
     ANALYST_NOTE_RULES, NOTES_TEXT_MAPPING, applied_notes, notes_for, render_notes, reset_notes,
-    DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, deployment_role, render_deployment_context,
+    DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, FLEET_NAMES, deployment_role, render_deployment_context,
     usable_ip,
     FLEET_HOST_CONTEXT, HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, TI_LOG_MAPPING,
     TI_RULES, fleet_agents, host_context, host_context_doc, render_host_context,
@@ -1039,10 +1039,10 @@ if FLEET_HOST_CONTEXT:
             raise ToolError("hostname is required")
         hctx = host_context(name)
         if hctx is None:
-            raise ToolError("Fleet host context is unavailable in this run.")
+            raise ToolError("Elastic Fleet host context is unavailable in this run.")
         row = {k: (", ".join(v) if isinstance(v, list) else v)
                for k, v in host_context_doc(hctx).items()}
-        return [("Host context (Fleet)", [row], None)]
+        return [("Host context (Elastic Fleet)", [row], None)]
 
 if ti_enabled():
     @tool("lookup_indicator",
@@ -1328,7 +1328,7 @@ class Context:
     def valid_ids(self, ids):
         # A failed query supports nothing
         known = {e["id"] for e in self.evidence if not e.get("error")}
-        ids = list(ids or [])
+        ids = re.findall(r"\bQ\d+\b", ids) if isinstance(ids, str) else list(ids or [])
         kept = [i for i in ids if i in known]
         self.citations += len(ids)
         self.citations_removed += len(ids) - len(kept)
@@ -1338,7 +1338,7 @@ class Context:
         c = self.case
         if a.get("summary"):
             c["summary"] = one_line(a["summary"], 3000)
-        for item in a.get("add_timeline") or []:
+        for item in items(a.get("add_timeline")):
             entry = {"time": str(item.get("time", "")), "host": item.get("host") or self.host,
                      "description": one_line(item.get("description"), 400),
                      "evidence": self.valid_ids(item.get("evidence"))}
@@ -1347,7 +1347,7 @@ class Context:
                     for e in c["timeline"]):
                 c["timeline"].append(entry)
         c["timeline"] = sorted(c["timeline"], key=lambda e: e["time"])[:100]
-        for item in a.get("add_indicators") or []:
+        for item in items(a.get("add_indicators")):
             value = str(item.get("value", "")).strip()
             if not value:
                 continue
@@ -1361,11 +1361,11 @@ class Context:
                                         "context": one_line(item.get("context"), 200),
                                         "evidence": ids})
         for key in ("affected_hosts", "affected_users", "techniques"):
-            for value in a.get(key) or []:
+            for value in texts(a.get(key)):
                 value = one_line(value, 200)
                 if value and value not in c[key] and len(c[key]) < 100:
                     c[key].append(value)
-        for item in a.get("question_updates") or []:
+        for item in items(a.get("question_updates")):
             q = item.get("question")
             if q in c["questions"] and item.get("status") in ("open", "answered",
                                                               "unanswerable"):
@@ -1373,8 +1373,8 @@ class Context:
                                      "answer": one_line(item.get("answer"), 800),
                                      "evidence": self.valid_ids(item.get("evidence"))}
         for key in ("hypotheses", "next_steps"):
-            if key in a and isinstance(a[key], list):
-                c[key] = [one_line(v, 300) for v in a[key][:10]]
+            if key in a and isinstance(a[key], (list, str)):
+                c[key] = [one_line(v, 300) for v in texts(a[key])[:10]]
 
 
 def compact(args):
@@ -1608,7 +1608,7 @@ Method:
   phases. event_search covers anything else.
 - seed.host_telemetry counts the host's endpoint and authentication
   events. When it says none, do not repeat host-filtered queries: pivot
-  on addresses and domains across the fleet, then finish.
+  on addresses and domains across all hosts, then finish.
 - Widen time windows step by step (incident window, then earlier for
   initial access, then later for persistence and exfiltration). Do not
   query the full {MAX_DAYS} days at once.
@@ -1636,7 +1636,9 @@ Method:
        "noise (INTEGRATION_IGNORE_RULES): " + "; ".join(INTEGRATION_IGNORE_RULES) + ".\n"
        "Do not investigate alerts that match them; tool results leave them out.\n"
        "Their presence or absence is not evidence either way.\n\n")
-      if INTEGRATION_IGNORE_RULES else "") + """Analyst notes: seed.analyst_notes, present only when there are any. Assess them
+      if INTEGRATION_IGNORE_RULES else "") + """""" + FLEET_NAMES + """
+
+Analyst notes: seed.analyst_notes, present only when there are any. Assess them
 in analyst_note_assessment.
 """ + ANALYST_NOTE_RULES + ("""
 
@@ -1882,6 +1884,38 @@ def run_investigation(seed):
     return ctx, finalize(ctx, final, status), status
 
 
+def items(value):
+    """The objects in a list field. Models sometimes send the list as a JSON
+    string, or one object alone."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if isinstance(value, dict):
+        value = [value]
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+_NUMBERED = re.compile(r"(?:\n|(?<=[.;:])\s+)(?=\d{1,2}[.)]\s)")
+
+
+def texts(value):
+    """The entries of a list of strings. Models sometimes send it as one text:
+    JSON, one entry per line, or a numbered run of sentences."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, str):
+        value = [re.sub(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+", "", x)
+                 for part in _NUMBERED.split(value) for x in part.splitlines()]
+    if not isinstance(value, list):
+        return []
+    return [str(v).strip() for v in value if v is not None and str(v).strip()]
+
+
 def finalize(ctx, final, status):
     final = dict(final or {})
     final["verdict"] = normalize_verdict(final.get("verdict"))
@@ -1904,8 +1938,8 @@ def finalize(ctx, final, status):
                                                  1200)
     final["notes_applied"] = applied_notes(final.get("notes_applied"),
                                            _SEED_NOTES.get(ctx.host) or [])
-    final["recommended_actions"] = [one_line(x, 300) for x in
-                                    (final.get("recommended_actions") or [])[:15]]
+    final["recommended_actions"] = [one_line(x, 500) for x in
+                                    texts(final.get("recommended_actions"))[:15]]
     # Indicators must appear verbatim in a tool result or the seed
     for indicator in ctx.case["indicators"]:
         indicator["verified"] = indicator["value"].strip().lower() in ctx.seen
@@ -1947,7 +1981,7 @@ def held_case_note(ctx):
             f"within the last {ANALYST_NOTE_DAYS} days ({which}). For repeated activity "
             "only a likely malicious or confirmed malicious verdict opens a new case "
             "(ANALYST_NOTE_DAYS). If this report needs a case, open one from it in the "
-            "SIEM AI Assistant (Open case); the fleet then dispatches it to the host's node.")
+            "SIEM AI Assistant (Open case); the AI Fleet then dispatches it to the host's node.")
 
 
 def render_markdown(ctx, final, status, held=False):
@@ -1978,7 +2012,7 @@ def render_markdown(ctx, final, status, held=False):
     role = _ROLES.get(ctx.host)
     if role:
         what = {"orchestrator": "the SOC orchestrator",
-                "node": "an enrolled fleet node",
+                "node": "an enrolled AI Fleet node",
                 "component": "a SOC component listed in SOC_COMPONENTS"}[role]
         lines += ["### Deployment context",
                   f"This host is {what}. The model was told which of the SOC's own "

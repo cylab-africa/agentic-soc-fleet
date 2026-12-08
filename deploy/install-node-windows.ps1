@@ -405,6 +405,6 @@ Info 'Windows node install complete.'
     Logs     : $($paths.Logs)  (poll.log, investigate.log, exec.log)
     Reports  : $($paths.Spool)
     Settings : $($paths.Config)  (re-run this installer to change them)
-  On the orchestrator, the node appears under its host name in the Fleet tab of the SIEM AI Assistant,
+  On the orchestrator, the node appears under its host name in the AI Fleet tab of the SIEM AI Assistant,
   and in: node ~/agentic-fleet/registration/queue-status.js (as the orchestrator's service user)
 "@ | Write-Host

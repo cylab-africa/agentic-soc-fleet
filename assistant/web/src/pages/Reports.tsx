@@ -1,17 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, post, type OpenedCase, type Report, type ReportCaseDraft, type ReportSummary } from '../api';
-import { Badge, ErrorBox, KibanaButton, Loading, Section, Time, Untrusted, useApi } from '../ui';
+import { Badge, ErrorBox, KibanaButton, Loading, Pager, Section, Time, Untrusted, useApi, usePageState } from '../ui';
 
 export default function ReportsPage({ taskId }: { taskId?: string }) {
   return taskId ? <ReportView id={taskId} /> : <ReportList />;
 }
 
 function ReportList() {
-  const { data, error } = useApi<{ reports: ReportSummary[] }>('/api/reports');
+  const [total, setTotal] = useState<number>();
+  const { page, setPage, perPage, setPerPage } = usePageState(total);
+  const { data, error, loading } = useApi<{ reports: ReportSummary[]; total: number }>(`/api/reports?size=${perPage}&from=${(page - 1) * perPage}`);
+  useEffect(() => { if (data) setTotal(data.total); }, [data]);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Loading what="reports" />;
   return (
-    <Section title="Node reports">
+    <Section title="Node Reports">
       {data.reports.length === 0 ? <p className="muted">No reports in the spool.</p> : (
         <table>
           <thead><tr><th>Received</th><th>Node</th><th>Status</th><th>Task</th><th>Finding</th></tr></thead>
@@ -27,6 +30,7 @@ function ReportList() {
           </tbody>
         </table>
       )}
+      <Pager page={page} perPage={perPage} total={data.total} busy={loading} onPage={setPage} onPerPage={setPerPage} />
     </Section>
   );
 }

@@ -81,7 +81,7 @@ generated remediation keys. Re-run its installer with `--reenroll`
 - *the alerts carry N different host.id values*: the case mixes hosts; look at
   the case.
 
-Compare a node's machine ID in the Fleet tab with an alert's `host.id` in
+Compare a node's machine ID in the AI Fleet tab with an alert's `host.id` in
 Kibana: they should be the same value (case and dashes aside).
 
 **The node never picks up directives.** Check its poll log for TLS or

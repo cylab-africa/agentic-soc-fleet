@@ -394,6 +394,6 @@ info "Logs     : journalctl -u $UNIT  (each investigation also leaves a .log in 
 info "Reports  : $SPOOL_DIR"
 info "Settings : $ENV_FILE (re-run this installer to change them)"
 info "Model    : sudo node $CODE_DIR/check-model.js"
-info "On the orchestrator, the node appears under $NODE_ID in the Fleet tab of the SIEM AI Assistant."
+info "On the orchestrator, the node appears under $NODE_ID in the AI Fleet tab of the SIEM AI Assistant."
 info "Executor : $([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run), journalctl -u $EXEC_UNIT; send an approved request (as a member of $EXEC_GROUP):"
 info "           node $CODE_DIR/exec-client.js --request <file>"

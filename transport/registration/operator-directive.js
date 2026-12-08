@@ -8,7 +8,7 @@
 //    "ttl_hours": 24, "dry_run": true|false,
 //    "case": {"id", "title", "host", "excerpt"} | null}
 //
-// node: the node ID (the Fleet tab and the case view send it). A name is
+// node: the node ID (the AI Fleet tab and the case view send it). A name is
 // still accepted ("hostname", or a "node" that is not a node ID) and resolved
 // against every name the node has had; an ambiguous name is refused.
 //

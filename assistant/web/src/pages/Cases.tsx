@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, post, type CaseDetail, type CaseSummary } from '../api';
-import { Badge, ErrorBox, KibanaButton, Loading, Section, Time, Untrusted, tagValue, useApi, who } from '../ui';
+import { Badge, ErrorBox, KibanaButton, Loading, Pager, Section, Time, Untrusted, tagValue, useApi, usePageState, who } from '../ui';
 
 const STATUSES = ['open', 'in-progress', 'closed'];
 
@@ -12,14 +12,15 @@ function CaseList() {
   const [status, setStatus] = useState('open');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
-  const [page, setPage] = useState(1);
-  const path = `/api/cases?status=${status}&page=${page}${query ? `&search=${encodeURIComponent(query)}` : ''}`;
+  const [total, setTotal] = useState<number>();
+  const { page, setPage, perPage, setPerPage } = usePageState(total);
+  const path = `/api/cases?status=${status}&page=${page}&per_page=${perPage}${query ? `&search=${encodeURIComponent(query)}` : ''}`;
   const { data, error, loading, reload } = useApi<{ total: number; page: number; per_page: number; cases: CaseSummary[] }>(path);
-  const pages = data ? Math.max(1, Math.ceil(data.total / data.per_page)) : 1;
+  useEffect(() => { if (data) setTotal(data.total); }, [data]);
   const refresh = <button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>;
 
   return (
-    <Section title="AI investigation cases" actions={refresh}>
+    <Section title="AI Investigation Cases" actions={refresh}>
       <div className="toolbar">
         <div role="tablist" aria-label="Case status">
           {STATUSES.map((s) => (
@@ -51,13 +52,7 @@ function CaseList() {
           </tbody>
         </table>
       ))}
-      {data && pages > 1 && (
-        <div className="pager">
-          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>Page {page} of {pages}</span>
-          <button type="button" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button>
-        </div>
-      )}
+      {data && <Pager page={page} perPage={perPage} total={data.total} busy={loading} onPage={setPage} onPerPage={setPerPage} />}
     </Section>
   );
 }
@@ -83,14 +78,14 @@ function CaseView({ id }: { id: string }) {
         </dl>
       </Section>
       <CaseActions detail={data} onDone={reload} />
-      <Section title="Fleet investigations">
+      <Section title="AI Fleet Investigations">
         {data.fleet_tasks.length === 0 ? <p className="muted">Not dispatched to a node.</p> : (
           <ul>{data.fleet_tasks.map((t) => (
             <li key={t.task_id}><a href={`#/reports/${encodeURIComponent(t.task_id)}`} className="mono">{t.task_id}</a>
               {' '}on {t.node}{t.severity ? <>, <Badge value={t.severity} kind="severity" /></> : null} — {t.rules.join(', ')}</li>))}</ul>
         )}
       </Section>
-      <Section title="AI report"><Untrusted text={c.description} label="AI investigator report (quotes SIEM data), shown as plain text" /></Section>
+      <Section title="AI Report"><Untrusted text={c.description} label="AI investigator report (quotes SIEM data), shown as plain text" /></Section>
       <Section title={`Comments (${data.comments.length})`}>
         {data.comments.length === 0 ? <p className="muted">No comments.</p> : data.comments.map((m) => (
           <article key={m.id} className="comment">

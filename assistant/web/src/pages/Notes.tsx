@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ApiError, post, type AnalystNote, type NoteMerge, type NoteProposal, type NoteScope, type NotesView } from '../api';
-import { ErrorBox, KibanaButton, Loading, Section, Time, Untrusted, useApi } from '../ui';
+import { ErrorBox, KibanaButton, Loading, Section, Time, Untrusted, useApi, usePaged } from '../ui';
 
 // Analyst notes: context analysts give the AI investigator, such as an
 // authorized test or a known-good tool. A note lasts until it is removed (or
@@ -29,9 +29,12 @@ export default function AnalystNotes() {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<string | null>(null);   // 'new', a note ID or a proposal key
   const [old, setOld] = useState(false);
+  const active = (data?.notes ?? []).filter((n) => n.active);
+  const inactive = (data?.notes ?? []).filter((n) => !n.active);
+  const paged = usePaged(old ? [...active, ...inactive] : active);
 
-  if (error) return <Section title="Analyst notes"><ErrorBox error={error} /></Section>;
-  if (!data) return <Section title="Analyst notes"><Loading what="notes" /></Section>;
+  if (error) return <Section title="Analyst Notes"><ErrorBox error={error} /></Section>;
+  if (!data) return <Section title="Analyst Notes"><Loading what="notes" /></Section>;
 
   const act = async (path: string, body?: unknown) => {
     setBusy(true); setErr(null);
@@ -42,15 +45,13 @@ export default function AnalystNotes() {
     if (window.confirm('Remove this note? The AI stops reading it. You can restore it later.')) act(`/api/notes/${encodeURIComponent(n.id)}/remove`);
   };
   const mine = (n: AnalystNote) => data.can_add && (n.created_by === data.me || data.is_admin);
-  const active = data.notes.filter((n) => n.active);
-  const inactive = data.notes.filter((n) => !n.active);
   const byId = new Map(data.notes.map((n) => [n.id, n]));
   const errorBox = <ErrorBox error={err} />;
 
   return (
     <>
       {data.proposals.length > 0 && (
-        <Section title={`Proposed notes (${data.proposals.length})`}>
+        <Section title={`Proposed Notes (${data.proposals.length})`}>
           <p className="muted small">Written from the comments on AI cases analysts closed. Accept a note to keep it for later alerts, or
             dismiss it. Some update a note you already have. Until then, the AI reads the closing comments for that host for a few days only.</p>
           {!open || open === 'new' ? errorBox : null}
@@ -64,14 +65,14 @@ export default function AnalystNotes() {
         </Section>
       )}
       {data.merges.length > 0 && (
-        <Section title={`Suggested merges (${data.merges.length})`}>
+        <Section title={`Suggested Merges (${data.merges.length})`}>
           <p className="muted small">Notes the AI thinks say the same. A merged note never covers more hosts, alerts or time than the notes
             it replaces, and those can be restored.</p>
           {data.merges.map((m) => <Merge key={m.id} m={m} notes={m.ids.map((i) => byId.get(i)).filter((n): n is AnalystNote => !!n)}
                                          busy={busy} canAdd={data.can_add} onAct={(a) => act(`/api/notes/merges/${m.id}/${a}`)} />)}
         </Section>
       )}
-      <Section title={`Analyst notes (${active.length})`} actions={inactive.length
+      <Section title={`Analyst Notes (${active.length})`} actions={inactive.length
         ? <label className="check small"><input type="checkbox" checked={old} onChange={(e) => setOld(e.target.checked)} /> Show removed and expired</label> : undefined}>
         <p className="muted small">What you want the AI investigator to know: an authorized test, a known-good tool, an expected change.
           Triage and investigation read the notes about the host and alerts at hand; chat reads them all. A note outranks earlier AI
@@ -80,7 +81,7 @@ export default function AnalystNotes() {
         {data.stale && data.enabled && <p className="warn small">The list may be out of date: the settings service has not answered.</p>}
         {open === null && errorBox}
         {active.length === 0 && <p className="muted">No notes.</p>}
-        {active.map((n) => (
+        {paged.shown.filter((n) => n.active).map((n) => (
           <article key={n.id} className="comment">
             <header><strong>{scopeOf(n)}</strong> · {until(n.expires_at)} · {n.created_by}{n.edited_by && n.edited_by !== n.created_by ? ` (edited by ${n.edited_by})` : ''} · <Time value={n.created_at} />
               {n.source && <> · from <a href={`#/cases/${encodeURIComponent(n.source.case_id)}`}>a closed case</a></>}
@@ -95,7 +96,7 @@ export default function AnalystNotes() {
               {n.review && <strong className="warn"> Unused for {data.review_days} days: is it still needed?</strong>}</p>}
           </article>
         ))}
-        {old && inactive.map((n) => (
+        {paged.shown.filter((n) => !n.active).map((n) => (
           <article key={n.id} className="comment muted">
             <header><strong>{scopeOf(n)}</strong> · {n.state === 'active' ? `expired ${(n.expires_at || '').slice(0, 10)}` : n.state}
               {n.changed_by && ` by ${n.changed_by}`} {n.changed_at && <Time value={n.changed_at} />}
@@ -104,6 +105,7 @@ export default function AnalystNotes() {
             <p className="note-text">{n.text}</p>
           </article>
         ))}
+        {paged.pager}
         {data.can_add ? (open === 'new'
           ? <NoteForm initial={EMPTY} busy={busy} error={err} save="Save note" onCancel={() => setOpen(null)} onSave={(d) => act('/api/notes', bodyOf(d))} />
           : <button type="button" onClick={() => { setErr(null); setOpen('new'); }}>Add a note</button>)

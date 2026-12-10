@@ -87,11 +87,11 @@ export interface AnalystDecision { case_id: string; host: string; title: string;
   closed_at: string; closed_by: string | null; ai_verdict: string | null; comments: { author: string; at: string; text: string }[] }
 export interface MemoryIndex { current: string; days: string[]; analyst_decisions: AnalystDecision[] }
 
-export type RunJob = 'triage' | 'investigate' | 'both' | 'report' | 'case';
+export type RunJob = 'triage' | 'investigate' | 'both' | 'report' | 'case' | 'now';
 export interface RunStep { script: string; exit_code: number | null; started_at: string | null; finished_at: string | null }
 export interface RunStatus {
   id: string; job: RunJob; requested_by: string; requested_at: string;
-  state: 'queued' | 'running' | 'finished' | 'failed' | 'skipped';
+  state: 'queued' | 'running' | 'finished' | 'failed' | 'skipped' | 'refused';
   started_at: string | null; finished_at: string | null; steps: RunStep[]; note: string | null;
   report_id?: string | null; report_host?: string | null;
 }

@@ -27,7 +27,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FILES=(siem_common.py note_scope.py note_suggest.py work_queue.py correlate.py investigate.py)
+FILES=(siem_common.py note_scope.py note_suggest.py work_queue.py correlate.py investigate.py replay.py)
 DASHBOARD=siem-host-correlations.dashboard.ndjson
 INSTALL_DIR="${INSTALL_DIR:-/opt/siem_ai_investigator}"
 ASSUME_YES=0
@@ -256,7 +256,7 @@ if [ -d "$INSTALL_DIR" ] && ! is_installation "$INSTALL_DIR"; then
   foreign="$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name 'backup-*' \
     ! -name certs ! -name memory ! -name __pycache__ ! -name MEMORY.md \
     ! -name .correlate_state.json ! -name .investigate_state.json ! -name .analyst_notes.json ! -name .standing_notes.json ! -name .ti_cache.json ! -name '*.lock' \
-    ! -name siem_common.py ! -name work_queue.py ! -name note_scope.py ! -name note_suggest.py ! -name '.note_suggestions.json' ! -name '.standing_notes.json.lock' ! -name '.investigate_queue.*' ! -name correlate.py ! -name investigate.py \
+    ! -name siem_common.py ! -name work_queue.py ! -name note_scope.py ! -name note_suggest.py ! -name '.note_suggestions.json' ! -name '.standing_notes.json.lock' ! -name '.investigate_queue.*' ! -name correlate.py ! -name investigate.py ! -name replay.py \
     ! -name "$DASHBOARD" -printf '%f\n' 2>/dev/null | head -5)" \
     || die "Cannot read $INSTALL_DIR."
   [ -z "$foreign" ] || die "$INSTALL_DIR is not empty and holds no installation of this pipeline

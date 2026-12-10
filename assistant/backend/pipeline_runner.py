@@ -30,7 +30,7 @@ Standard library only. Settings from the environment:
   PIPELINE_RUNS_DIR  default /var/lib/agentic-fleet/assistant-runs
   INVESTIGATOR_DIR   default /opt/siem_ai_investigator
   RUN_PYTHON         default /usr/bin/python3 (the interpreter cron uses)
-  RUN_KEEP           runs kept (logs and status), default 50
+  RUN_KEEP_DAYS      days a run's log and status are kept, default 90
   RUN_TIMEOUT_MIN    per script, default 240
 """
 
@@ -39,20 +39,21 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 RUNS = os.environ.get("PIPELINE_RUNS_DIR", "/var/lib/agentic-fleet/assistant-runs")
 INV = os.environ.get("INVESTIGATOR_DIR", "/opt/siem_ai_investigator")
 PY = os.environ.get("RUN_PYTHON", "/usr/bin/python3")
-KEEP = int(os.environ.get("RUN_KEEP", "50"))
+KEEP_DAYS = max(1, int(os.environ.get("RUN_KEEP_DAYS", "90")))
 TIMEOUT = int(os.environ.get("RUN_TIMEOUT_MIN", "240")) * 60
 JOBS = {"triage": ["correlate.py"], "investigate": ["investigate.py"],
         "both": ["correlate.py", "investigate.py"], "report": ["investigate.py"],
-        "case": ["investigate.py"]}
+        "case": ["investigate.py"], "now": ["investigate.py"]}
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an Elasticsearch document _id
 LOCKED = "Previous run still in progress"
 QUEUED = "An investigation is in progress"      # investigate.py QUEUED_MARK
+BUSY = "Another investigation is running"       # investigate.py BUSY_MARK
 
 
 def now():
@@ -83,12 +84,14 @@ def run_one(req_path):
     user = re.sub(r"[^\w.@-]", "?", str(req.get("requested_by", "")))[:128]
     report_id = str(req.get("report_id") or "")
     if (not RUN_ID_RE.match(rid) or os.path.basename(req_path) != f"{rid}.json" or job not in JOBS
-            or (job in ("report", "case") and not REPORT_ID_RE.match(report_id))
+            or (job in ("report", "case", "now") and not REPORT_ID_RE.match(report_id))
             or (job == "case" and not user)):
         say(f"ignoring invalid request {os.path.basename(req_path)}")
         os.unlink(req_path)
         return
-    extra_args = (["--report", report_id] + (["--requested-by", user] if user else []) if job == "report"
+    by = ["--requested-by", user] if user else []
+    extra_args = (["--report", report_id] + by if job == "report"
+                  else ["--now", report_id] + by if job == "now"
                   else ["--open-case", report_id, "--requested-by", user] if job == "case" else [])
     st = {"id": rid, "job": job, "requested_by": user, "requested_at": req.get("requested_at"),
           "state": "running", "started_at": now(), "finished_at": None, "note": None,
@@ -98,7 +101,7 @@ def run_one(req_path):
     os.unlink(req_path)
     say(f"run {rid} ({job}{' ' + report_id if report_id else ''}) for {user}: started")
     log_path = os.path.join(RUNS, f"{rid}.log")
-    skipped, queued = [], False
+    skipped, queued, busy = [], False, False
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PIPELINE_", "RUN_"))}
     with open(log_path, "ab", buffering=0) as log:
         for step in st["steps"]:
@@ -127,6 +130,8 @@ def run_one(req_path):
                     skipped.append(step["script"])
                 if QUEUED.encode() in head:
                     queued = True
+                if BUSY.encode() in head:
+                    busy = True
             write_status(st)
     failed = any(s["exit_code"] for s in st["steps"])
     st["state"] = "failed" if failed else "skipped" if len(skipped) == len(st["steps"]) else "finished"
@@ -136,6 +141,10 @@ def run_one(req_path):
     if queued:
         st["note"] = ("Queued: an investigation is in progress, and this report is first in line "
                       "after it. Its result appears under Investigations, not in this log.")
+    if busy:
+        st["state"] = "refused"
+        st["note"] = ("Another investigation is running. Nothing changed: the report is still "
+                      "in the queue. Try again when that investigation finishes.")
     st["finished_at"] = now()
     write_status(st)
     codes = ", ".join("%s %s" % (s["script"], s["exit_code"]) for s in st["steps"])
@@ -143,8 +152,10 @@ def run_one(req_path):
 
 
 def prune():
-    ids = sorted({n.split(".")[0] for n in os.listdir(RUNS) if RUN_ID_RE.match(n.split(".")[0])}, reverse=True)
-    for rid in ids[KEEP:]:
+    """Remove runs older than RUN_KEEP_DAYS (the run ID starts with its UTC time)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).strftime("%Y%m%dT%H%M%SZ")
+    ids = {n.split(".")[0] for n in os.listdir(RUNS) if RUN_ID_RE.match(n.split(".")[0])}
+    for rid in sorted(i for i in ids if i[:16] < cutoff):
         for ext in (".json", ".log"):
             try:
                 os.unlink(os.path.join(RUNS, rid + ext))

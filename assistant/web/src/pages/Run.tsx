@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { ApiError, get, post, type QueueEntry, type QueueView, type RunIndex, type RunJob, type RunLog, type RunStatus } from '../api';
-import { Badge, ErrorBox, Loading, Section, Time, useApi } from '../ui';
+import { Badge, ErrorBox, Loading, Section, Time, useApi, usePaged } from '../ui';
 
 // Start the SIEM AI investigator on demand (the same commands as the scheduled
 // jobs, with -v) and follow its output. The run itself happens in a separate
@@ -15,14 +15,16 @@ const JOBS: { id: RunJob; title: string; command: string; effect: string }[] = [
     effect: 'Both stages, one after the other.' },
 ];
 const ACTIVE = (r: RunStatus) => r.state === 'queued' || r.state === 'running';
-// "report" runs start from a triage report (Investigate this report) and "case"
-// runs from an investigation (Open case), not from this page
+// "report" runs start from a triage report (Investigate this report), "case"
+// runs from an investigation (Open case), and "now" runs from the queue below
+const FROM_REPORT = (j: string) => j === 'report' || j === 'case' || j === 'now';
 const jobTitle = (j: string, r?: RunStatus) =>
   j === 'report' ? `Investigate One Report${r?.report_host ? ` (${r.report_host})` : ''}`
+  : j === 'now' ? `Investigate Now${r?.report_host ? ` (${r.report_host})` : ''}`
   : j === 'case' ? `Open a Case${r?.report_host ? ` (${r.report_host})` : ''}`
   : JOBS.find((x) => x.id === j)?.title ?? j;
 const sourceLink = (r: RunStatus) =>
-  r.job === 'report' ? `#/siem/triage/${encodeURIComponent(r.report_id || '')}`
+  r.job === 'report' || r.job === 'now' ? `#/siem/triage/${encodeURIComponent(r.report_id || '')}`
   : `#/siem/investigations/${encodeURIComponent(r.report_id || '')}`;
 
 export default function RunPage({ runId }: { runId?: string }) {
@@ -34,6 +36,7 @@ function RunHome() {
   const [confirm, setConfirm] = useState<RunJob | null>(null);
   const [startError, setStartError] = useState<ApiError | null>(null);
   const [starting, setStarting] = useState(false);
+  const recent = usePaged(data?.runs ?? []);
 
   // Refresh while a run is queued or running
   useEffect(() => {
@@ -88,24 +91,27 @@ function RunHome() {
           ))}
         </div>
       </Section>
-      <Queue />
+      <Queue canRun={data.enabled && data.can_run} onStarted={reload} />
       <Section title="Recent Runs">
-        {data.runs.length === 0 ? <p className="muted">No runs started from this page yet.</p> : (
+        {data.runs.length === 0 ? <p className="muted">No runs started from this page yet.</p> : (<>
           <table>
             <thead><tr><th>Requested</th><th>Job</th><th>By</th><th>State</th><th>Finished</th></tr></thead>
             <tbody>
-              {data.runs.map((r) => (
+              {recent.shown.map((r) => (
                 <tr key={r.id}>
                   <td><a href={`#/run/${encodeURIComponent(r.id)}`}><Time value={r.requested_at} /></a></td>
-                  <td>{(r.job === 'report' || r.job === 'case') && r.report_id
+                  <td>{FROM_REPORT(r.job) && r.report_id
                     ? <a href={sourceLink(r)}>{jobTitle(r.job, r)}</a>
                     : jobTitle(r.job, r)}</td><td>{r.requested_by}</td>
-                  <td><Badge value={r.state} kind="status" /></td><td><Time value={r.finished_at} /></td>
+                  <td><Badge value={r.state} kind="status" />{r.state === 'refused' && r.note && <div className="muted small">{r.note}</div>}</td>
+                  <td><Time value={r.finished_at} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
-        )}
+          {recent.pager}
+        </>)}
+        <p className="muted small">Runs started from the assistant, kept for 90 days (RUN_KEEP_DAYS).</p>
       </Section>
     </>
   );
@@ -113,9 +119,24 @@ function RunHome() {
 
 // Reports waiting for an investigation, most urgent first (the investigator
 // writes this list; it runs one investigation at a time)
-function Queue() {
+function Queue({ canRun, onStarted }: { canRun: boolean; onStarted: () => void }) {
   const { data, error, loading, reload } = useApi<QueueView>('/api/queue');
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [started, setStarted] = useState<string[]>([]);   // gone from the queue at once
+  const [busy, setBusy] = useState(false);
+  const [nowError, setNowError] = useState<ApiError | null>(null);
   useEffect(() => { const t = window.setInterval(reload, 30000); return () => window.clearInterval(t); }, [reload]);
+  const first = (e: QueueEntry) => e.report_ids[0];
+  const investigateNow = async (e: QueueEntry) => {
+    setBusy(true); setNowError(null);
+    try {
+      await post<RunStatus>('/api/runs', { job: 'now', report_id: first(e) });
+      setStarted((s) => [...s, first(e)]); setConfirm(null); onStarted();
+    } catch (err) {
+      setNowError(err instanceof ApiError ? err : new ApiError(0, String(err))); setConfirm(null);
+    } finally { setBusy(false); reload(); }
+  };
+  const entries = (data?.entries ?? []).filter((e) => !(e.state === 'queued' && started.includes(first(e))));
   const reports = (e: QueueEntry) => e.report_ids.slice(0, 5).map((id, i) => (
     <Fragment key={id}>{i > 0 && ', '}<a href={`#/siem/triage/${encodeURIComponent(id)}`}>{i + 1}</a></Fragment>));
   const state = (e: QueueEntry) => e.state === 'running' ? <>investigating since <Time value={e.started_at} /></>
@@ -123,20 +144,31 @@ function Queue() {
   return (
     <Section title="Investigation Queue" actions={<button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>}>
       <ErrorBox error={error} />
+      <ErrorBox error={nowError} />
       {data?.missing && <p className="muted">The queue appears here after the investigator's next run.</p>}
-      {data && !data.missing && (data.entries.length === 0 ? <p className="muted">Nothing is waiting.</p> : (
+      {data && !data.missing && (entries.length === 0 ? <p className="muted">Nothing is waiting.</p> : (
         <table>
-          <thead><tr><th>#</th><th>Host</th><th>State</th><th>Priority</th><th>Reports</th><th>Queued</th></tr></thead>
-          <tbody>{data.entries.map((e, i) => (
+          <thead><tr><th>#</th><th>Host</th><th>State</th><th>Priority</th><th>Reports</th><th>Queued</th>{canRun && <th></th>}</tr></thead>
+          <tbody>{entries.map((e, i) => (
             <tr key={`${e.host}-${e.state}-${i}`}>
               <td>{e.position ?? '—'}</td><td>{e.host}</td><td>{state(e)}</td>
               <td>{e.requested_by ? `requested by ${e.requested_by}` : e.urgent ? 'urgent' : e.score !== undefined ? Math.round(e.score) : '—'}</td>
               <td>{reports(e)}</td><td><Time value={e.queued_at} /></td>
+              {canRun && <td>{e.state === 'queued' && e.report_ids.length > 0 && (confirm === first(e) ? (
+                <span className="confirm">
+                  <button type="button" disabled={busy} onClick={() => investigateNow(e)}>{busy ? 'Starting…' : 'Start'}</button>
+                  <button type="button" className="secondary" onClick={() => setConfirm(null)}>Cancel</button>
+                </span>
+              ) : (
+                <button type="button" className="secondary" onClick={() => setConfirm(first(e))}
+                        title="Investigate this host now, ahead of the queue">Investigate now</button>
+              ))}</td>}
             </tr>))}</tbody>
         </table>
       ))}
       {data && !data.missing && <p className="muted small">One investigation at a time, the most urgent first, at most {data.max_per_hour ?? 3} an hour; an analyst's
-        request goes first. Reports on a host that is already waiting join its entry. Updated <Time value={data.updated ?? null} />.</p>}
+        request goes first. Reports on a host that is already waiting join its entry. <b>Investigate now</b> starts one at once, unless an investigation
+        is running; it then shows under Recent Runs. Updated <Time value={data.updated ?? null} />.</p>}
     </Section>
   );
 }
@@ -184,7 +216,7 @@ function RunView({ id }: { id: string }) {
       {back}
       <Section title={`${jobTitle(run.job, run)} Run`}>
         <dl className="facts">
-          {(run.job === 'report' || run.job === 'case') && run.report_id && <><dt>{run.job === 'case' ? 'Investigation' : 'Triage report'}</dt><dd>
+          {FROM_REPORT(run.job) && run.report_id && <><dt>{run.job === 'case' ? 'Investigation' : 'Triage report'}</dt><dd>
             <a href={sourceLink(run)} className="mono">{run.report_id}</a></dd></>}
           <dt>State</dt><dd><Badge value={run.state} kind="status" />{run.note && <span className="muted"> — {run.note}</span>}</dd>
           <dt>Requested</dt><dd><Time value={run.requested_at} /> by {run.requested_by}</dd>

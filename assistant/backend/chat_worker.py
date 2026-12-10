@@ -353,7 +353,7 @@ def main():
             continue
         ran = 0
         for call in reply.calls:
-            name, args = call["name"], call["args"]
+            name, args = inv.TOOL_ALIASES.get(call["name"], call["name"]), call["args"]
             if name == "answer":
                 final_args = args
                 break

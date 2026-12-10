@@ -358,7 +358,7 @@ def login(username, password, ip):
 
 # ------------------------------------------------------------------ on-demand investigator runs
 
-RUN_JOBS = ("triage", "investigate", "both", "report", "case")
+RUN_JOBS = ("triage", "investigate", "both", "report", "case", "now")
 REPORT_DOC_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")    # a correlation report's Elasticsearch _id
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 RUN_STALE = timedelta(hours=12)     # a "running" status this old is treated as abandoned
@@ -417,7 +417,7 @@ def run_active(r):
     return utcnow() - started < RUN_STALE
 
 
-def list_runs(limit=20):
+def list_runs(limit=None):
     out, seen = [], set()
     req = os.path.join(CFG.runs_dir, "requests")
     for name in sorted(os.listdir(CFG.runs_dir), reverse=True) if os.path.isdir(CFG.runs_dir) else []:
@@ -433,7 +433,7 @@ def list_runs(limit=20):
             if raw:
                 out.append(run_record(raw, queued=True))
     out.sort(key=lambda r: r["id"] or "", reverse=True)
-    return out[:limit]
+    return out[:limit] if limit else out
 
 
 def start_run(s, job, ip, report_id=None):
@@ -455,7 +455,18 @@ def start_run(s, job, ip, report_id=None):
                     ", ".join(f"{p} on {n}" for n, p in CFG.run_required))
         return None, (403, "Your Elastic role does not permit starting runs.")
     extra = {}
-    if job == "report":
+    if job == "now":
+        # Investigate now, from the queue: only a report that is still waiting,
+        # and never while an investigation runs (the investigator refuses too,
+        # if one starts in between)
+        if not isinstance(report_id, str) or not REPORT_DOC_RE.match(report_id):
+            return None, (400, "Invalid report.")
+        entry = queue_entry(report_id)
+        if not entry or entry.get("state") != "queued":
+            return None, (409, "This report is no longer waiting in the queue.")
+        if investigation_running():
+            return None, (409, "Another investigation is running. Try again when it finishes.")
+    if job in ("report", "now"):
         if not isinstance(report_id, str) or not REPORT_DOC_RE.match(report_id):
             return None, (400, "Invalid report.")
         # Read it with the analyst's own key: it must exist and be visible to them
@@ -477,8 +488,9 @@ def start_run(s, job, ip, report_id=None):
         extra = {"report_id": report_id,
                  "report_host": str((host.get("name") if isinstance(host, dict) else host) or "")[:253]}
     with RUNS_LOCK:
-        if any(run_active(r) for r in list_runs(50)):
-            return None, (409, "A run is already queued or in progress.")
+        if any(run_active(r) for r in list_runs()):
+            return None, (409, "Another investigation is running. Try again when it finishes."
+                          if job == "now" else "A run is already queued or in progress.")
         now = utcnow()
         rid = f"{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
         rec = {"id": rid, "job": job, "requested_by": s.username, "requested_at": iso(now), "client_ip": ip, **extra}
@@ -1429,6 +1441,17 @@ def investigation_status(key, d):
 def queue_status():
     d = read_json(os.path.join(CFG.investigator_dir, ".investigate_queue.json"))
     return d if isinstance(d, dict) and isinstance(d.get("entries"), list) else None
+
+
+def investigation_running():
+    """Whether the investigator's queue shows an investigation in progress
+    (a "running" entry younger than RUN_STALE)."""
+    for e in (queue_status() or {}).get("entries") or []:
+        if e.get("state") == "running":
+            started = parse_iso(e.get("started_at"))
+            if not started or utcnow() - started < RUN_STALE:
+                return True
+    return False
 
 
 def queue_entry(report_id):

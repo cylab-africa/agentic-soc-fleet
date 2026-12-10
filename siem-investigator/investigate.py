@@ -27,6 +27,8 @@ Usage:
   python3 investigate.py --report <doc id>  # one correlation report, any verdict
   python3 investigate.py --host <host.name> [--since 2026-11-24T00:00:00Z]
   python3 investigate.py --setup            # one-time data stream creation
+  python3 investigate.py --replay --report <doc id> --notes-file FILE [--label TEXT]
+                                            # rerun a past report, changing nothing (see REPLAY)
 
 Reports wait in a queue (work_queue.py) and are investigated most urgent
 first, one at a time. Cron runs the two scripts on their own schedules, so an
@@ -44,8 +46,42 @@ import json
 import os
 import re
 import time
+import sys
 from datetime import timedelta
 from types import SimpleNamespace
+
+# ---------------------------------------------------------------- Replay
+#
+# --replay reruns the investigation of a past correlation report so that
+# models can be compared on the same input. It changes nothing in the SOC:
+# no alert is closed, no case opened or commented, nothing written to memory,
+# the queue or the analyst notes, and the result goes to a separate index.
+# Every model sees the same context: the analyst notes from a frozen file
+# (--notes-file), no closed-case notes, no memory, no host or deployment
+# context and no reputation lookups (all read live, so they change between
+# runs), and a clock fixed at the report's time plus REPLAY_DELAY_MINUTES, so
+# "later activity" means the same thing however late the replay runs. The
+# settings are forced here, before siem_common reads them, and checked again
+# after; the run refuses to start if any is not in effect.
+REPLAY = "--replay" in sys.argv[1:]
+REPLAY_INDEX = os.getenv("REPLAY_INDEX", "siem-replay-investigations")
+if REPLAY:
+    os.environ.update({
+        "CLOSE_BENIGN_ALERTS": "false", "CASES_ENABLED": "false",
+        "INVESTIGATION_INDEX": REPLAY_INDEX,
+        "MEMORY_MAX_CHARS": "0", "MEMORY_CONTEXT_DAYS": "0",
+        "FLEET_HOST_CONTEXT": "false", "DEPLOYMENT_CONTEXT": "false",
+        "ABUSEIPDB_API_KEY": "", "VIRUSTOTAL_API_KEY": "",
+        # closed-case notes come from Kibana's live history; a replay uses
+        # only the frozen notes file
+        "ANALYST_NOTE_DAYS": "0",
+    })
+    if "--notes-file" in sys.argv:
+        _i = sys.argv.index("--notes-file")
+        if _i + 1 < len(sys.argv):
+            os.environ["STANDING_NOTES_FILE"] = os.path.abspath(sys.argv[_i + 1])
+REPLAY_DELAY = timedelta(minutes=int(os.getenv("REPLAY_DELAY_MINUTES", "60") or 60))
+_REPLAY = {}        # as_of (datetime), label, report_id, notes_file
 
 from siem_common import (
     ALERT_FILTER_FIELDS, ALERT_INDICES, CORRELATION_INDEX, alert_filters,
@@ -256,6 +292,12 @@ INDICATOR_TYPES = ["sha256", "ip", "domain", "user", "file_path", "file_name",
                    "process_name"]
 
 
+def query_now():
+    """'Now' for the investigation's queries and prompt: the real time, or in
+    a replay the time fixed for the report (see REPLAY)."""
+    return _REPLAY.get("as_of") or utcnow()
+
+
 def tool(name, description, properties, required=()):
     def register(fn):
         TOOLS[name] = {"name": name, "description": description, "fn": fn,
@@ -263,6 +305,10 @@ def tool(name, description, properties, required=()):
                                       "required": list(required)}}
         return fn
     return register
+
+
+# Earlier names of tools, still accepted when a model calls them
+TOOL_ALIASES = {"fleet_sweep": "all_hosts_sweep"}
 
 
 def declarations(names):
@@ -750,14 +796,14 @@ def indicator_condition(kind, value, indices, p):
     return " OR ".join(f"{f} == {ref}" for f in fields)
 
 
-@tool("fleet_sweep",
-      "Finds every host that saw an indicator, in endpoint events and in alerts. "
+@tool("all_hosts_sweep",
+      "Finds every monitored host that saw an indicator, in endpoint events and in alerts. "
       "Use it to scope the incident and detect lateral movement.",
       {"indicator_type": {"type": "string", "enum": INDICATOR_TYPES},
        "value": {"type": "string", "description": "The indicator value."},
        "start": P_START, "end": P_END, "limit": P_LIMIT},
       ["indicator_type", "value"])
-def t_fleet_sweep(ctx, a):
+def t_all_hosts_sweep(ctx, a):
     start, end = ctx.window(a)
     kind = a["indicator_type"]
     indices = [ALL_EP] + (AUTH_INDICES if kind in ("ip", "user") else [])
@@ -799,7 +845,7 @@ def t_fleet_sweep(ctx, a):
       ["indicator_type", "value"])
 def t_prevalence(ctx, a):
     days = max(1, min(MAX_DAYS, int(a.get("days") or 30)))
-    end = utcnow()
+    end = query_now()
     start = end - timedelta(days=days)
     indices = [ALL_EP]
     require(indices, [], "endpoint events")
@@ -1147,7 +1193,7 @@ class Context:
         self.seed = seed
         self.host = seed["host"]
         self.ti_from = ti_log_position()    # lookups made by this investigation
-        now = utcnow()
+        now = query_now()
         first = parse_ts(seed["first_alert"]) if seed.get("first_alert") else now
         self.floor = now - timedelta(days=MAX_DAYS)
         self.start = max(self.floor, first - timedelta(hours=PAD_HOURS))
@@ -1181,11 +1227,11 @@ class Context:
                             "2026-11-24T10:00:00Z.")
         if start.tzinfo is None or end.tzinfo is None:
             raise ToolError("start and end must include a time zone, such as Z.")
-        if end <= self.floor or start >= utcnow():
+        if end <= self.floor or start >= query_now():
             raise ToolError(f"The window {fmt_ts(start)} to {fmt_ts(end)} is outside the data. "
-                            f"The current time is {fmt_ts(utcnow())} and the earliest time "
+                            f"The current time is {fmt_ts(query_now())} and the earliest time "
                             f"that can be queried is {fmt_ts(self.floor)}. Check the year.")
-        start, end = max(start, self.floor), min(end, utcnow())
+        start, end = max(start, self.floor), min(end, query_now())
         if start >= end:
             raise ToolError("start must be before end, within the last "
                             f"{MAX_DAYS} days.")
@@ -1228,7 +1274,7 @@ class Context:
             try:
                 p = Params()
                 rows = esql(f"FROM {ep('process')} | WHERE "
-                            f"{time_clause(p, utcnow() - timedelta(hours=24), utcnow())} "
+                            f"{time_clause(p, query_now() - timedelta(hours=24), query_now())} "
                             "| STATS hosts = COUNT_DISTINCT(host.name)", p.items)
                 self._fleet = rows[0]["hosts"] if rows else None
             except RuntimeError:
@@ -1603,7 +1649,7 @@ Method:
 - Start from the seed. Walk process_tree from alerted process entity IDs,
   then process_activity on suspicious processes. Use network_profile,
   beacon_check and dns_lookups for command and control, persistence_scan
-  for persistence, auth_events for logons, fleet_sweep and prevalence to
+  for persistence, auth_events for logons, all_hosts_sweep and prevalence to
   scope indicators across hosts, and timeline to find earlier or later
   phases. event_search covers anything else.
 - seed.host_telemetry counts the host's endpoint and authentication
@@ -1701,7 +1747,7 @@ def build_prompt(ctx, memory, step, mode, nudge):
     }[mode]
     return f"""Investigation of host {ctx.host}. Step {step} of {MAX_STEPS}.
 Tool calls used: {ctx.tool_calls} of {MAX_TOOL_CALLS}. Tokens used: about {ctx.tokens} of {TOKEN_BUDGET}.
-Current time (UTC): {fmt_ts(utcnow())}. Default query window: {fmt_ts(ctx.start)} to {fmt_ts(ctx.end)}.
+Current time (UTC): {fmt_ts(query_now())}. Default query window: {fmt_ts(ctx.start)} to {fmt_ts(ctx.end)}.
 
 <memory>
 {memory or "none"}
@@ -1805,7 +1851,7 @@ def run_investigation(seed):
             empty = 0
         order = {"update_case_file": 0, "finish_investigation": 2}
         for call in sorted(reply.calls, key=lambda c: order.get(c["name"], 1)):
-            name, args = call["name"], call["args"]
+            name, args = TOOL_ALIASES.get(call["name"], call["name"]), call["args"]
             if name not in names:
                 if name not in TOOLS:
                     log.warning("%s step %d: the model called an unknown tool %r", ctx.host,
@@ -2084,6 +2130,9 @@ INDEX_MAPPINGS = {
         "host": {"properties": {"name": {"type": "keyword"}}},
         "correlation_report_id": {"type": "keyword"},
         "correlation_report_ids": {"type": "keyword"},
+        # Set only on replays (REPLAY_INDEX)
+        "replay": {"properties": {"label": {"type": "keyword"}, "report_id": {"type": "keyword"},
+                                  "as_of": {"type": "date"}, "notes_file": {"type": "keyword"}}},
         "status": {"type": "keyword"},
         "verdict": {"type": "keyword"},
         "confidence": {"type": "keyword"},
@@ -2196,27 +2245,34 @@ def find_recent_case(host):
     return best
 
 
-def escalate_case(case, final, title):
-    """Raise the case's title, severity and verdict tag when the new verdict
-    is more serious. A PATCH needs the case's current version: if anything
-    changed the case since it was read (409), read it again and retry once."""
+def follow_case(case, final, title):
+    """Make the case's verdict tag, and its title while it is still the AI's
+    ("[AI] ..."), follow the latest report, in either direction, so a case is
+    not left reading "Inconclusive" once the AI calls it benign. Severity only
+    rises: a lower verdict never lowers what an analyst may be relying on. A
+    PATCH needs the case's current version: if anything changed the case since
+    it was read (409), read it again and retry once."""
     for attempt in (1, 2):
         old = next((t.split(":", 1)[1] for t in case.get("tags", [])
-                    if t.startswith("verdict:") and t.split(":", 1)[1] in VERDICTS), "benign")
-        if VERDICTS.index(final["verdict"]) <= VERDICTS.index(old):
-            return
+                    if t.startswith("verdict:") and t.split(":", 1)[1] in VERDICTS), None)
         severity = max(case.get("severity") or "low", final["severity"], key=SEVERITIES.index)
+        ai_title = (case.get("title") or "").startswith("[AI] ")
+        new_title = title if ai_title else case.get("title")
+        if old == final["verdict"] and new_title == case.get("title") \
+                and severity == (case.get("severity") or "low"):
+            return
         tags = [t for t in case.get("tags", []) if not t.startswith("verdict:")]
         try:
             kibana("PATCH", "/api/cases", json={"cases": [{
-                "id": case["id"], "version": case["version"], "title": title,
+                "id": case["id"], "version": case["version"], "title": new_title,
                 "severity": severity, "tags": tags + [f"verdict:{final['verdict']}"]}]})
-            log.info("Case %s escalated from %s to %s", case["id"], old, final["verdict"])
+            if old != final["verdict"]:
+                log.info("Case %s verdict %s -> %s", case["id"], old or "none", final["verdict"])
             return
         except KibanaError as exc:
             if exc.status != 409 or attempt == 2:
                 raise
-            log.info("Case %s changed while it was being escalated; retrying", case["id"])
+            log.info("Case %s changed while it was being updated; retrying", case["id"])
             case = kibana("GET", f"/api/cases/{case['id']}")
 
 
@@ -2298,11 +2354,11 @@ def publish_case(ctx, final, markdown, alerts, status="complete", open_case=_LOO
         case = find_recent_case(ctx.host) if open_case is _LOOKUP else open_case
         if case:
             try:
-                escalate_case(case, final, title)
+                follow_case(case, final, title)
             except RuntimeError as exc:
                 # The comment still goes in, so the report is not lost
-                log.warning("Could not escalate case %s: %s", case["id"], str(exc)[:300])
-                result["error"] = f"escalation failed: {str(exc)[:300]}"
+                log.warning("Could not update case %s: %s", case["id"], str(exc)[:300])
+                result["error"] = f"case update failed: {str(exc)[:300]}"
             kibana("POST", f"/api/cases/{case['id']}/comments",
                    json={"type": "user", "owner": CASE_OWNER, "comment": markdown})
             action = "updated"
@@ -2543,8 +2599,12 @@ def save_investigation(ctx, final, status, alerts, report=None):
         "duration_s": round(time.monotonic() - ctx.started, 1),
         "window_start": fmt_ts(ctx.start), "window_end": fmt_ts(ctx.end),
     }
+    if REPLAY:
+        doc["replay"] = {"label": _REPLAY.get("label"), "report_id": _REPLAY.get("report_id"),
+                         "as_of": fmt_ts(_REPLAY["as_of"]), "notes_file": _REPLAY.get("notes_file")}
     write_doc(INVESTIGATION_INDEX, doc)
-    remember(ctx, final, status, doc, case)
+    if not REPLAY:
+        remember(ctx, final, status, doc, case)
     log.info("%s: %s (%s), case %s", ctx.host, final["verdict"], status,
              case.get("url") or case.get("action"))
     return doc
@@ -2705,9 +2765,9 @@ def host_telemetry(host, start, end):
 def investigate_report(report, position=""):
     alerts = fetch_alerts(ids=report["alert_ids"]) if report.get("alert_ids") else []
     seed = build_seed(report, alerts)
-    first = parse_ts(seed["first_alert"]) if seed.get("first_alert") else utcnow()
+    first = parse_ts(seed["first_alert"]) if seed.get("first_alert") else query_now()
     counts = host_telemetry(report["host"], max(first - timedelta(days=7),
-                                                utcnow() - timedelta(days=MAX_DAYS)), utcnow())
+                                                query_now() - timedelta(days=MAX_DAYS)), query_now())
     if counts is not None:
         seed["host_telemetry"] = counts or (
             "none: this host sent no endpoint or authentication events in the 7 days before "
@@ -3322,8 +3382,64 @@ def investigate_on_request(doc_id, requested_by):
         return run_queue(q, requested_only=True)
 
 
-# pipeline_runner.py looks for this in a requested run's output
+def replay_report(doc_id, notes_file, label):
+    """Rerun the investigation of correlation report doc_id (see REPLAY): no
+    queue, no closure hold, no writes but the result in REPLAY_INDEX."""
+    import siem_common
+    problems = [name for name, ok in (
+        ("CLOSE_BENIGN_ALERTS", not siem_common.CLOSE_BENIGN_ALERTS),
+        ("CASES_ENABLED", not CASES_ENABLED),
+        ("INVESTIGATION_INDEX", INVESTIGATION_INDEX == REPLAY_INDEX
+         and REPLAY_INDEX != "siem-host-investigations"),
+        ("MEMORY_MAX_CHARS", siem_common.MEMORY_MAX_CHARS == 0),
+        ("ANALYST_NOTE_DAYS", siem_common.ANALYST_NOTE_DAYS == 0),
+        ("FLEET_HOST_CONTEXT", not FLEET_HOST_CONTEXT),
+        ("DEPLOYMENT_CONTEXT", not DEPLOYMENT_CONTEXT),
+        ("reputation lookups", not ti_enabled()),
+        ("STANDING_NOTES_FILE", os.path.abspath(siem_common.STANDING_NOTES_FILE)
+         == os.path.abspath(notes_file)),
+    ) if not ok]
+    if problems:
+        raise SystemExit("Replay refused: not in effect: " + ", ".join(problems))
+    if not os.path.isfile(notes_file):
+        raise SystemExit(f"Replay refused: no notes file {notes_file} (an empty "
+                         '{"notes": []} file means no notes)')
+    report = get_report(doc_id)
+    when = parse_ts(report.get("timestamp")) if report.get("timestamp") else None
+    if when is None:
+        raise SystemExit(f"Replay refused: report {doc_id} has no time")
+    _REPLAY.update(as_of=when + REPLAY_DELAY, label=label, report_id=doc_id,
+                   notes_file=os.path.abspath(notes_file))
+    problem = model_check(tools=True, attempts=1 + MODEL_RETRIES)
+    if problem:
+        raise SystemExit(f"Model check failed: {problem}")
+    log.info("Replay of report %s (%s) as of %s, model %s, notes %s, label %s, into %s",
+             doc_id, report["host"], fmt_ts(_REPLAY["as_of"]), MODEL, notes_file,
+             label or "none", INVESTIGATION_INDEX)
+    doc = investigate_report(report)
+    return 0 if doc.get("status") != "model_error" else 1
+
+
+def investigate_now(doc_id, requested_by):
+    """An analyst's "Investigate now" from the queue: start this report's
+    investigation at once, or refuse, changing nothing, when another
+    investigation holds the lock. Unlike --report, a busy investigator does
+    not move the report to the front of the queue."""
+    with try_lock(f"{STATE_FILE}.lock") as got:
+        if not got:
+            log.error("%s. Try again when it finishes; the report stays where it was in the queue.",
+                      BUSY_MARK)
+            return 3
+        q = open_queue()
+        report = get_report(doc_id)
+        q.add(report, requested_by=requested_by)     # joins the host's waiting entry
+        log.info("Investigating %s now, as %s asked", report["host"], requested_by)
+        return run_queue(q, requested_only=True)
+
+
+# pipeline_runner.py looks for these in a requested run's output
 QUEUED_MARK = "An investigation is in progress"
+BUSY_MARK = "Another investigation is running"
 
 
 def log_summary(started, results, skipped=0, covered=0):
@@ -3340,6 +3456,15 @@ def main():
     group.add_argument("--setup", action="store_true",
                        help="create the investigations data stream")
     group.add_argument("--report", help="investigate one correlation report by ID")
+    parser.add_argument("--replay", action="store_true",
+                        help="with --report: rerun a past report for model comparison, "
+                             "changing nothing (needs --notes-file)")
+    parser.add_argument("--notes-file", help="with --replay: the frozen analyst notes")
+    parser.add_argument("--label", help="with --replay: recorded with the result, such as "
+                                        "'condition=N run=1 row=12'")
+    group.add_argument("--now", metavar="REPORT_ID",
+                       help="investigate a queued correlation report now; refuse, changing "
+                            "nothing, if an investigation is running")
     group.add_argument("--host", help="investigate a host without a correlation report")
     group.add_argument("--host-context", metavar="NAME",
                        help="print the Fleet host context for a host name or IP and exit")
@@ -3376,6 +3501,15 @@ def main():
             return
         if args.open_case:
             open_case_on_request(args.open_case, args.requested_by or own_username())
+            return
+        if args.replay:
+            if not args.report or not args.notes_file:
+                raise SystemExit("--replay needs --report and --notes-file")
+            raise SystemExit(replay_report(args.report, args.notes_file, args.label))
+        if args.now:
+            code = investigate_now(args.now, args.requested_by or own_username() or "an analyst")
+            if code:
+                raise SystemExit(code)
             return
         if args.report:
             code = investigate_on_request(args.report, args.requested_by or own_username()

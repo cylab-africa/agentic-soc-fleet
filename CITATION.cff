@@ -1,7 +1,27 @@
 cff-version: 1.2.0
 message: "If you use this software or its documentation, please cite it as below."
 title: "Agentic SOC Fleet"
-abstract: "A distributed fleet of three LLM agents operating a SOC over the Model Context Protocol, with agent behavior expressed as human-editable Markdown."
+version: "0.2.9"
+date-released: "2026-12-10"
+abstract: >-
+  An open-source agentic security operations system for the free (Basic)
+  license of the Elastic Stack. An orchestrator triages SIEM alerts by host
+  with a language model, closes routine alerts reviewably, and runs bounded,
+  read-only, evidence-cited investigations that open Kibana cases. Optional
+  security nodes poll the orchestrator over mutual TLS and investigate on the
+  monitored Windows, Linux and macOS hosts through a closed set of read-only
+  tools, posting their findings to the case. Remediation runs only
+  single-use, operator-approved actions. A web assistant lets analysts read,
+  question and steer the system under their own SIEM permissions, and a
+  pentest agent measures detection coverage.
+keywords:
+  - security operations center
+  - agentic AI
+  - large language models
+  - alert triage
+  - incident response
+  - SIEM
+  - Elastic Stack
 authors:
   - family-names: Kairu
     given-names: Edwin
@@ -9,4 +29,5 @@ authors:
   - family-names: Shumba
     given-names: Noah
     affiliation: "Carnegie Mellon University Africa"
+repository-code: "https://github.com/cylab-africa/agentic-soc-fleet"
 license: MIT

@@ -7,9 +7,50 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08, `v0.2.9` 2026-12-10) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.9] — 2026-12-10
+
+### Added
+- **Investigate now:** a button next to each waiting entry in Run Analysis >
+  Investigation Queue starts that host's investigation at once. The entry leaves
+  the queue list and the run shows under Recent Runs. While another
+  investigation runs, it shows an error and changes nothing (`investigate.py
+  --now`; the run is marked `refused` if an investigation started in between).
+- **Replay mode for model comparison:** `investigate.py --replay --report <id>
+  --notes-file FILE` reruns a past report without changing anything (no alert
+  closures, cases, memory, queue or note writes; results in
+  `siem-replay-investigations`), with frozen analyst notes, no live context and a
+  clock fixed at the report's time. `replay.py` runs reports x models x notes
+  conditions x repeats in a shuffled order and records each run.
+- **Pentest agent:** new `pentest-sast` skill (source-code track in parallel
+  with the dynamic phases: semgrep, trivy, OWASP dependency-check, syft,
+  gitleaks, trufflehog, graudit; one CWE-tagged candidate list correlated with
+  runtime findings). `pentest-api` adds ZAP with OpenAPI import, newman for
+  Postman collections, mTLS and JSON/XML bodies. `pentest-mobile` adds insecure
+  storage and weak cryptography, resilience controls (present or absent in the
+  build) and best-effort CVE matching of bundled components. `pentest-report`
+  maps findings to every compliance framework the operator names, one column
+  each. The installer checks and installs the new tools (semgrep with pipx,
+  newman with an existing npm), and the setup guide covers the install pitfalls
+  found on a current Kali image.
+
+### Changed
+- **AI cases follow the latest verdict:** the case's `verdict:` tag, and its
+  title while it is still the AI's (`[AI] ...`), change with each new report in
+  either direction (before: only when the verdict became more serious), so a
+  case no longer reads "Inconclusive" once the AI calls it benign. Severity
+  still only rises, and a title an analyst edited is kept.
+- **Run retention by age:** `RUN_KEEP_DAYS` (default 90) replaces `RUN_KEEP`
+  (the last 50 runs), and Recent Runs lists every kept run, with pages (before:
+  the newest 20).
+- The investigator's `fleet_sweep` query tool is now `all_hosts_sweep`, so
+  reports stop using "fleet" for all monitored hosts (the old name is still
+  accepted).
+- `CITATION.cff` describes v0.2 and carries the version, release date and
+  repository.
 
 ## [v0.2.8] — 2026-12-08
 

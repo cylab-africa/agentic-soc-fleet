@@ -81,7 +81,9 @@ investigations open Kibana cases.
    with the interpreter its cron job uses. The job name selects the commands
    from a fixed list; nothing from the request reaches a shell or a script.
 4. Output goes to `<id>.log` and progress to `<id>.json` in the same
-   directory, which the page polls. The last 50 runs are kept.
+   directory, which the page polls. Runs are kept for 90 days
+   (`RUN_KEEP_DAYS` in the `siem-ai-run.service` environment), and **Recent
+   Runs** lists them all, 10 per page by default.
 5. If a scheduled run holds the investigator's lock, the script exits at once
    and the run is marked skipped.
 
@@ -92,6 +94,16 @@ backend first reads the report with the analyst's own key; the report ID
 (Elasticsearch `_id`, `[A-Za-z0-9_-]`) is checked on both sides and passed to
 the script as its own argument. Same permission and one-run-at-a-time rule as
 the other runs.
+
+**Investigate now** (next to each waiting entry in **Investigation Queue**,
+Run Analysis) queues a run of job `now`: `investigate.py -v --now <report id>
+--requested-by <analyst>`. The entry leaves the queue list at once and the run
+shows under Recent Runs. If an investigation is already running, the button
+shows an error and nothing changes; the investigator checks its lock again when
+the run starts and, if an investigation began in between, refuses the same way
+(the run is marked `refused` and the entry stays in the queue). **Investigate
+this report**, by contrast, puts a busy investigator's report first in line.
+Same permission as the other runs.
 
 **Open case…** (on an investigation report with no case) queues a run of job
 `case`: `investigate.py -v --open-case <id> --requested-by <analyst>`. The

@@ -78,7 +78,14 @@ verdict and confidence, then alert severity and the host's criticality, plus
 that is waiting, or in its cooldown, join its entry and are investigated
 together. A malicious report with high confidence does not wait for the cooldown,
 and an analyst's request goes first and is outside the limit. The queue is on the
-**Run Analysis** page.
+**Run Analysis** page, where **Investigate now** starts a waiting host's
+investigation at once (refused, with nothing changed, while another
+investigation runs); it then appears under **Recent Runs**.
+
+When a later investigation changes a host's verdict, the open AI case follows
+it: its `verdict:` tag, and its title while it still starts with `[AI]`, change
+to the latest verdict in either direction. A title an analyst edited is kept,
+and severity never drops.
 
 **Analyst Notes** (Memory page) are what you want the AI to know. A note lasts
 until you remove it or its end date, and goes only to the hosts, host IP ranges

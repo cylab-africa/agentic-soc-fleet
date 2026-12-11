@@ -7,9 +7,51 @@ follow semantic versioning.
 - **v0.1 line** — the orchestrator-*push* architecture (MCP Pattern 2): the
   orchestrator pushes investigate directives to each security node's inbound
   MCP server; alerts route by `host.name` and by IP.
-- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08, `v0.2.9` 2026-12-10) — switches to a node-*fetch* (poll) architecture
+- **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08, `v0.2.9` 2026-12-10, `v0.2.10` 2026-12-11) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+
+## [v0.2.10] — 2026-12-11
+
+### Added
+- **Analyst notes for traffic with an address:** a new note scope, **Traffic
+  with these addresses** (`sources`), for activity with an outside address such
+  as an authorized scanner, a penetration-test box or a VPN range. The note
+  reaches any host whose alerts involve those addresses (source or destination),
+  within its hosts and alert names if set. Triage reports record those addresses
+  (`peer_ips`), so investigations find the same notes. Note suggestions and
+  merges use the new scope too.
+- **Kali pentest installer installs every tool:** the tools Kali does not
+  package (`jwt_tool`, `graphw00f`, `kr`, `kubeaudit`, `kdigger`,
+  `amicontained`, `dependency-check`, `rakkess` via krew, `kube-hunter`, and
+  `newman` when npm is absent) are installed from their upstream projects,
+  pinned to a version or commit and checked against a published checksum,
+  into `/opt/agentic-pentest-tools` with commands in `/usr/local/bin`. The
+  installer no longer prints commands to run by hand.
+
+### Changed
+- **Notes page:** the scope field is now "IP ranges of the hosts this note is
+  about", with a new "Traffic with these addresses" field. A note or proposal
+  whose host ranges hold none of the hosts triage reported on in the last 30
+  days is flagged, with a button to move the ranges to traffic addresses.
+- **Authentication queries:** `auth_events`, and `event_search` over
+  authentication data, add a sample of the raw events when rows marked as
+  successes name no user and no source address (with `system.auth.ssh.event`
+  and the dataset in the grouping), so the model does not read them as logons.
+
+### Fixed
+- **Model-suggested notes scoped to the wrong addresses:** a suggestion could
+  put the addresses a host talked to (here, an authorized pentest range) in the
+  host ranges, so the accepted note reached none of the hosts it was about. A
+  proposal or update must now apply to the host of the case it came from:
+  host ranges that hold none of that host's known addresses move to traffic
+  addresses, and a scope that still misses the case gets the case's host. The
+  note offered for an update must contain the case's host (before, any note
+  with host ranges counted as related to every case).
+- **No hosts for broadcast addresses:** triage no longer treats a subnet's
+  broadcast or network address (for example `x.x.x.255`), the limited broadcast,
+  multicast, loopback or unspecified addresses as hosts, so it opens no reports
+  or cases for them.
 
 ## [v0.2.9] — 2026-12-10
 

@@ -748,7 +748,8 @@ def t_auth_events(ctx, a):
     start, end = ctx.window(a)
     indices = AUTH_INDICES + [ep("security")]
     groups = ["host.name", "user.name", "event.action", "event.outcome", "event.code",
-              "source.ip", "winlog.logon.type", "process.name"]
+              "source.ip", "winlog.logon.type", "process.name", "system.auth.ssh.event",
+              "data_stream.dataset"]
     types = require(indices, groups, "authentication events")
     p = Params()
     where = [time_clause(p, start, end)]
@@ -764,7 +765,50 @@ def t_auth_events(ctx, a):
                 "| STATS count = COUNT(*), first_seen = MIN(@timestamp), "
                 f"last_seen = MAX(@timestamp) BY {', '.join(pick(types, groups))} "
                 f"| SORT first_seen ASC | LIMIT {ctx.limit(a)}", p.items)
-    return [("Authentication events", rows, None)]
+    return [("Authentication events", rows, None)] + unnamed_success(rows, indices, where, p)
+
+
+# Fields that say what an authentication event is when it names no user or
+# source address (an sshd line the System integration marks as a success is
+# not always a logon)
+AUTH_RAW_FIELDS = ["process.name", "system.auth.ssh.event", "event.action", "event.category",
+                   "event.type", "data_stream.dataset", "message"]
+
+
+def unnamed_success(rows, indices, where, p, limit=8):
+    """When grouped authentication rows marked as successes name no user and no
+    source address, a section with a few of the events behind them, raw line
+    included, so that they are not read as logons by default. Nothing when
+    there are none or they cannot be read."""
+    if not any(str(r.get("event.outcome") or "success").lower() == "success"
+               and not r.get("user.name") and not r.get("source.ip") for r in rows):
+        return []
+    types = field_types(indices, ["event.outcome", "user.name", "source.ip"] + AUTH_RAW_FIELDS)
+    if "event.outcome" not in types:
+        return []
+    cond = ['event.outcome == "success"'] + [f"{f} IS NULL" for f in ("user.name", "source.ip")
+                                             if f in types]
+    keep = pick(types, AUTH_RAW_FIELDS)
+    for fields in (keep, [f for f in keep if f != "message"]):
+        try:
+            found = esql(f"FROM {', '.join(indices)} | WHERE {' AND '.join(where + cond)} "
+                         f"| KEEP @timestamp{''.join(', ' + f for f in fields)} "
+                         f"| SORT @timestamp ASC | LIMIT {limit}", p.items)
+            break
+        except Exception as exc:        # a message field ES|QL cannot read, for one
+            log.debug("Sample of unnamed authentication successes failed: %s", one_line(exc, 200))
+            found = None
+    if not found:
+        return []
+    for r in found:
+        if isinstance(r.get("message"), str):
+            r["message"] = r["message"][:300]
+    return [("Successes that name no user or source address (sample)", found,
+             "These events are marked as successes but name no user and no source address. "
+             "A logon names the account and, for a remote logon, the address it came from "
+             "(an sshd logon line reads \"Accepted <method> for <user> from <address>\"). "
+             "Judge what these are from the raw lines and fields above, not from the word "
+             "success alone; say so in the report if they cannot be told apart.")]
 
 
 INDICATOR_FIELDS = {
@@ -1004,6 +1048,14 @@ TEXT = {"keyword", "constant_keyword", "wildcard", "text", "match_only_text"}
        "start": P_START, "end": P_END, "limit": P_LIMIT},
       ["dataset"])
 def t_event_search(ctx, a):
+    sections = _event_search(ctx, a)
+    if a["dataset"] == "auth" and sections and sections[0][1]:
+        sections += unnamed_success(sections[0][1], SEARCH_DATASETS["auth"],
+                                    sections[0][3], sections[0][4])
+    return [x[:3] for x in sections]
+
+
+def _event_search(ctx, a):
     dataset = a["dataset"]
     if dataset not in SEARCH_DATASETS:
         raise ToolError(f"dataset must be one of {', '.join(SEARCH_DATASETS)}. For DNS "
@@ -1066,7 +1118,8 @@ def t_event_search(ctx, a):
                 "| STATS count = COUNT(*), first_seen = MIN(@timestamp), "
                 f"last_seen = MAX(@timestamp) BY {', '.join(groups)} "
                 f"| SORT first_seen ASC | LIMIT {ctx.limit(a)}", p.items)
-    return [(f"{dataset} events", rows, None)]
+    # where and p too, for the sample of unnamed successes (t_event_search)
+    return [(f"{dataset} events", rows, None, where, p)]
 
 
 # Context tools: registered only when their data source is configured
@@ -1618,7 +1671,9 @@ def build_seed(report, alerts):
     # Only when there is one, so an empty entry does not invite the model to
     # reason about missing closures
     notes = notes_for(report["host"], report.get("host_ips") or (),
-                      names + values("rule_name", "source_rule", limit=200))
+                      names + values("rule_name", "source_rule", limit=200),
+                      values("source.ip", "destination.ip", limit=500)
+                      + list(report.get("peer_ips") or []))
     _SEED_NOTES[report["host"]] = notes
     if notes:
         seed["analyst_notes"] = render_notes(notes)
@@ -2642,7 +2697,7 @@ REPORT_FIELDS = ["@timestamp", "host.name", "host.ip", "first_alert", "last_aler
                  "alert_ids", "rule_names", "summary", "mitre_tactics", "confidence",
                  "verdict", "is_correlated", "alert_sources", "integration_alerts",
                  "integration_datasets", "integration_hosts",
-                 "max_severity", "host_context.criticality"]
+                 "max_severity", "host_context.criticality", "peer_ips"]
 
 
 def unify(index, fields):
@@ -2679,6 +2734,7 @@ def report_from_row(row):
             "integration_datasets": as_list(row.get("integration_datasets")),
             "integration_hosts": as_list(row.get("integration_hosts")),
             "max_severity": row.get("max_severity"),
+            "peer_ips": as_list(row.get("peer_ips")),
             "criticality": row.get("host_context.criticality"),
             "timestamp": row.get("@timestamp")}
 

@@ -69,7 +69,8 @@ from siem_common import (
     INTEGRATION_CATALOG, INTEGRATION_IGNORE_RULES, ignored_name,
     ANALYST_NOTE_RULES, NOTES_TEXT_MAPPING, applied_notes, notes_for, render_notes,
     DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, FLEET_NAMES, render_deployment_context,
-    HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, TI_IN_TRIAGE, TI_LOG_MAPPING, TI_RULES,
+    HOST_CONTEXT_MAPPING, HOST_CONTEXT_RULES, INTERNAL_IP_RANGES, TI_IN_TRIAGE, TI_LOG_MAPPING,
+    TI_RULES,
     TI_TRIAGE_MAX_PER_HOST, FLEET_HOST_CONTEXT, fleet_agents, host_context, host_context_doc,
     render_host_context, render_ti, ti_block_ips, ti_block_names, ti_enabled, ti_filter, ti_log,
     ti_log_position, ti_lookup, parse_ts, save_json, setup_stream,
@@ -273,6 +274,8 @@ INDEX_MAPPINGS = {
         "integration_datasets": {"type": "keyword"},
         "integration_hosts": {"type": "keyword"},
         "intel_matches": {"type": "keyword"},
+        # keyword, not ip: indices written before v0.2.10 map it dynamically
+        "peer_ips": {"type": "keyword"},
         "events_analyzed": {"type": "long"},
         "first_alert": {"type": "date"},
         "last_alert": {"type": "date"},
@@ -683,6 +686,31 @@ def _is_internal(ip):
     return any(addr in net for net in INTERNAL_NETWORKS)
 
 
+LIMITED_BROADCAST = ipaddress.ip_address("255.255.255.255")
+
+
+def _can_be_host(ip):
+    """False for addresses no single host has: multicast, unspecified,
+    loopback, the limited broadcast, and the network or broadcast address of a
+    subnet. Subnets come from INTERNAL_IP_RANGES; otherwise an IPv4 address
+    ending in .0 or .255 is taken for one (a /24 or smaller). Used only for
+    internal addresses no known host has, so a Fleet host on such an address
+    keeps its name."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if addr.is_multicast or addr.is_unspecified or addr.is_loopback or addr == LIMITED_BROADCAST:
+        return False
+    if addr.version != 4:
+        return True
+    for net in INTERNAL_IP_RANGES:
+        if net.version == 4 and net.prefixlen <= 30 and addr in net \
+                and addr in (net.network_address, net.broadcast_address):
+            return False
+    return int(addr) & 0xFF not in (0, 255)
+
+
 def attribute_integration_alerts(rows, names, by_ip):
     """Map each grouped integration alert to the hosts it concerns. Endpoint
     products name the host; network alerts match a known host by IP, or
@@ -700,7 +728,8 @@ def attribute_integration_alerts(rows, names, by_ip):
             ips = [ip for f in ("destination.ip", "source.ip") for ip in as_list(row.get(f))]
             targets = list(dict.fromkeys(by_ip[ip] for ip in ips if ip in by_ip))
             if not targets:
-                targets = list(dict.fromkeys(ip for ip in ips if _is_internal(ip)))
+                targets = list(dict.fromkeys(ip for ip in ips if _is_internal(ip)
+                                             and _can_be_host(ip)))
         if not targets:
             unattributed += row.get("count") or 1
             continue
@@ -877,6 +906,20 @@ def analyze(host, data, memory, notes=(), addresses=(), os_hint=None):
 
 # ---------------------------------------------------------------- Report
 
+def peer_ips(alerts, irows, own=(), limit=200):
+    """The source and destination addresses of a host's alerts that are not
+    its own, most frequent first."""
+    mine = {str(a) for a in own}
+    count = defaultdict(int)
+    for row in list(alerts) + list(irows):
+        for f in ("source.ip", "destination.ip"):
+            for ip in as_list(row.get(f)):
+                ip = str(ip or "").strip()
+                if ip and ip not in mine:
+                    count[ip] += row.get("count") or 1
+    return sorted(count, key=lambda ip: (-count[ip], ip))[:limit]
+
+
 def write_report(host, alerts, events, finding, error, window_start, window_end,
                  closed=(), close_error=None, irows=(), intel=(), attributed_ips=(),
                  host_ctx=None, lookups=(), notes=(), copies_found=None, usage=None):
@@ -907,6 +950,9 @@ def write_report(host, alerts, events, finding, error, window_start, window_end,
         "integration_hosts": integration_scope(irows)[1],
         "intel_matches": [str(m.get("matched_value")) for m in intel
                           if m.get("matched_value")][:50],
+        # The other side of the host's alerts, so that the investigation finds
+        # the analyst notes about them (note scope "sources")
+        "peer_ips": peer_ips(alerts, irows, host_ips) or None,
         # Each linked-event row groups identical events
         "events_analyzed": sum(row.get("count") or 0 for row in events),
         "first_alert": min(times, key=parse_ts) if times else None,
@@ -1159,7 +1205,9 @@ def run():
         notes = notes_for(host, own, [n for a in host_alerts for k in ("rule_name", "source_rule")
                                       for n in as_list(a.get(k))]
                           + [f"{r.get('source')}: {r['alert_name']}" for r in irows
-                             if r.get("alert_name")])
+                             if r.get("alert_name")],
+                          [ip for r in list(host_alerts) + list(irows)
+                           for f in ("source.ip", "destination.ip") for ip in as_list(r.get(f))])
         finding, error = analyze(host, data, memory, notes, own, (hctx or {}).get("os"))
         if not finding:
             earlier = retry.get(host) or kept_retry.get(host) or {}

@@ -4,7 +4,8 @@ AI Assistant. investigate.py calls update() at the end of a scheduled run.
 - A closed AI case with an analyst's comment becomes a proposed note: the model
   writes the note and its scope, knowing the notes and proposals already there,
   so it can propose nothing (already covered) or an update of a note instead.
-  Nothing is added or changed until an analyst accepts it.
+  Nothing is added or changed until an analyst accepts it. A proposal must
+  still apply to the host of the case it came from (repair_scope).
 - Notes that say much the same may be suggested for merging into one. The model
   writes the merged note; a suggestion that would reach further than the notes
   it replaces is thrown away (note_scope.within).
@@ -14,14 +15,16 @@ service writes the notes themselves (STANDING_NOTES_FILE).
 """
 
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 
 import note_scope as ns
 from siem_common import (
-    ANALYST_NOTE_DAYS, SCRIPT_DIR, STANDING_NOTES_FILE, all_notes, ask_json, env_bool,
-    handled_closures, load_analyst_notes, one_line, parse_json, reset_notes, utcnow,
+    ANALYST_NOTE_DAYS, FLEET_HOST_CONTEXT, SCRIPT_DIR, STANDING_NOTES_FILE, all_notes, ask_json,
+    env_bool, handled_closures, host_context, load_analyst_notes, one_line, parse_json,
+    reset_notes, utcnow,
 )
 
 log = logging.getLogger("investigate")
@@ -65,7 +68,10 @@ Give the note the narrowest scope that fits what the comments say:
 - hosts: names of the hosts it is about. Use the case's host unless a comment says
   the activity is fine on other hosts too. An empty list means all hosts.
 - networks: IP ranges (CIDR) of the hosts it is about, only when a comment gives a
-  range of hosts. The addresses a host talks to belong in the text, not here.
+  range of the SOC's own hosts. Never the addresses the hosts talk to.
+- sources: IP addresses or ranges on the other side of the activity, when the
+  comments say activity with them is fine: a scanner, a penetration-test box, a
+  VPN range, a monitoring server. Then hosts is usually empty (any host they reach).
 - alerts: the names of the case's alerts it is about, copied exactly. An empty list
   means any alert; use that only when the comment is about the host in general.
 - until: YYYY-MM-DD when a comment gives or clearly implies an end (a test window,
@@ -75,7 +81,7 @@ useful is false when the comments hold nothing that would help with a later aler
 such as "closing", "duplicate" or "cleaned up".
 
 Reply as JSON with keys: useful (true or false), covered_by, updates, text, hosts,
-networks, alerts, until."""
+networks, sources, alerts, until."""
 
 MERGE = """These are notes SOC analysts wrote to give an AI context about their network. Find
 notes that say the same thing, or that clearly belong together, and could be one
@@ -89,13 +95,13 @@ conclusion. Never merge notes that only share a host. Most lists need no merge, 
 an empty list is the usual answer. At most three merges; a note in at most one.
 
 The merged note must keep every condition of the notes it replaces (tools, accounts,
-addresses, dates) and must not cover anything they do not: its hosts, networks and
-alerts come from theirs (an empty list means any), and until is their earliest
-end date when any has one.
+addresses, dates) and must not cover anything they do not: its hosts, networks,
+sources and alerts come from theirs (an empty list means any), and until is their
+earliest end date when any has one.
 
 Reply as JSON: {{"merges": [{{"ids": ["N1", "N4"], "text": "...", "hosts": [],
-"networks": [], "alerts": [], "until": "YYYY-MM-DD" or null, "reason": "one short
-sentence"}}]}}"""
+"networks": [], "sources": [], "alerts": [], "until": "YYYY-MM-DD" or null,
+"reason": "one short sentence"}}]}}"""
 
 
 def load():
@@ -132,36 +138,89 @@ def ask(prompt):
     return reply
 
 
-def related(closure, items):
-    """The notes or proposals about the closure's host or its alerts."""
+def host_addresses(host):
+    """The closure host's own addresses: the host itself when it is an address,
+    and what Elastic Fleet reports for it."""
+    out = []
+    try:
+        out.append(str(ipaddress.ip_address(str(host).strip())))
+    except ValueError:
+        pass
+    if FLEET_HOST_CONTEXT:
+        try:
+            out += [str(a) for a in (host_context(host) or {}).get("ips") or []]
+        except Exception as exc:        # Fleet is context, never a reason to fail
+            log.debug("%s: no Fleet addresses for its note proposal (%s)", host, one_line(exc, 200))
+    return out
+
+
+def related(closure, items, addresses=()):
+    """The notes or proposals about the closure's host or its alerts. A note
+    for a host range is about the host only when the host is in the range."""
     host, rules = closure["host"], closure.get("rules") or []
     out = []
     for n in items:
         whole = not (n["hosts"] or n["networks"] or n["alerts"])
-        by_host = (n["hosts"] or n["networks"]) and (
-            n["networks"] or ns.matches(dict(n, alerts=[]), host))
-        by_alert = n["alerts"] and ns.matches(dict(n, hosts=[], networks=[]), host, (), rules)
+        by_host = (n["hosts"] or n["networks"]) and ns.matches(
+            dict(n, alerts=[], sources=[]), host, addresses)
+        by_alert = n["alerts"] and ns.matches(dict(n, hosts=[], networks=[], sources=[]),
+                                              host, (), rules)
         if whole or by_host or by_alert:
             out.append(n)
     return out[:RELATED_NOTES]
 
 
-def reaches(n, closure):
-    """Whether a note said to cover a closure applies to its host and alerts."""
+def reaches(n, closure, addresses=()):
+    """Whether a note applies to a closure's host and alerts. The addresses
+    the case's alerts involved are not known here, so a note's sources are not
+    checked."""
+    n = dict(n, sources=[])
     rules = closure.get("rules") or []
-    return all(ns.matches(n, closure["host"], (), [r]) for r in rules) if rules \
-        else ns.matches(dict(n, alerts=[]), closure["host"])
+    return all(ns.matches(n, closure["host"], addresses, [r]) for r in rules) if rules \
+        else ns.matches(dict(n, alerts=[]), closure["host"], addresses)
+
+
+def repair_scope(scope, closure, addresses, old=None):
+    """(scope, reasons): a proposed scope that misses the host or alerts of the
+    case it came from, made to reach them. Host ranges that hold none of the
+    host's known addresses are most likely the addresses it talked to, so they
+    move to sources; with none known, a range cannot be checked and stays (the
+    assistant warns about ranges that match no host)."""
+    if reaches(scope, closure, addresses):
+        return scope, []
+    s, why = dict(scope), []
+    bad = ns.unmatched_networks(s, addresses) if addresses else []
+    if bad:
+        s["sources"] = list(dict.fromkeys(s["sources"] + bad))
+        s["networks"] = [n for n in s["networks"] if n not in bad]
+        why.append("host ranges holding none of the case host's addresses were moved to "
+                   "traffic addresses")
+    if not reaches(s, closure, addresses) and (s["hosts"] or s["networks"]):
+        if old and not (old.get("hosts") or old.get("networks")):
+            s["hosts"], s["networks"] = [], []         # an update of an all-hosts note
+            why.append("the update keeps the note for all hosts")
+        else:
+            s["hosts"] = list(dict.fromkeys(s["hosts"] + [closure["host"]]))
+            why.append("the case's host was added")
+    if not reaches(s, closure, addresses) and s["alerts"]:
+        s["alerts"] = list((old or {}).get("alerts") or [])
+        why.append("alert names matching none of the case's alerts were dropped")
+        if not reaches(s, closure, addresses):
+            s["alerts"] = []
+    return s, why
 
 
 def propose(closure, notes=(), pending=()):
     """The proposal for one closed case, given the active notes and the pending
     proposals. Without a usable model reply it holds the comments as they are, for
     the case's host."""
-    tags = {f"N{i}": n for i, n in enumerate(related(closure, notes), 1)}
-    tags.update({f"P{i}": p for i, p in enumerate(related(closure, pending), 1)})
+    addresses = host_addresses(closure["host"])
+    tags = {f"N{i}": n for i, n in enumerate(related(closure, notes, addresses), 1)}
+    tags.update({f"P{i}": p for i, p in enumerate(related(closure, pending, addresses), 1)})
     comments = " ".join(one_line(c.get("text"), 600) for c in closure.get("comments") or [])
     out = {"useful": True, "by_model": False, "text": comments[:ns.TEXT_MAX],
-           "hosts": [closure["host"]], "networks": [], "alerts": [], "expires_at": None}
+           "hosts": [closure["host"]], "networks": [], "sources": [], "alerts": [],
+           "expires_at": None}
     case = {"host": closure["host"], "title": one_line(closure.get("title"), 200),
             "ai_verdict": closure.get("ai_verdict"), "closed_at": closure["closed_at"],
             "alerts": (closure.get("rules") or [])[:30],
@@ -169,13 +228,14 @@ def propose(closure, notes=(), pending=()):
                                  for c in closure.get("comments") or []]}
     try:
         existing = [{"tag": t, "text": n["text"], "hosts": n["hosts"], "networks": n["networks"],
-                     "alerts": n["alerts"], "until": (n["expires_at"] or "")[:10] or None}
+                     "sources": n.get("sources") or [], "alerts": n["alerts"],
+                     "until": (n["expires_at"] or "")[:10] or None}
                     for t, n in tags.items()]
         reply = ask(PROPOSE.format(case=json.dumps(case), existing=json.dumps(existing)))
         if reply.get("useful") is False:
             return dict(out, useful=False, by_model=True)
         cover = tags.get(str(reply.get("covered_by") or "").strip())
-        if cover and reaches(cover, closure):
+        if cover and reaches(cover, closure, addresses):
             return dict(out, useful=False, by_model=True,
                         covered_by=cover.get("id") or cover.get("key"))
         tag = str(reply.get("updates") or "").strip()
@@ -183,11 +243,17 @@ def propose(closure, notes=(), pending=()):
         text, bad_text = ns.clean_text(reply.get("text"))
         scope, bad_scope = ns.clean_scope({"hosts": reply.get("hosts"), "alerts": reply.get("alerts"),
                                            "networks": reply.get("networks"),
+                                           "sources": reply.get("sources"),
                                            # an update never drops the note's end date
                                            "expires_at": reply.get("until")
                                            or (old or {}).get("expires_at")})
         if bad_text or bad_scope:
             raise ValueError("; ".join(bad_text + bad_scope))
+        scope, why = repair_scope(scope, closure, addresses, old)
+        if why:
+            log.info("%s: the proposed note's scope missed its own case, so %s", closure["host"],
+                     "; ".join(why))
+            out["scope_repaired"] = why
         if old:
             out["updates"] = old["id"]
         return dict(out, by_model=True, text=text, **scope)
@@ -261,7 +327,8 @@ def suggest_merges(data, notes):
         return
     tags = {f"N{i}": n for i, n in enumerate(notes, 1)}
     listing = [{"id": t, "text": n["text"], "hosts": n["hosts"], "networks": n["networks"],
-                "alerts": n["alerts"], "until": (n["expires_at"] or "")[:10] or None}
+                "sources": n.get("sources") or [], "alerts": n["alerts"],
+                "until": (n["expires_at"] or "")[:10] or None}
                for t, n in tags.items()]
     try:
         reply = ask(MERGE.format(notes=json.dumps(listing)))
@@ -283,7 +350,7 @@ def suggest_merges(data, notes):
         # The notes' own earliest end, not a day the model wrote
         ends = sorted(n["expires_at"] for n in group if n["expires_at"])
         scope, bad_scope = ns.clean_scope({"hosts": m.get("hosts"), "networks": m.get("networks"),
-                                           "alerts": m.get("alerts"),
+                                           "sources": m.get("sources"), "alerts": m.get("alerts"),
                                            "expires_at": ends[0] if ends else None})
         if bad_text or bad_scope or not ns.within(scope, group):
             log.info("A suggested merge of %d notes was dropped: %s", len(group),

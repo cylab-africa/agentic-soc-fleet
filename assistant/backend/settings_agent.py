@@ -16,7 +16,7 @@ the file. For each request file, oldest first:
         SETTINGS_DIR/<id>.result.json and a fresh snapshot, and logs who
         changed which keys (never the values) to the journal.
 
-    {"id", "kind": "note_add", "requested_by", "text", "hosts", "networks",
+    {"id", "kind": "note_add", "requested_by", "text", "hosts", "networks", "sources",
      "alerts", "expires_at", "closure": key | null}
     {"id", "kind": "note_edit", "requested_by", "note_id", ...as note_add;
      closure: the edit accepts an update proposed from a closed case}

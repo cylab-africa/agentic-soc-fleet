@@ -669,6 +669,21 @@ def note_usage(key):
     return out
 
 
+def known_host_addresses(key, days=30):
+    """The addresses of the hosts triage reported on in the last `days` days
+    (read with the analyst's key), for the warning about host ranges that hold
+    no host. None when the reports cannot be read."""
+    try:
+        r = es("POST", f"/{urllib.parse.quote(CFG.correlation_index)}/_search", key, body={
+            "size": 0, "query": {"range": {"@timestamp": {"gte": f"now-{int(days)}d"}}},
+            "aggs": {f: {"terms": {"field": f, "size": 5000}}
+                     for f in ("host.ip", "host_context.ips")}})
+    except Upstream:
+        return None
+    aggs = (r or {}).get("aggregations") or {}
+    return sorted({str(b["key"]) for a in aggs.values() for b in a.get("buckets", [])})
+
+
 def notes_view(s):
     ok, why = settings_enabled()
     snap = os.path.join(CFG.settings_dir, "notes.json")
@@ -681,12 +696,14 @@ def notes_view(s):
     if data.get("error"):
         ok, why = False, f"The notes cannot be read: {data['error']}."
     usage = note_usage(s.key)
+    known = known_host_addresses(s.key)
     cutoff = iso(utcnow() - timedelta(days=NOTE_REVIEW_DAYS))
     notes = [n for n in map(scope_mod.upgrade, data.get("notes") or []) if n]
     notes.sort(key=lambda n: n.get("created_at") or "", reverse=True)
     for n in notes:
         n["active"] = scope_mod.active(n)
         n["scope"] = scope_mod.scope_text(n)
+        n["unmatched_networks"] = scope_mod.unmatched_networks(n, known) if known else []
         # A note merged from others inherits their record
         ids = [n["id"]] + list(n.get("merged_from") or []) + ([n["replaces"]] if n.get("replaces") else [])
         used = [usage[i] for i in ids if i in usage] if usage is not None else []
@@ -695,7 +712,10 @@ def notes_view(s):
         n["review"] = bool(n["active"] and usage is not None and str(n.get("created_at")) < cutoff
                            and (n["last_applied"] or "") < cutoff)
     return {"enabled": ok, "reason": why, "stale": stale or not data, "notes": notes,
-            "proposals": data.get("proposals") or [], "merges": data.get("merges") or [],
+            "proposals": [dict(p, sources=p.get("sources") or [],
+                               unmatched_networks=scope_mod.unmatched_networks(p, known) if known else [])
+                          for p in data.get("proposals") or []],
+            "merges": data.get("merges") or [],
             "review_days": NOTE_REVIEW_DAYS,
             "can_add": ok and user_can_run(s), "is_admin": ok and user_is_admin(s), "me": s.username}
 
@@ -713,7 +733,8 @@ def note_fields(b):
     def strings(v):
         return [str(x)[:400] for x in v[:100]] if isinstance(v, list) else str(v or "")[:8000]
     return {"text": str(b.get("text", ""))[:4000], "hosts": strings(b.get("hosts")),
-            "networks": strings(b.get("networks")), "alerts": strings(b.get("alerts")),
+            "networks": strings(b.get("networks")), "sources": strings(b.get("sources")),
+            "alerts": strings(b.get("alerts")),
             "expires_at": b.get("expires_at") or None}
 
 

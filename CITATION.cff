@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software or its documentation, please cite it as below."
 title: "Agentic SOC Fleet"
-version: "0.2.9"
-date-released: "2026-12-10"
+version: "0.2.10"
+date-released: "2026-12-11"
 abstract: >-
   An open-source agentic security operations system for the free (Basic)
   license of the Elastic Stack. An orchestrator triages SIEM alerts by host

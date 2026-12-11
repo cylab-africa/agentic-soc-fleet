@@ -997,20 +997,22 @@ def _closure_note(n):
     comments = [f"({c.get('at')}) {one_line(c.get('text'), 700)}" for c in n.get("comments") or []]
     text += " Closing comments: " + " ".join(comments) if comments else " There was no comment."
     return {"id": f"case:{n['case_id']}", "text": one_line(text, 2000), "hosts": [n["host"]],
-            "networks": [], "alerts": [], "expires_at": None, "state": "active",
+            "networks": [], "sources": [], "alerts": [], "expires_at": None, "state": "active",
             "created_by": n.get("closed_by") or "an analyst", "created_at": n["closed_at"]}
 
 
-def notes_for(host, addresses=(), alerts=()):
-    """The notes to give a model for this host and these alert names, within
-    the cap: notes with a scope before notes for everything, newest first."""
+def notes_for(host, addresses=(), alerts=(), peers=()):
+    """The notes to give a model for this host, these alert names and the
+    addresses on the other side of its alerts (peers), within the cap: notes
+    with a scope before notes for everything, newest first."""
     data = _notes_data()
     found = [n for n in data["notes"] if note_scope.active(n)
-             and note_scope.matches(n, host, addresses, alerts)]
+             and note_scope.matches(n, host, addresses, alerts, peers)]
     found += [_closure_note(n) for n in analyst_notes_for(host)
               if note_scope.closure_key(n["case_id"], n["closed_at"]) not in data["handled"]]
     found.sort(key=lambda n: n["created_at"], reverse=True)
-    found.sort(key=lambda n: not (n["hosts"] or n["networks"] or n["alerts"]))
+    found.sort(key=lambda n: not (n["hosts"] or n["networks"] or n.get("sources")
+                                  or n["alerts"]))
     shown, used = [], 0
     for n in found[:NOTES_SHOWN_MAX]:
         size = len(n["text"]) + 100

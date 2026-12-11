@@ -122,13 +122,15 @@ export interface SettingsView {
   stale: boolean; can_edit: boolean; admin_requirement: string;
 }
 
-export interface NoteScope { hosts: string[]; networks: string[]; alerts: string[]; expires_at: string | null }
+export interface NoteScope { hosts: string[]; networks: string[]; sources?: string[]; alerts: string[]; expires_at: string | null;
+  unmatched_networks?: string[] }
 export interface AnalystNote extends NoteScope { id: string; text: string; scope: string; state: 'active' | 'removed' | 'replaced' | 'merged';
   created_by: string; created_at: string; edited_by?: string; changed_by?: string; changed_at?: string; active: boolean;
   source?: { case_id: string; title: string | null }; merged_from?: string[];
   applied: number | null; last_applied: string | null; review: boolean }
 export interface NoteProposal extends NoteScope { key: string; text: string; by_model: boolean; updates?: string; case_id: string; title: string; url: string | null;
-  host: string; closed_by: string | null; closed_at: string; comments: { author: string; at: string; text: string }[] }
+  host: string; closed_by: string | null; closed_at: string; comments: { author: string; at: string; text: string }[];
+  scope_repaired?: string[] }
 export interface NoteMerge extends NoteScope { id: string; ids: string[]; text: string; reason: string }
 export interface NotesView { enabled: boolean; reason: string | null; stale: boolean; notes: AnalystNote[]; proposals: NoteProposal[];
   merges: NoteMerge[]; review_days: number; can_add: boolean; is_admin: boolean; me: string }

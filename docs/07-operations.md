@@ -89,9 +89,17 @@ and severity never drops.
 
 **Analyst Notes** (Memory page) are what you want the AI to know. A note lasts
 until you remove it or its end date, and goes only to the hosts, host IP ranges
-and alert names it is about; a note without any goes into every report. Comments
+and alert names it is about; a note without any goes into every report. **Host
+IP ranges** are the addresses of the SOC's own hosts the note is about. For
+activity with an outside address, such as an authorized scanner, a
+penetration-test box or a VPN range, use **Traffic with these addresses**: the
+note then reaches any host whose alerts involve those addresses (leave Hosts
+empty for every host). A note whose host ranges hold none of the hosts triage
+reported on in the last 30 days is flagged on the page, with a button to move
+the ranges to traffic addresses. Comments
 on closed AI cases are proposed as notes, or as updates of notes you have, to
-accept, edit or dismiss (nothing is proposed when a note already covers the case), and similar
+accept, edit or dismiss (nothing is proposed when a note already covers the case; a proposal
+whose scope would miss the case it came from is corrected first, and says so), and similar
 notes are suggested for merging (the merged note never covers more than the
 originals, which can be restored). Each note shows how many verdicts rested on
 it; one unused for 30 days is marked for review, never removed.

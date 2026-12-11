@@ -5,11 +5,13 @@ removes it, so its scope is what keeps the notes from piling up in every prompt:
 
     hosts      host names or IP addresses
     networks   IP ranges (CIDR) the host's own addresses may be in
+    sources    IP addresses or ranges the host's alerts involve as the other
+               side: a scanner, a pentest box, a VPN range (v0.2.10)
     alerts     alert or rule names; * and ? are wildcards
     expires_at an end date, or null
 
 hosts and networks together say which hosts (either matches; neither: all hosts).
-alerts, when given, must match too. Shared by the investigator, which reads the
+sources and alerts, when given, must match too. Shared by the investigator, which reads the
 notes, and the SIEM AI Assistant's settings service, which writes them.
 Standard library only.
 """
@@ -49,8 +51,9 @@ def _items(value):
 def clean_scope(raw):
     """(scope, errors) from hosts, networks, alerts and expires_at as typed by an
     analyst or suggested by a model."""
-    scope, errors = {"hosts": [], "networks": [], "alerts": [], "expires_at": None}, []
-    for key in ("hosts", "networks", "alerts"):
+    scope, errors = {"hosts": [], "networks": [], "sources": [], "alerts": [],
+                     "expires_at": None}, []
+    for key in ("hosts", "networks", "sources", "alerts"):
         try:
             scope[key] = _items(raw.get(key))
         except ValueError:
@@ -63,15 +66,16 @@ def clean_scope(raw):
             scope["networks"].append(h)
         elif not HOST_RE.match(h):
             errors.append(f"{h[:80]}: not a host name or an IP address")
-    nets = []
-    for n in scope["networks"]:
-        try:
-            net = str(ipaddress.ip_network(n, strict=False))
-            if net not in nets:
-                nets.append(net)
-        except ValueError:
-            errors.append(f"{n[:80]}: not an IP range such as 10.0.0.0/24")
-    scope["networks"] = nets
+    for key in ("networks", "sources"):
+        nets = []
+        for n in scope[key]:
+            try:
+                net = str(ipaddress.ip_network(n, strict=False))
+                if net not in nets:
+                    nets.append(net)
+            except ValueError:
+                errors.append(f"{n[:80]}: not an IP address or a range such as 10.0.0.0/24")
+        scope[key] = nets
     for a in scope["alerts"]:
         if len(a) > 300 or re.search(r"[\x00-\x1f\x7f]", a):
             errors.append("alerts: a name is too long or has control characters")
@@ -125,7 +129,7 @@ def upgrade(note):
         # A host that is not a name or an address matched nothing; it must not
         # turn into a note for all hosts
     n.pop("host", None)
-    for key in ("hosts", "networks", "alerts"):
+    for key in ("hosts", "networks", "sources", "alerts"):
         if not isinstance(n.get(key, []), list):
             return None
         n[key] = [str(x) for x in n.get(key) or []]
@@ -183,13 +187,20 @@ def _alert_names(names):
     return out
 
 
-def matches(note, host, addresses=(), alerts=()):
-    """Whether the note is about this host and these alerts."""
+def matches(note, host, addresses=(), alerts=(), peers=()):
+    """Whether the note is about this host and these alerts. peers are the
+    addresses on the other side of the host's alerts (source or destination
+    IPs); the host's own addresses among them do not count."""
     try:
+        own = list(addresses) + [host]
         if note["hosts"] or note["networks"]:
-            own = list(addresses) + [host]
             if not (any(host_matches(h, host, addresses) for h in note["hosts"])
                     or any(_in_network(n, own) for n in note["networks"])):
+                return False
+        if note.get("sources"):
+            mine = {str(a).split("/")[0].strip().lower() for a in own if a}
+            others = [p for p in peers if p and str(p).strip().lower() not in mine]
+            if not any(_in_network(n, others) for n in note["sources"]):
                 return False
         if note["alerts"]:
             names = _alert_names(alerts)
@@ -205,9 +216,24 @@ def glob(name):
 
 
 def scope_text(note):
-    """Such as "web-01, 10.0.0.0/24; alerts: ET POLICY *"."""
+    """Such as "web-01, 10.0.0.0/24; traffic with: 198.51.100.7/32; alerts: ET POLICY *"."""
     where = ", ".join(note["hosts"] + note["networks"]) or "all hosts"
+    if note.get("sources"):
+        where += f"; traffic with: {', '.join(note['sources'])}"
     return where + (f"; alerts: {', '.join(note['alerts'])}" if note["alerts"] else "")
+
+
+def unmatched_networks(note, known):
+    """The note's host ranges that hold none of the known host addresses: most
+    likely the addresses the hosts talk to, typed in the wrong field."""
+    out = []
+    for n in note.get("networks") or []:
+        try:
+            if not _in_network(n, known):
+                out.append(n)
+        except ValueError:
+            continue
+    return out
 
 
 def within(merged, originals):
@@ -227,6 +253,16 @@ def within(merged, originals):
         return any(net.version == ipaddress.ip_network(x, strict=False).version
                    and net.subnet_of(ipaddress.ip_network(x, strict=False)) for x in o["networks"])
 
+    def net_in(s, nets):
+        net = ipaddress.ip_network(s, strict=False)
+        return any(net.version == ipaddress.ip_network(x, strict=False).version
+                   and net.subnet_of(ipaddress.ip_network(x, strict=False)) for x in nets)
+
+    def source_in(s, o):
+        if not o.get("sources"):
+            return True
+        return s is not None and net_in(s, o["sources"])
+
     def alert_in(a, o):
         if not o["alerts"]:
             return True
@@ -243,8 +279,10 @@ def within(merged, originals):
             parse_when(merged["expires_at"]) <= parse_when(o["expires_at"])
 
     try:
-        return all(any(host_in(h, o) and alert_in(a, o) and end_in(o) for o in originals)
+        return all(any(host_in(h, o) and source_in(src, o) and alert_in(a, o) and end_in(o)
+                       for o in originals)
                    for h in (merged["hosts"] + merged["networks"] or [None])
+                   for src in (merged.get("sources") or [None])
                    for a in (merged["alerts"] or [None]))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False

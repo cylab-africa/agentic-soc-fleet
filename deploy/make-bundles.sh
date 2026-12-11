@@ -3,7 +3,7 @@
 # nodes (which have no git) only need scp + tar/Expand-Archive.
 #
 # Usage: deploy/make-bundles.sh [ref] [outdir]
-#   ref     default: origin/v0.2-dev. "worktree" bundles the working copy,
+#   ref     default: origin/main (the current release). "worktree" bundles the working copy,
 #           uncommitted changes included, labelled <HEAD>-dirty (for testing
 #           before a commit; never deploy a dirty bundle to production)
 #   outdir  default: ./dist
@@ -14,7 +14,7 @@
 # or later.
 set -euo pipefail
 
-REF="${1:-origin/v0.2-dev}"
+REF="${1:-origin/main}"
 OUT="${2:-dist}"
 PATHS=(transport workspace siem-investigator assistant deploy)
 WORK=$(mktemp -d)

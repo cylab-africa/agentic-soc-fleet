@@ -43,9 +43,9 @@ node -v
 On the build machine (git, Node.js and npm):
 
 ```bash
-git clone --branch v0.2-dev https://github.com/cylab-africa/agentic-soc-fleet.git
+git clone https://github.com/cylab-africa/agentic-soc-fleet.git
 cd agentic-soc-fleet
-deploy/make-bundles.sh origin/v0.2-dev dist
+deploy/make-bundles.sh origin/main dist
 scp dist/v0.2-*/orchestrator-install.tgz dist/v0.2-*/SHA256SUMS <ORCH_USER>@<ORCHESTRATOR_IP>:~/
 ```
 

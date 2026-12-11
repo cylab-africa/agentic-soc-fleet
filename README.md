@@ -8,8 +8,8 @@ Mellon University Africa as both an operational capability and a teaching
 artifact for the [04-722 Cybersecurity Operations](https://www.africa.engineering.cmu.edu/academics/courses/04-722.html) course.
 
 This repository contains everything needed to replicate the deployment: the orchestrator and
-node code, the installers, and step-by-step documentation. `main` and
-`v0.2-dev` hold the current v0.2 release, in which only the pentest agent uses
+node code, the installers, and step-by-step documentation. `main` holds
+the current v0.2 release, in which only the pentest agent uses
 OpenClaw; v0.1, which ran OpenClaw agents on every host, is kept in its tags.
 
 
@@ -45,9 +45,9 @@ docs/               Setup and operations guide
    orchestrator and nodes need no git:
 
    ```bash
-   git clone --branch v0.2-dev https://github.com/cylab-africa/agentic-soc-fleet.git
+   git clone https://github.com/cylab-africa/agentic-soc-fleet.git
    cd agentic-soc-fleet
-   deploy/make-bundles.sh origin/v0.2-dev dist
+   deploy/make-bundles.sh origin/main dist
    ```
 
    This writes `orchestrator-install.tgz`, `ubuntu-node.tgz`,

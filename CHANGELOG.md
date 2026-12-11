@@ -11,6 +11,13 @@ follow semantic versioning.
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
+## [Unreleased]
+
+### Changed
+- **One branch:** the `v0.2-dev` branch is gone; `main` holds the current
+  release and is what the docs clone and `make-bundles.sh` builds by default.
+  Releases stay tagged (`v0.2.10` and earlier).
+
 ## [v0.2.10] — 2026-12-11
 
 ### Added

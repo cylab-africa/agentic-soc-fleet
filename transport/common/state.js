@@ -48,6 +48,7 @@ export function openState(dbPath = defaultDbPath()) {
   `);
   migrateQueue(db);
   migrateBindings(db);
+  ensureRemediationTable(db);
   db._stateDir = path.dirname(dbPath);
   importLegacyJson(db);
   return db;
@@ -79,6 +80,9 @@ function migrateBindings(db) {
   if (!cols.has('current_hostname')) db.exec('ALTER TABLE bindings ADD COLUMN current_hostname TEXT');
   if (!cols.has('names'))            db.exec('ALTER TABLE bindings ADD COLUMN names TEXT');
   if (!cols.has('installs'))         db.exec('ALTER TABLE bindings ADD COLUMN installs TEXT');
+  // The node's remediation executor as its poll client last reported it (JSON:
+  // live, contained, contained_since, confirmed, auto_released_at, ...)
+  if (!cols.has('exec_status'))      db.exec('ALTER TABLE bindings ADD COLUMN exec_status TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS bindings_host_id ON bindings(host_id)');
 }
 
@@ -457,4 +461,98 @@ export function exportCaseTasks(db, caseUrl) {
   const tmp = `${p}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
   fs.renameSync(tmp, p);
+}
+
+// ------------------------------------------------------------------- remediation
+// Remediation requests from the SIEM AI Assistant: queued by the enqueue step
+// with an approval the root minting service made for an authorized analyst,
+// handed to the node on its next poll (separately from investigation
+// directives, so containment never waits behind an investigation), and closed
+// with the result the node's executor returned.
+//   status: queued -> delivered -> done | expired
+export const REMEDIATION_TTL_HOURS = Number(process.env.REMEDIATION_TTL_HOURS || 24);
+
+export function ensureRemediationTable(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remediation (
+      id TEXT PRIMARY KEY, node_uid TEXT NOT NULL, op TEXT NOT NULL, args TEXT,
+      request TEXT NOT NULL, requested_by TEXT, reason TEXT, case_id TEXT,
+      created_at TEXT NOT NULL, expires_at TEXT, delivered_at TEXT,
+      result TEXT, result_at TEXT, status TEXT NOT NULL DEFAULT 'queued');
+    CREATE INDEX IF NOT EXISTS remediation_node ON remediation(node_uid, status);
+  `);
+}
+
+export function enqueueRemediation(db, { id, node_uid, op, args, request, requested_by, reason, case_id = null }) {
+  const now = new Date();
+  const expires = new Date(now.getTime() + REMEDIATION_TTL_HOURS * 3600e3).toISOString();
+  db.prepare(`INSERT INTO remediation(id,node_uid,op,args,request,requested_by,reason,case_id,created_at,expires_at,status)
+              VALUES(?,?,?,?,?,?,?,?,?,?,'queued')`)
+    .run(id, node_uid, op, JSON.stringify(args || {}), JSON.stringify(request), requested_by || null,
+         reason || null, case_id, now.toISOString(), expires);
+  ledgerAppend(db, { event: 'remediation-request', node_uid, task_id: id,
+                     data: { op, args: args || {}, requested_by, reason, case_id } });
+  return { id, expires_at: expires };
+}
+
+// Undelivered requests past their expiry stop being handed out.
+export function expireRemediations(db, now = new Date()) {
+  const iso = now.toISOString();
+  const rows = db.prepare(`SELECT id, node_uid, op FROM remediation
+                           WHERE status='queued' AND expires_at IS NOT NULL AND expires_at < ?`).all(iso);
+  for (const r of rows) {
+    db.prepare(`UPDATE remediation SET status='expired', result_at=? WHERE id=?`).run(iso, r.id);
+    ledgerAppend(db, { event: 'remediation-expire', node_uid: r.node_uid, task_id: r.id, data: { op: r.op } });
+  }
+  return rows;
+}
+
+// Requests for a polling node that have no result yet (re-sent until the node
+// reports one: it does not run a request twice, and its executor refuses a
+// reused approval anyway).
+export function pendingRemediations(db, uid) {
+  expireRemediations(db);
+  const rows = db.prepare(`SELECT id, request, status FROM remediation
+                           WHERE node_uid=? AND status IN ('queued','delivered') ORDER BY created_at ASC`).all(uid);
+  const now = new Date().toISOString();
+  for (const r of rows.filter(x => x.status === 'queued')) {
+    db.prepare(`UPDATE remediation SET status='delivered', delivered_at=? WHERE id=?`).run(now, r.id);
+    ledgerAppend(db, { event: 'remediation-deliver', node_uid: uid, task_id: r.id });
+  }
+  return rows.map(r => ({ id: r.id, request: JSON.parse(r.request) }));
+}
+
+// Results the node reports: [{id, code, verdict, outcome, message}]. Only the
+// node a request was for can close it. Returns the ids recorded (or already
+// recorded), which the node then forgets.
+export function recordRemediationResults(db, uid, results) {
+  const done = [];
+  for (const r of Array.isArray(results) ? results : []) {
+    if (!r || typeof r.id !== 'string') continue;
+    const row = db.prepare('SELECT node_uid, status FROM remediation WHERE id=?').get(r.id);
+    if (!row || row.node_uid !== uid) continue;
+    if (row.status !== 'done') {
+      const result = { code: Number(r.code), verdict: String(r.verdict || ''), outcome: String(r.outcome || ''),
+                       message: String(r.message || '').slice(0, 4000) };
+      db.prepare(`UPDATE remediation SET status='done', result=?, result_at=? WHERE id=?`)
+        .run(JSON.stringify(result), new Date().toISOString(), r.id);
+      ledgerAppend(db, { event: 'remediation-result', node_uid: uid, task_id: r.id,
+                         data: { code: result.code, outcome: result.outcome } });
+    }
+    done.push(r.id);
+  }
+  return done;
+}
+
+// What the node's poll client says about its executor (no secrets).
+export function setExecStatus(db, uid, status) {
+  if (!status || typeof status !== 'object') return;
+  const keep = {};
+  for (const k of ['live', 'contained', 'contained_since', 'confirmed', 'auto_released_at', 'released_at', 'updated_at'])
+    if (k in status) keep[k] = status[k];
+  const prev = db.prepare('SELECT exec_status FROM bindings WHERE node_uid=?').get(uid);
+  const was = prev && prev.exec_status ? JSON.parse(prev.exec_status) : {};
+  if (keep.auto_released_at && keep.auto_released_at !== was.auto_released_at)
+    ledgerAppend(db, { event: 'containment-auto-release', node_uid: uid, data: { at: keep.auto_released_at } });
+  db.prepare('UPDATE bindings SET exec_status=? WHERE node_uid=?').run(JSON.stringify(keep), uid);
 }

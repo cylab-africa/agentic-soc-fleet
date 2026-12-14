@@ -11,12 +11,55 @@ follow semantic versioning.
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
 
-## [Unreleased]
+## [v0.3.0] — unreleased (in testing)
+
+### Added
+- **Remediation and host containment from the SIEM AI Assistant**
+  (2026-12-03). Analysts remediate enrolled nodes from the web UI, without
+  signing in to the host or to the orchestrator: contain or release a host,
+  block an IP address, kill a process, disable a service (AI Fleet tab >
+  **Remediate**, or **Remediate &lt;host&gt;** on a case). The orchestrator
+  installer creates the Elastic application privilege
+  `agentic-fleet:remediate` and the role `agentic-fleet-remediator`; analysts
+  with that role, and superusers, can request remediation, with a required
+  reason. A root service with no network access (`agentic-fleet-remediate-mint`)
+  checks each request against the node policy and mints a single-use approval
+  with the node's key; `agentic-fleet-remediate-enqueue` queues it, and nodes
+  receive it on their next poll and report the result. The AI Fleet tab shows each
+  node's executor (live or dry-run, contained) and the request history.
+- **Host containment** on Linux (iptables/ip6tables chains), macOS (pf anchor
+  `com.apple/agentic-fleet-contain`) and Windows (Windows Firewall rules, all
+  profiles on). A contained host reaches only the orchestrator, the
+  containment allowlist asked by the orchestrator installer (default:
+  Elasticsearch 9200 and Fleet Server 8220), its model endpoint, DNS and DHCP;
+  existing connections are cut. It survives a reboot. If the orchestrator was
+  never reachable within 10 minutes of containment, the host releases itself
+  (ledger event `containment-auto-release`).
 
 ### Changed
 - **One branch:** the `v0.2-dev` branch is gone; `main` holds the current
   release and is what the docs clone and `make-bundles.sh` builds by default.
   Releases stay tagged (`v0.2.10` and earlier).
+- **Node policy version 2.** `kill_process` and `disable_service` are now
+  `allow` (they still need a single-use approval and a live executor);
+  `contain_host` and `release_host` replace `isolate_host`, which could never
+  run. Quarantine stays `ask`.
+- **Nodes:** the poll client runs approved remediations through the local
+  executor and reports results and the executor's state on each poll. On Linux
+  the executor service now starts at boot (`systemctl enable
+  agentic-fleet-exec.service`) and restarts always. Update nodes to use
+  remediation from the assistant.
+- **Trust change:** the minting service trusts the assistant's service account
+  to have checked the analyst's privilege (see
+  [09-security-considerations.md](docs/09-security-considerations.md)).
+
+### Documentation
+- Remediation in [07-operations.md](docs/07-operations.md#remediation)
+  rewritten for the assistant; containment, refusals and manual release in
+  08; the trust change and containment's limits in 09.
+- The executor check in 06 uses the SIEM AI Assistant first; the node README
+  says the root minting service also mints for analysts with the remediator
+  role.
 
 ## [v0.2.10] — 2026-12-11
 

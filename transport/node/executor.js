@@ -39,9 +39,10 @@ let intent;
 try { intent = JSON.parse(fs.readFileSync(INTENT_FILE, 'utf8')); }
 catch (e) { die(CODES.USAGE, `intent unreadable: ${e.message}`); }
 
-const r = handle({ intent, approval: APPROVAL }, {
+const r = await handle({ intent, approval: APPROVAL }, {
   policy: loadPolicy(POLICY_PATH), key: readKey(KEY_FILE),
   db: openApprovals(DB_PATH), live: has('execute'), caller: 'cli',
+  stateDir: arg('state-dir', process.env.EXEC_STATE_DIR || path.dirname(DB_PATH)),
 });
 (r.code === 0 ? console.log : console.error)(r.message);
 process.exit(r.code);

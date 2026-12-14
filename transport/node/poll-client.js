@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -53,11 +54,22 @@ const STALE_MS  = Number(process.env.POLL_STALE_NOTICE_MS || 900000);       // 1
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPORT_CLIENT = path.join(__dirname, 'report-client.js');
 const LOOP = path.join(__dirname, 'investigate-node.js');
+// The local remediation executor (agentic-fleet-exec). Remediations the poll
+// server delivers carry an approval the orchestrator minted for an authorized
+// analyst; the executor checks it and the policy again and runs it only once.
+const MAC       = process.platform === 'darwin';
+const EXEC_SOCKET = process.env.EXEC_SOCKET || (WIN ? '8774' : MAC ? '/var/run/agentic-fleet/exec.sock' : '/run/agentic-fleet-exec.sock');
+const EXEC_STATUS = process.env.EXEC_STATUS_FILE ||
+  (WIN ? path.join(PROGDATA, 'agentic-fleet', 'exec', 'status.json') : MAC ? '/var/run/agentic-fleet/exec-status.json' : '/run/agentic-fleet-exec/status.json');
+const EXEC_TIMEOUT_MS = Number(process.env.EXEC_REQUEST_TIMEOUT_MS || 90000);
+const DONE_KEEP_MS = 7 * 86400e3;   // remember finished remediation ids for a week
 
-if (!URL_) { console.error('error: --url (or POLL_URL) is required'); process.exit(2); }
 
-// State: dispatched directives we have not yet confirmed as submitted.
-//   { dispatched: { <id>: { file, status_file, dispatched_at } } }
+// State: dispatched directives we have not yet confirmed as submitted, and
+// remediation results the orchestrator has not yet recorded.
+//   { dispatched: { <id>: { file, status_file, dispatched_at } },
+//     remediation: { <id>: { code, verdict, outcome, message, at } },   // to report
+//     remediation_done: { <id>: <ms> } }                                // never run again
 function loadState() { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return { dispatched: {} }; } }
 function saveState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true }); fs.writeFileSync(STATE, JSON.stringify(s, null, 2)); }
 
@@ -166,18 +178,76 @@ function reconcile(st) {
   return acked;
 }
 
+// Send one {intent, approval} to the local executor; resolves to its reply.
+// A failure to reach it is reported as a result too, so the analyst sees it.
+export function execRequest(request, { socket = EXEC_SOCKET, timeoutMs = EXEC_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    let buf = '', settled = false;
+    const finish = (r) => { if (!settled) { settled = true; resolve(r); } };
+    const conn = /^\d+$/.test(socket) ? net.connect({ host: '127.0.0.1', port: Number(socket) }) : net.connect(socket);
+    conn.setTimeout(timeoutMs, () => { conn.destroy(); finish({ code: 7, outcome: 'error', message: 'the local executor did not answer in time' }); });
+    conn.on('connect', () => conn.write(JSON.stringify(request) + '\n'));
+    conn.on('data', (c) => { buf += c.toString('utf8'); if (buf.length > 65536) conn.destroy(); });
+    conn.on('error', (e) => finish({ code: 7, outcome: 'error', message: `the local executor is not reachable (${e.code || e.message}); is agentic-fleet-exec running?` }));
+    conn.on('close', () => {
+      try { finish(JSON.parse(buf.trim().split('\n')[0])); }
+      catch { finish({ code: 7, outcome: 'error', message: 'the local executor gave no valid answer' }); }
+    });
+  });
+}
+
+function readExecStatus() {
+  try {
+    const s = JSON.parse(fs.readFileSync(EXEC_STATUS, 'utf8'));
+    return s && typeof s === 'object' ? s : null;
+  } catch { return null; }
+}
+
+// Run the remediations from a poll response, each id at most once.
+export async function runRemediations(st, list, exec = execRequest, save = saveStateQuiet) {
+  let ran = 0;
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!r || typeof r.id !== 'string' || !r.request) continue;
+    if (st.remediation[r.id] || st.remediation_done[r.id]) continue;   // already ran; the result is (re)sent
+    const res = await exec(r.request);
+    st.remediation[r.id] = { code: Number(res.code), verdict: String(res.verdict || ''), outcome: String(res.outcome || ''),
+                             message: String(res.message || '').slice(0, 4000), at: new Date().toISOString() };
+    save(st);
+    console.log(`remediation ${r.id} (${r.request?.intent?.op || '?'}): ${st.remediation[r.id].outcome} (${st.remediation[r.id].code})`);
+    ran++;
+  }
+  return ran;
+}
+
+function saveStateQuiet(st) { try { saveState(st); } catch (e) { console.error('cannot save poll state:', e.message); } }
+
+// The orchestrator recorded these results: stop sending them.
+export function forgetRecorded(st, ids, now = Date.now()) {
+  for (const id of Array.isArray(ids) ? ids : []) {
+    if (st.remediation[id]) { delete st.remediation[id]; st.remediation_done[id] = now; }
+  }
+  for (const [id, t] of Object.entries(st.remediation_done)) if (now - t > DONE_KEEP_MS) delete st.remediation_done[id];
+}
+
+// Resolves to { ok, again }: again when remediation results are waiting to be
+// reported, so the caller polls again at once instead of after the interval.
 function pollOnce() {
   return new Promise((resolve) => {
     const st = loadState();
     if (!st.dispatched) st.dispatched = {};
+    if (!st.remediation) st.remediation = {};
+    if (!st.remediation_done) st.remediation_done = {};
     const acked = reconcile(st);        // submit finished reports, build ack list
     saveState(st);
+    const results = Object.entries(st.remediation).map(([id, r]) => ({ id, ...r }));
+    const execStatus = readExecStatus();
     const { ips, macs } = currentNet();
     const slots = Math.max(0, MAX_CONCURRENT - running(st));
     // hostname and host_id let the orchestrator follow a rename: cases are routed
     // by host_id (the SIEM's host.id) before names
     const body = JSON.stringify({ ips, macs, hostname: currentHostname(), host_id: machineId(), ack: acked, slots,
-                                  installs: installTimes() });
+                                  installs: installTimes(), remediation_results: results,
+                                  ...(execStatus ? { exec_status: execStatus } : {}) });
     const u = new URL(URL_);
     const opts = {
       method: 'POST', hostname: u.hostname, port: u.port || 443, path: u.pathname,
@@ -189,8 +259,9 @@ function pollOnce() {
     const req = https.request(opts, (res) => {
       let data = ''; res.on('data', c => data += c);
       res.on('end', () => {
-        if (res.statusCode !== 200) { console.error(`poll failed: HTTP ${res.statusCode} ${data}`); return resolve(false); }
-        let r; try { r = JSON.parse(data); } catch { console.error('malformed poll response'); return resolve(false); }
+        if (res.statusCode !== 200) { console.error(`poll failed: HTTP ${res.statusCode} ${data}`); return resolve({ ok: false }); }
+        let r; try { r = JSON.parse(data); } catch { console.error('malformed poll response'); return resolve({ ok: false }); }
+        forgetRecorded(st, r.remediation_recorded);
         let free = slots;
         for (const d of r.directives || []) {
           if (st.dispatched[d.id]) continue;   // already running / awaiting submit
@@ -207,16 +278,23 @@ function pollOnce() {
         }
         saveState(st);
         console.log(`poll ok as ${r.node_uid}: ${(r.directives || []).length} directive(s), ${r.waiting ?? 0} waiting, ${acked.length} acked, next in ${r.poll_interval || INTERVAL / 1000}s`);
-        resolve(true);
+        runRemediations(st, r.remediations)
+          .then((ran) => { saveStateQuiet(st); resolve({ ok: true, again: ran > 0 }); })
+          .catch((e) => { console.error('remediation error:', e.message); saveStateQuiet(st); resolve({ ok: true, again: false }); });
       });
     });
-    req.on('error', (e) => { console.error('poll request error:', e.message); resolve(false); });
+    req.on('error', (e) => { console.error('poll request error:', e.message); resolve({ ok: false }); });
     req.write(body); req.end();
   });
 }
 
 async function main() {
-  if (ONCE) { await pollOnce(); return; }
-  for (;;) { await pollOnce(); await new Promise(r => setTimeout(r, INTERVAL)); }
+  if (!URL_) { console.error('error: --url (or POLL_URL) is required'); process.exit(2); }
+  if (ONCE) { const r = await pollOnce(); if (r.again) await pollOnce(); return; }
+  for (;;) {
+    let r = await pollOnce();
+    for (let i = 0; r.again && i < 3; i++) r = await pollOnce();   // report remediation results at once
+    await new Promise(res => setTimeout(res, INTERVAL));
+  }
 }
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

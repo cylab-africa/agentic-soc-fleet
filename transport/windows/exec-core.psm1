@@ -14,6 +14,7 @@
 
 Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1')
+Import-Module (Join-Path $PSScriptRoot 'contain.psm1')
 
 $script:Codes = @{ OK = 0; USAGE = 2; DENY = 3; ASK = 4; BAD_APPROVAL = 5; REPLAY = 6; EXEC_ERROR = 7 }
 
@@ -37,6 +38,19 @@ function Test-ArgType([string]$spec, $v) {
     'token' { return ($v -is [string]) -and ($v -cmatch '^[A-Za-z0-9._-]{1,64}$') }
     'abspath' { return ($v -is [string]) -and ($v -match '^/[^\x00]{1,4096}$') -and -not (($v -split '/') -contains '..') }
     'winpath' { return ($v -is [string]) -and ($v -match '^[A-Za-z]:\\[^\x00]{1,4096}$') -and -not ($v -match '(^|\\)\.\.(\\|$)') }
+    'endpoints' {
+      # As intent.js: "host:port,..." (up to 32; may be empty)
+      if (-not ($v -is [string]) -or $v.Length -gt 4096) { return $false }
+      if ($v -eq '') { return $true }
+      $items = $v.Split(',')
+      if ($items.Count -gt 32) { return $false }
+      foreach ($e in $items) {
+        if ($e -cnotmatch '^(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252}):(\d{1,5})$') { return $false }
+        $p = [int]$Matches[2]
+        if ($p -lt 1 -or $p -gt 65535) { return $false }
+      }
+      return $true
+    }
   }
   return $false
 }
@@ -156,6 +170,7 @@ function Invoke-FleetExecRequest {
     & $log 'ALLOW' 'refused' 'approval already consumed'
     return @{ code = $script:Codes.REPLAY; verdict = 'ALLOW'; outcome = 'refused'; message = 'replay: this approval was already consumed (single-use).' }
   }
+  if ($intent.op -eq 'contain_host' -or $intent.op -eq 'release_host') { return (Invoke-FleetContainment $intent $Ctx $log) }
   $cmds = Get-FleetExecCommands $intent.op $intent.args
   $shown = if ($cmds) { ConvertTo-FleetJson $cmds } else { ConvertTo-FleetJson $intent.args }
   if (-not $Ctx.Live -or -not $cmds) {
@@ -172,6 +187,38 @@ function Invoke-FleetExecRequest {
     }
     & $log 'ALLOW' 'executed' $shown
     return @{ code = $script:Codes.OK; verdict = 'ALLOW'; outcome = 'executed'; message = "executed $($intent.op)" }
+  } catch {
+    & $log 'ALLOW' 'exec-error' $_.Exception.Message
+    return @{ code = $script:Codes.EXEC_ERROR; verdict = 'ALLOW'; outcome = 'exec-error'; message = "execution error: $($_.Exception.Message)" }
+  }
+}
+
+function Invoke-FleetContainment($intent, [hashtable]$Ctx, [scriptblock]$log) {
+  # contain_host / release_host, after the policy and approval checks.
+  $ok = { param($o, $m) & $log 'ALLOW' $o $m; return @{ code = $script:Codes.OK; verdict = 'ALLOW'; outcome = $o; message = $m } }
+  $stateDir = $Ctx.StateDir
+  if (-not $stateDir) { return (& $ok 'dry-run(no-map)' "DRY-RUN $($intent.op): the executor has no state directory") }
+  try {
+    if ($intent.op -eq 'release_host') {
+      $was = Read-FleetContainState $stateDir
+      if (-not $Ctx.Live) { return (& $ok 'dry-run' "DRY-RUN release_host (executor not live): $(if ($was.contained) { 'would release containment' } else { 'the host is not contained' })") }
+      Invoke-FleetContainRelease $was
+      $st = [pscustomobject]@{ contained = $false; released_at = [DateTime]::UtcNow.ToString('o'); task_id = $intent.task_id }
+      Write-FleetContainState $stateDir $st; Write-FleetExecStatus $Ctx.StatusFile $true $st
+      return (& $ok 'executed' $(if ($was.contained) { 'released: normal network access restored' } else { 'released (the host was not contained)' }))
+    }
+    $plan = Get-FleetContainPlan ([string]$intent.args.allow) $Ctx.NodeConfig $Ctx.Resolvers $Ctx.Dhcp $Ctx.Lookup
+    $allowed = (@($plan.endpoints | ForEach-Object { "$($_.ip):$($_.port) ($($_.why))" }) -join ', ')
+    $extra = "$allowed; DNS $(if ($plan.resolvers.Count) { $plan.resolvers -join ', ' } else { 'none' })"
+    if ($plan.unresolved.Count) { $extra += "; not resolved, so not allowed: $($plan.unresolved -join ', ')" }
+    if (-not $Ctx.Live) { return (& $ok 'dry-run' "DRY-RUN contain_host (executor not live): would allow only $extra") }
+    $profiles = Invoke-FleetContainApply $plan $stateDir
+    $st = [pscustomobject]@{ contained = $true; since = [DateTime]::UtcNow.ToString('o'); task_id = $intent.task_id
+                             plan = $plan; profiles = $profiles; confirmed = $false }
+    Write-FleetContainState $stateDir $st; Write-FleetExecStatus $Ctx.StatusFile $true $st
+    $after = Invoke-FleetContainCheck $stateDir $Ctx.StatusFile $true $Ctx.Probe
+    $conf = if ($after.PSObject.Properties['confirmed'] -and $after.confirmed) { 'The orchestrator is reachable.' } else { 'The orchestrator is not reachable yet; the node releases itself if it never is within 10 minutes.' }
+    return (& $ok 'executed' "contained: allows only $extra. $conf")
   } catch {
     & $log 'ALLOW' 'exec-error' $_.Exception.Message
     return @{ code = $script:Codes.EXEC_ERROR; verdict = 'ALLOW'; outcome = 'exec-error'; message = "execution error: $($_.Exception.Message)" }

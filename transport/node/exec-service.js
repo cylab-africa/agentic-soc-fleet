@@ -34,6 +34,15 @@
 //                             macOS: /var/db/agentic-fleet-exec/remediation.db)
 //   --listen   EXEC_LISTEN    socket path or loopback port
 //   --live     EXEC_LIVE=1    actually run mapped commands (default: dry-run)
+//   EXEC_STATUS_FILE          a world-readable status the poll client reports
+//                             (live or dry-run, contained or not); default
+//                             /run/agentic-fleet-exec/status.json (macOS:
+//                             /var/run/agentic-fleet/exec-status.json)
+//
+// Containment (contain_host) is kept in the state directory beside the
+// database, re-applied at start-up so it survives a reboot, and checked every
+// minute: the node releases itself if the orchestrator is never reachable
+// within 10 minutes of containment starting (see contain.js).
 //
 // At start-up on Linux and macOS the service refuses to run if its code, policy, key, or
 // the Node binary can be modified by a non-root user — otherwise the agent
@@ -47,6 +56,7 @@ import { fileURLToPath } from 'node:url';
 import { loadPolicy } from './gate.js';
 import { openApprovals, readKey } from './approvals.js';
 import { handle, CODES, PF_RULES } from './exec-core.js';
+import { applyContainment, checkContainment, readState, writeStatus } from './contain.js';
 
 const MAX_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10000;
@@ -67,6 +77,9 @@ const DB = arg('db', 'EXEC_DB', WIN ? path.join(process.env.ProgramData || 'C:\\
                                     : '/var/lib/agentic-fleet-exec/remediation.db');
 const LISTEN = arg('listen', 'EXEC_LISTEN', WIN ? '8774' : MAC ? '/var/run/agentic-fleet/exec.sock' : null);
 const LIVE = process.argv.includes('--live') || process.env.EXEC_LIVE === '1';
+const STATE_DIR = path.dirname(DB);
+const STATUS_FILE = process.env.EXEC_STATUS_FILE ||
+  (WIN ? null : MAC ? '/var/run/agentic-fleet/exec-status.json' : '/run/agentic-fleet-exec/status.json');
 
 function fatal(msg) { console.error(`agentic-fleet-exec: ${msg}`); process.exit(1); }
 
@@ -97,6 +110,21 @@ const policy = loadPolicy(POLICY);
 const key = readKey(KEY_FILE);
 const db = openApprovals(DB);
 
+// Containment survives a restart or reboot: re-apply what was contained, then
+// keep checking until the orchestrator is confirmed reachable.
+if (!WIN) {
+  const st = readState(STATE_DIR);
+  if (st.contained && st.plan) {
+    try { applyContainment(st.plan, { stateDir: STATE_DIR }); console.log(`containment re-applied (contained since ${st.since})`); }
+    catch (e) { console.error(`could not re-apply containment: ${e.message}`); }
+  }
+  writeStatus(STATUS_FILE, { live: LIVE, st });
+  const tick = () => checkContainment({ stateDir: STATE_DIR, statusFile: STATUS_FILE, live: LIVE })
+    .catch((e) => console.error(`containment check failed: ${e.message}`));
+  setInterval(tick, 60000).unref();
+  tick();
+}
+
 const server = net.createServer((sock) => {
   let buf = '';
   let done = false;
@@ -116,11 +144,14 @@ const server = net.createServer((sock) => {
     let req;
     try { req = JSON.parse(buf.slice(0, nl)); }
     catch { reply({ code: CODES.USAGE, outcome: 'refused', message: 'request is not JSON' }); return; }
-    let r;
-    try { r = handle(req, { policy, key, db, live: LIVE, caller: 'service' }); }
-    catch (e) { r = { code: CODES.EXEC_ERROR, outcome: 'error', message: e.message }; }
-    console.log(`${new Date().toISOString()} ${req?.intent?.task_id || '-'} ${req?.intent?.op || '-'} -> ${r.outcome} (${r.code})`);
-    reply(r);
+    done = true;            // one request per connection; the reply comes when handle() settles
+    sock.setTimeout(90000, () => sock.destroy());   // containment can take longer than reading a request
+    handle(req, { policy, key, db, live: LIVE, caller: 'service', stateDir: STATE_DIR, statusFile: STATUS_FILE })
+      .catch((e) => ({ code: CODES.EXEC_ERROR, outcome: 'error', message: e.message }))
+      .then((r) => {
+        console.log(`${new Date().toISOString()} ${req?.intent?.task_id || '-'} ${req?.intent?.op || '-'} -> ${r.outcome} (${r.code})`);
+        sock.end(JSON.stringify(r) + '\n');
+      });
   });
 });
 

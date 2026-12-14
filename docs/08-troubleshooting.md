@@ -113,17 +113,53 @@ event logs a tool needs are enabled (for example the firewall log).
 
 ## The executor
 
-`exec-client.js` and `exec-client.ps1` return the executor's code:
+`exec-client.js` and `exec-client.ps1` return the executor's code. The same
+codes appear as the result of a request in the assistant's remediation history:
 
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Done, or dry-run | Dry-run until you re-run the installer with `--exec-live` (`-ExecLive`) |
-| 3 | Denied by policy | The action is not allowed on nodes (for example `isolate_host`) |
+| 3 | Denied by policy | The action is not allowed on nodes, or not in this node's policy (an older node: update it) |
 | 4 | Needs a human | Policy `ask`: do it by hand on the host |
 | 5 | Bad approval | Minted with another node's key, or the request was edited after minting |
 | 6 | Replay | Each approval works once; mint a new one |
 | 7 | Execution error | The command failed; see the message and the executor log |
 | 8 | Service unreachable | Linux: `systemctl status agentic-fleet-exec.socket`; macOS: `/Library/Logs/agentic-fleet/exec.log`; Windows: the "Agentic Fleet Exec" task. On Linux and macOS, run the client as an administrator (`sudo` or `admin` group) |
+
+**A remediation request is "refused".** The history shows why. Common reasons:
+
+| Message | What to do |
+|---|---|
+| `no remediation key for <host>` | The node enrolled before remediation keys; re-run its installer with `--reenroll` (`-Reenroll`) |
+| `the approval was minted for <host>, but node … is enrolled as …` | The node re-enrolled under another name meanwhile; open its Remediate page again |
+| `… is not allowed from the SIEM AI Assistant (policy: ask)` | The action needs a person on the host |
+| `not written by the minting service` | Something other than `agentic-fleet-remediate-mint` wrote the outbox file; check `journalctl -u agentic-fleet-remediate-mint` |
+
+**A request stays "being approved".** The path units are not running:
+`systemctl status agentic-fleet-remediate-mint.path agentic-fleet-remediate-enqueue.path`.
+
+**A request stays "queued" or "delivered".** The node has not polled since, or
+has not reported the result yet: check its last poll on the AI Fleet tab. A node
+that polls but never reports results runs an older poll client; update it.
+
+**"executor not reported" on the AI Fleet tab.** The node runs an older poll
+client, or its executor is stopped (Linux: `systemctl status agentic-fleet-exec`;
+macOS: `/Library/Logs/agentic-fleet/exec.log`; Windows: the "Agentic Fleet
+Exec" task).
+
+**A contained host released itself ("auto-released").** It could not reach
+the orchestrator's poll port within 10 minutes of containment. Check that the
+orchestrator's name in the node settings resolves through the host's DNS
+servers and that nothing between them blocks tcp 8773, then contain it again.
+
+**Releasing a host whose executor is gone.** Linux: `sudo iptables -D INPUT -j
+AGENTIC_FLEET_CONTAIN_IN; sudo iptables -D OUTPUT -j AGENTIC_FLEET_CONTAIN_OUT;
+sudo iptables -D FORWARD -j AGENTIC_FLEET_CONTAIN_FWD` (and the same with
+`ip6tables`). macOS: `sudo pfctl -a com.apple/agentic-fleet-contain -F all`.
+Windows: `Remove-NetFirewallRule -Name agentic-fleet-contain-in,agentic-fleet-contain-out`
+(as administrator), then turn the firewall profiles back to how you had them.
+Then delete `containment.json` in the executor's data directory, or it is
+re-applied when the executor starts.
 
 ## Pentest agent (OpenClaw)
 

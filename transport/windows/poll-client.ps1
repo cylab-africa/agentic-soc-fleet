@@ -17,6 +17,13 @@
   next poll. A directive with no report by the deadline, or whose process
   exits without one, is escalated so a silent failure still surfaces.
 
+  Remediations in the poll response carry an approval the orchestrator
+  minted for an authorized analyst. Each is sent once to the local executor
+  (exec-service.ps1, 127.0.0.1:EXEC_PORT), which checks the approval and the
+  policy again; the result is reported on the next poll (made at once) until
+  the orchestrator confirms it was recorded. The executor's status.json
+  (live or dry-run, containment) is sent on every poll.
+
 .PARAMETER Once
   Poll once and exit (testing).
 #>
@@ -42,12 +49,33 @@ foreach ($d in @($paths.Spool, $paths.Logs)) {
 
 function Get-NowMs { [double]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }
 
+$execPort = [int]$cfg.EXEC_PORT
+$execStatusFile = Join-Path $paths.Exec 'status.json'
+$doneKeepMs = 7 * 86400000
+# Remediation results not yet recorded by the orchestrator, and ids that must
+# never run again. Loaded and saved with the dispatched directives.
+$script:RemResults = @{}
+$script:RemDone = @{}
+
+function Get-Prop($o, [string]$name, $default) {
+  if ($o -and $o.PSObject.Properties[$name] -and $null -ne $o.$name) { return $o.$name }
+  return $default
+}
+
 function Read-State {
+  $script:RemResults = @{}; $script:RemDone = @{}
   if (Test-Path -LiteralPath $stateFile) {
     try {
       $o = ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($stateFile))
       $h = @{}
       if ($o -and $o.dispatched) { foreach ($p in $o.dispatched.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+      if ($o -and $o.PSObject.Properties['remediation'] -and $o.remediation) {
+        foreach ($p in $o.remediation.PSObject.Properties) {
+          $v = $p.Value
+          $script:RemResults[$p.Name] = [ordered]@{ code = [int](Get-Prop $v 'code' 7); verdict = [string](Get-Prop $v 'verdict' '')
+            outcome = [string](Get-Prop $v 'outcome' ''); message = [string](Get-Prop $v 'message' ''); at = [string](Get-Prop $v 'at' '') } } }
+      if ($o -and $o.PSObject.Properties['remediation_done'] -and $o.remediation_done) {
+        foreach ($p in $o.remediation_done.PSObject.Properties) { $script:RemDone[$p.Name] = [double]$p.Value } }
       return $h
     } catch { Write-FleetLog poll "poll state unreadable, starting empty: $($_.Exception.Message)" warn }
   }
@@ -55,8 +83,67 @@ function Read-State {
 }
 function Save-State($dispatched) {
   $tmp = "$stateFile.tmp"
-  [System.IO.File]::WriteAllText($tmp, (ConvertTo-FleetJson @{ dispatched = $dispatched } -Pretty))
+  [System.IO.File]::WriteAllText($tmp, (ConvertTo-FleetJson @{ dispatched = $dispatched; remediation = $script:RemResults
+                                                               remediation_done = $script:RemDone } -Pretty))
   Move-Item -LiteralPath $tmp -Destination $stateFile -Force
+}
+
+# Send one {intent, approval} to the local executor and return its reply. A
+# failure to reach it is returned as a result, so the analyst sees it.
+function Invoke-ExecRequest($request) {
+  $client = $null
+  try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $iar = $client.BeginConnect('127.0.0.1', $execPort, $null, $null)
+    if (-not $iar.AsyncWaitHandle.WaitOne(5000)) { throw 'connect timed out' }
+    $client.EndConnect($iar)
+    $client.ReceiveTimeout = 90000; $client.SendTimeout = 10000
+    $stream = $client.GetStream()
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-FleetJson $request) + "`n")
+    $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+    $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+    $line = $reader.ReadLine()
+    if (-not $line) { throw 'no answer' }
+    return (ConvertFrom-FleetJson $line)
+  } catch {
+    return [pscustomobject]@{ code = 7; outcome = 'error'
+      message = "the local executor is not reachable or gave no valid answer ($($_.Exception.Message)); is the Agentic Fleet Exec task running?" }
+  } finally { if ($client) { $client.Close() } }
+}
+
+# Run the remediations from a poll response, each id at most once. Returns the
+# number run.
+function Invoke-Remediations($dispatched, $list) {
+  $ran = 0
+  foreach ($r in @($list)) {
+    if (-not $r) { continue }
+    $id = [string](Get-Prop $r 'id' '')
+    if (-not $id -or -not (Get-Prop $r 'request' $null)) { continue }
+    if ($script:RemResults.ContainsKey($id) -or $script:RemDone.ContainsKey($id)) { continue }
+    $res = Invoke-ExecRequest $r.request
+    $msg = [string](Get-Prop $res 'message' '')
+    if ($msg.Length -gt 4000) { $msg = $msg.Substring(0, 4000) }
+    $script:RemResults[$id] = [ordered]@{ code = [int](Get-Prop $res 'code' 7); verdict = [string](Get-Prop $res 'verdict' '')
+      outcome = [string](Get-Prop $res 'outcome' ''); message = $msg; at = [DateTime]::UtcNow.ToString('o') }
+    Save-State $dispatched
+    Write-FleetLog poll ("remediation {0} ({1}): {2} ({3})" -f $id, $r.request.intent.op, $script:RemResults[$id].outcome, $script:RemResults[$id].code)
+    $ran++
+  }
+  return $ran
+}
+
+# The orchestrator recorded these results: stop sending them.
+function Clear-RecordedRemediations($ids) {
+  $now = Get-NowMs
+  foreach ($id in @($ids)) {
+    if ($id -and $script:RemResults.ContainsKey([string]$id)) { $script:RemResults.Remove([string]$id); $script:RemDone[[string]$id] = $now }
+  }
+  foreach ($k in @($script:RemDone.Keys)) { if ($now - $script:RemDone[$k] -gt $doneKeepMs) { $script:RemDone.Remove($k) } }
+}
+
+function Read-ExecStatus {
+  if (-not (Test-Path -LiteralPath $execStatusFile)) { return $null }
+  try { return (ConvertFrom-FleetJson ([System.IO.File]::ReadAllText($execStatusFile))) } catch { return $null }
 }
 
 # Task IDs can hold ':' (op-<node>-<UTC>-...), which Windows file names
@@ -167,13 +254,22 @@ function Invoke-Poll {
   $net = Get-FleetNetwork
   # hostname and host_id let the orchestrator follow a rename: cases are routed by
   # host_id (the SIEM's host.id) before names
-  $body = ConvertTo-FleetJson ([ordered]@{ ips = $net.ips; macs = $net.macs; hostname = (Get-FleetHostName)
-                                           host_id = (Get-FleetHostId); ack = $acked; slots = $slots
-                                           installs = (Get-FleetInstallTimes) })
+  $results = @(foreach ($k in $script:RemResults.Keys) {
+    $v = $script:RemResults[$k]
+    [ordered]@{ id = $k; code = $v['code']; verdict = $v['verdict']; outcome = $v['outcome']; message = $v['message'] }
+  })
+  $fields = [ordered]@{ ips = $net.ips; macs = $net.macs; hostname = (Get-FleetHostName)
+                        host_id = (Get-FleetHostId); ack = $acked; slots = $slots; remediation_results = $results
+                        installs = (Get-FleetInstallTimes) }
+  $es = Read-ExecStatus
+  if ($es) { $fields['exec_status'] = $es }
+  $body = ConvertTo-FleetJson $fields
   $r = Invoke-FleetHttp -Url $cfg.poll_url -Body $body -TimeoutSec 60 `
          -ClientCertificate (Get-FleetClientCertificate) -CaFile (Join-Path $paths.Tls 'ca.crt')
   if ($r.Status -ne 200) { throw "poll failed: HTTP $($r.Status) $($r.Body)" }
   $resp = ConvertFrom-FleetJson $r.Body
+  Clear-RecordedRemediations (Get-Prop $resp 'remediation_recorded' @())
+  Save-State $dispatched
   $free = $slots
   $directives = @()
   if ($resp -and $resp.PSObject.Properties['directives'] -and $resp.directives) { $directives = @($resp.directives) }
@@ -199,11 +295,17 @@ function Invoke-Poll {
   $waiting = 0
   if ($resp -and $resp.PSObject.Properties['waiting']) { $waiting = $resp.waiting }
   Write-FleetLog poll ("poll ok as {0}: {1} directive(s), {2} waiting, {3} acked" -f $resp.node_uid, $directives.Count, $waiting, $acked.Count)
+  $ran = Invoke-Remediations $dispatched (Get-Prop $resp 'remediations' @())
+  return ($ran -gt 0)
 }
 
 $iteration = 0
 while ($true) {
-  try { Invoke-Poll } catch { Write-FleetLog poll $_.Exception.Message error }
+  try {
+    # report remediation results at once rather than after the interval
+    $again = [bool](Invoke-Poll | Select-Object -Last 1)
+    for ($i = 0; $again -and $i -lt 3; $i++) { $again = [bool](Invoke-Poll | Select-Object -Last 1) }
+  } catch { Write-FleetLog poll $_.Exception.Message error }
   if ($Once) { break }
   if ((++$iteration % 100) -eq 1) { Clear-OldSpool }
   Start-Sleep -Seconds ([math]::Max(10, [int]$cfg.poll_interval))

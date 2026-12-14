@@ -77,7 +77,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-log "Agentic SOC Fleet — orchestrator installer (v0.2${REPO_ROOT:+, $(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo 'repository copy')})"
+log "Agentic SOC Fleet — orchestrator installer ($(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo 'repository copy'))"
 require_ubuntu24
 require_sudo
 if [ "$REMOVE_ASSISTANT" = 1 ]; then
@@ -258,6 +258,7 @@ EOF
     prompt_default DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
   fi
   fleet_prompt_dashboards
+  fleet_prompt_contain_allow
   [[ "$DISPATCH_EVERY_MIN" =~ ^[1-9][0-9]*$ ]] || die "the dispatch interval must be a whole number of minutes"
   FLEET_SUBNET_CIDR="$(fleet_check_subnets "$FLEET_SUBNET_CIDR")"
   ORCHESTRATOR_EXTRA_NAMES="$(printf '%s' "${ORCHESTRATOR_EXTRA_NAMES:-}" | tr ' ' ',' | tr -s ',' | sed 's/^,//; s/,$//')"
@@ -313,6 +314,8 @@ if [ "$MODE" = full ]; then
   Cases dispatched  : open/in-progress, tag ai-investigation, reporter $CASE_REPORTER
   Dispatch interval : every $DISPATCH_EVERY_MIN min (a new install enables it after a dry run)
   Report dashboards : $([ "$SHIP_DASHBOARDS" = 1 ] && echo "yes (index agentic-soc-reports, Kibana dashboard)" || echo no)
+  Containment allow : ${CONTAIN_ALLOW:-none} (plus this orchestrator, the node's model, DNS, DHCP)
+  Remediator role   : agentic-fleet-remediator (Elastic role; superusers need no role)
   Node.js           : $(node -v) ($NODE_BIN)
 EOF
 else

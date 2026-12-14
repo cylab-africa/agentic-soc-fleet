@@ -360,10 +360,18 @@ ExecStart=$NODE_BIN $CODE_DIR/exec-service.js
 Environment=EXEC_LIVE=$EXEC_MODE
 Environment=EXEC_POLICY=$CODE_DIR/policy.json
 Environment=EXEC_DB=/var/lib/agentic-fleet-exec/remediation.db
+# Host containment reads the orchestrator and model endpoints from the node
+# settings, keeps its state next to the database and writes a status (live or
+# dry-run, contained or not; no secrets) the poll client reports.
+Environment=FLEET_NODE_ENV=$ENV_FILE
+Environment=EXEC_STATUS_FILE=/run/agentic-fleet-exec/status.json
 LoadCredential=approval-key:$CONF_DIR/exec/approval.key
 StateDirectory=agentic-fleet-exec
 StateDirectoryMode=0700
-Restart=on-failure
+RuntimeDirectory=agentic-fleet-exec
+RuntimeDirectoryMode=0755
+Restart=always
+RestartSec=5
 UMask=0077
 # Root, but only the capabilities the mapped actions need
 # (iptables: NET_ADMIN and NET_RAW; kill: KILL; systemctl talks to PID 1 over D-Bus).
@@ -381,6 +389,9 @@ as_root install -m 644 "$tmp" "$EXEC_SVC_FILE"; rm -f "$tmp"
 if [ "$DRY" != 1 ]; then
   as_root systemctl daemon-reload
   as_root systemctl enable --now "$EXEC_UNIT.socket" >/dev/null 2>&1 || warn "could not enable $EXEC_UNIT.socket"
+  # Started at boot too, not only on a request: it re-applies host containment
+  # after a reboot and runs the containment lockout check every minute.
+  as_root systemctl enable "$EXEC_UNIT.service" >/dev/null 2>&1 || warn "could not enable $EXEC_UNIT.service"
   as_root systemctl restart "$EXEC_UNIT.socket" "$EXEC_UNIT.service" 2>/dev/null || true
   sleep 2
   if systemctl is-active --quiet "$EXEC_UNIT.socket"; then info "$EXEC_UNIT.socket is listening (group $EXEC_GROUP)"

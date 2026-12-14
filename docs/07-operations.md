@@ -131,42 +131,110 @@ and **Settings** (superusers can change the investigator's settings). See
 
 ## Remediation
 
-Remediation is gated and, on a new install, dry-run.
+Analysts remediate nodes from the SIEM AI Assistant. Nobody signs in to the
+compromised host, and nobody needs a shell on the orchestrator. On a new
+install, every node's executor is dry-run.
 
-1. **Write the intent** on the orchestrator. The actions and their policy are
-   in `transport/node/policy.json`:
+### Who can remediate
 
-   | Action | Arguments | Policy |
-   |---|---|---|
-   | `block_ip` | `ip` (IPv4), `direction` (`inbound`, `outbound`, `both`) | allow |
-   | `kill_process` | `pid` | ask: refused by the executor, operator does it by hand |
-   | `disable_service` | `name` | ask |
-   | `quarantine_file_unix`, `quarantine_file_win` | `path` | ask (not mapped to a command yet) |
-   | `isolate_host` | | deny |
+The orchestrator installer creates the Elastic role
+**`agentic-fleet-remediator`**. It grants one application privilege,
+`agentic-fleet:remediate`, and nothing else. Assign it in Kibana (Stack
+Management > Users) in addition to an analyst's usual roles. Elastic
+superusers hold every application privilege, so they need no extra role. The
+assistant checks the privilege with the analyst's own session key on every
+request.
 
-   ```json
-   {"op":"block_ip","args":{"ip":"203.0.113.9","direction":"inbound"},"task_id":"<CASE_OR_TASK_REF>"}
-   ```
+### Actions
 
-2. **Mint the approval** (takes your sudo password, so no agent can do it):
+| Action | Arguments | What it does on the node |
+|---|---|---|
+| **Contain host** | none (the allowlist is set at install) | Blocks all traffic except the orchestrator, the containment allowlist, the node's model endpoint, DNS and DHCP. Existing connections are cut. Survives a reboot. |
+| **Release host** | none | Removes the containment rules and restores the host's firewall settings. |
+| **Block IP address** | `ip` (IPv4), `direction` (`inbound`, `outbound`, `both`) | A host firewall rule dropping that address. It lasts until reboot. |
+| **Kill process** | `pid` | Terminates the process. |
+| **Disable service** | `name` | Stops the service and disables it. |
 
-   ```bash
-   sudo node /opt/agentic-fleet-mint/mint-approval.js \
-     --key-file /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key --intent intent.json | tee request.json
-   ```
+Quarantining a file stays unavailable (policy `ask`): there is no vetted
+quarantine directory yet.
 
-3. **Send it on the node** (commands in
-   [06-verification.md](06-verification.md#remediation-executor-dry-run)).
-   The executor re-checks the policy, checks the approval against the exact
-   intent, uses it once, and runs the command only if it is live.
+The **containment allowlist** is the `host:port` list asked for by the
+orchestrator installer, normally Elasticsearch (9200) and Fleet Server (8220),
+so the host's telemetry keeps flowing while it is contained. It is saved in
+`/etc/agentic-fleet/remediation.env`; re-run the installer to change it. The
+analyst cannot change it per request.
 
-What each action runs: iptables on Linux, pf (anchor
-`com.apple/agentic-fleet`) on macOS, `netsh advfirewall` on Windows; blocks
-last until reboot. Every decision is logged (`exec_log` on Linux and macOS,
+### Steps
+
+1. Open **Fleet**, then **Remediate** on the node's row. From a case whose
+   host is enrolled, use **Remediate &lt;host&gt;** instead, so the request is
+   linked to the case.
+2. Choose the action, fill in its arguments, and give a reason. The ledger
+   records the reason with your name.
+3. **Preview.** It shows the exact action, whether the node's executor is
+   live or dry-run, and any warnings, such as a node that has not reported its
+   executor.
+4. **Request.** The orchestrator approves exactly that action, once. The node
+   fetches it on its next poll (every 5 minutes by default) and reports the
+   result on the poll after that. The node's row shows **contained** while
+   containment is on, and the history shows each request's result.
+
+### The containment lockout guard
+
+When a host is contained, its executor checks every minute that it can still
+reach the orchestrator's poll port. If the orchestrator was **never** reachable
+within 10 minutes of containment, the node releases itself, so a wrong
+allowlist cannot cut it off for good. The Fleet page then shows
+**auto-released**, and the ledger records `containment-auto-release`. Once the
+orchestrator has been reached, the host stays contained until an analyst
+releases it.
+
+### How a request is approved
+
+The assistant runs as the service account and never holds a node key. It
+writes the request to `/var/lib/agentic-fleet/remediation/requests/`. Then:
+
+1. `agentic-fleet-remediate-mint` runs as root, with no network access. It
+   checks the request against the policy and the argument types, takes the
+   containment allowlist from `remediation.env`, and mints a single-use HMAC
+   approval with the node's key from `/etc/agentic-fleet/exec-keys/`.
+2. `agentic-fleet-remediate-enqueue` runs as the service account. It checks
+   that the node is enrolled under that host name and queues the request in the
+   fleet state.
+3. The poll server hands the request to the node. The node's poll client
+   passes it to the local executor. The executor checks the policy and the
+   approval again, uses the approval once, and runs the fixed command only if
+   it is live.
+
+A refusal at any step appears in the request's history with the reason. The
+ledger records each request, delivery and result.
+
+### Commands each action runs
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Contain host | iptables/ip6tables chains `AGENTIC_FLEET_CONTAIN_{IN,OUT,FWD}` | pf anchor `com.apple/agentic-fleet-contain`, then `pfctl -F states` | Windows Firewall rules `agentic-fleet-contain-in`/`-out`, all profiles on |
+| Block IP | `iptables -I INPUT/OUTPUT ... -j DROP` | pf anchor `com.apple/agentic-fleet` | `netsh advfirewall firewall add rule` |
+| Kill process | `kill -TERM` | `kill -TERM` | `taskkill /PID` |
+| Disable service | `systemctl disable --now` | `launchctl disable` and `bootout` (system domain) | `sc.exe config start= disabled`, `sc.exe stop` |
+
+Every decision is logged on the node (`exec_log` on Linux and macOS,
 `exec-log.jsonl` on Windows).
 
 **Making an executor live:** re-run the node installer with `--exec-live`
-(`-ExecLive` on Windows) and confirm. `--exec-dry-run` turns it back.
+(`-ExecLive` on Windows) and confirm. `--exec-dry-run` turns it back. On a
+dry-run node, a request's result says what would have run.
+
+**Without the assistant:** an administrator can still mint an approval by
+hand and send it on the node:
+
+```bash
+sudo node /opt/agentic-fleet-mint/mint-approval.js \
+  --key-file /etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key --intent intent.json | tee request.json
+```
+
+The commands to send it on the node are in
+[06-verification.md](06-verification.md#remediation-executor-dry-run).
 
 ## Changing a node's model or settings
 

@@ -65,6 +65,18 @@ The node also generates its own remediation key and registers it with the
 orchestrator, which stores it in `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`
 for minting approvals.
 
+**Remediation and host containment.** Analysts with the
+`agentic-fleet-remediator` role remediate nodes from the SIEM AI Assistant
+([07-operations.md](07-operations.md#remediation)); nobody signs in to the
+host. The poll client hands each approved request to the local executor and
+reports its result, and reports the executor's state (live or dry-run,
+contained or not) on every poll. The executor starts at boot, re-applies
+containment after a reboot, and checks a contained host's connection to the
+orchestrator every minute: if the orchestrator was never reachable within 10
+minutes of containment, the host releases itself. While contained, a host
+reaches only the orchestrator, the orchestrator's containment allowlist
+(normally Elasticsearch and Fleet Server), its model endpoint, DNS and DHCP.
+
 The enrollment secret is never sent. The node and the orchestrator each prove
 they know it (an HMAC challenge and response), and the orchestrator's proof
 names the TLS certificate the node sees, so a machine in between cannot pose

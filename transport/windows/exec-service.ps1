@@ -16,6 +16,12 @@
   the key can be changed by an account other than SYSTEM or Administrators.
 
   Dry-run unless EXEC_LIVE is true in node.json (or -Live).
+
+  Containment (contain_host) is kept in containment.json in the executor's
+  folder, re-applied at start-up, and checked every minute: the node releases
+  itself if the orchestrator is never reachable within 10 minutes of
+  containment starting (contain.psm1). status.json there tells the poll client
+  whether the executor is live and whether the host is contained.
 #>
 [CmdletBinding()]
 param([switch]$Live, [int]$Port = 0, [string]$Policy, [string]$KeyFile)
@@ -23,6 +29,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'exec-core.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'contain.psm1') -Force
 
 $cfg = Read-FleetConfig
 $paths = Get-FleetPaths
@@ -36,23 +43,41 @@ function Stop-WithError([string]$m) { Write-FleetLog exec "agentic-fleet-exec: $
 
 if (-not (Test-Path -LiteralPath $KeyFile)) { Stop-WithError "no remediation key at $KeyFile" }
 if ($env:EXEC_SKIP_OWNERSHIP_CHECK -ne '1') {
-  foreach ($p in @($PSScriptRoot, (Join-Path $PSScriptRoot 'exec-core.psm1'), (Join-Path $PSScriptRoot 'AgenticFleet.psm1'), $Policy, $KeyFile, $paths.Exec)) {
+  foreach ($p in @($PSScriptRoot, (Join-Path $PSScriptRoot 'exec-core.psm1'), (Join-Path $PSScriptRoot 'AgenticFleet.psm1'), (Join-Path $PSScriptRoot 'contain.psm1'), $Policy, $KeyFile, $paths.Exec)) {
     if (-not (Test-FleetAdminOnly $p)) { Stop-WithError "$p can be changed by an account other than SYSTEM or Administrators; refusing to start" }
   }
 }
 
+$statusFile = Join-Path $paths.Exec 'status.json'
 $ctx = @{
   Policy = Read-FleetPolicy $Policy; Key = Read-FleetExecKey $KeyFile
   ConsumedDir = Join-Path $paths.Exec 'consumed'; LogFile = Join-Path $paths.Exec 'exec-log.jsonl'
   Live = $isLive; Caller = 'service'
+  StateDir = $paths.Exec; StatusFile = $statusFile; NodeConfig = $cfg
+  Resolvers = $null; Dhcp = $null; Lookup = $null; Probe = $null
 }
 if (-not (Test-Path -LiteralPath $paths.Exec)) { New-Item -ItemType Directory -Force -Path $paths.Exec | Out-Null }
+
+# Containment survives a restart: re-apply what was contained, then keep
+# checking until the orchestrator is confirmed reachable.
+$st = Read-FleetContainState $paths.Exec
+if ($st.contained -and $st.PSObject.Properties['plan']) {
+  try { Invoke-FleetContainApply $st.plan $paths.Exec | Out-Null; Write-FleetLog exec "containment re-applied (contained since $($st.since))" }
+  catch { Write-FleetLog exec "could not re-apply containment: $($_.Exception.Message)" error }
+}
+Write-FleetExecStatus $statusFile $isLive $st
+$nextCheck = [DateTime]::UtcNow
 
 $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, $Port)
 $listener.Start()
 Write-FleetLog exec ("agentic-fleet-exec listening on 127.0.0.1:{0} ({1})" -f $Port, $(if ($isLive) { 'LIVE' } else { 'dry-run' }))
 
 while ($true) {
+  if ([DateTime]::UtcNow -ge $nextCheck) {
+    try { Invoke-FleetContainCheck $paths.Exec $statusFile $isLive | Out-Null } catch { Write-FleetLog exec "containment check failed: $($_.Exception.Message)" warn }
+    $nextCheck = [DateTime]::UtcNow.AddMinutes(1)
+  }
+  if (-not $listener.Pending()) { Start-Sleep -Milliseconds 200; continue }
   $client = $listener.AcceptTcpClient()
   try {
     $client.ReceiveTimeout = 10000; $client.SendTimeout = 10000

@@ -65,6 +65,7 @@ EXEC_PLIST="$FLEET_ROOT/Library/LaunchDaemons/$EXEC_LABEL.plist"
 EXEC_KEY_DIR="$CONF_DIR/exec"
 EXEC_DB_DIR="$FLEET_ROOT/var/db/agentic-fleet-exec"
 EXEC_SOCK="$FLEET_ROOT/var/run/agentic-fleet/exec.sock"
+EXEC_STATUS="$FLEET_ROOT/var/run/agentic-fleet/exec-status.json"
 SRC="$BUNDLE/agentic-fleet"
 
 [ "$(uname -s)" = Darwin ] || die "this installer is for macOS; use install-node-linux.sh on Linux"
@@ -205,6 +206,8 @@ cat > "$tmp" <<EOF
     <key>NODE_ID</key><string>$(xml "$NODE_ID")</string>
     <key>REPORT_URL</key><string>$(xml "https://$ORCH:8770/mcp")</string>
     <key>MCP_TLS_DIR</key><string>$(xml "$TLS_DIR")</string>
+    <key>EXEC_SOCKET</key><string>$(xml "$EXEC_SOCK")</string>
+    <key>EXEC_STATUS_FILE</key><string>$(xml "$EXEC_STATUS")</string>
     <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>UserName</key><string>root</string>
@@ -263,6 +266,8 @@ cat > "$tmp" <<EOF
   <key>EXEC_LISTEN</key><string>$(xml "$EXEC_SOCK")</string>
   <key>EXEC_SOCKET_GID</key><string>$ADMIN_GID</string>
   <key>EXEC_SOCKET_MODE</key><string>660</string>
+  <key>EXEC_STATUS_FILE</key><string>$(xml "$EXEC_STATUS")</string>
+  <key>FLEET_NODE_ENV</key><string>$(xml "$ENV_FILE")</string>
   <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
 </dict>
 <key>UserName</key><string>root</string>

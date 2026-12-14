@@ -28,6 +28,13 @@ const TYPES = {
   token:  v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v),
   abspath:v => typeof v === 'string' && /^\/[^\0]{1,4096}$/.test(v) && !v.split('/').includes('..'),
   winpath:v => typeof v === 'string' && /^[A-Za-z]:\\[^\0]{1,4096}$/.test(v) && !/(^|\\)\.\.(\\|$)/.test(v),
+  // "host:port,host:port" (up to 32; may be empty): a name, an IPv4 address
+  // or an [IPv6] address, and a port 1-65535. Containment's allowlist.
+  endpoints: v => typeof v === 'string' && v.length <= 4096 && (v === '' || v.split(',').length <= 32 &&
+               v.split(',').every(e => {
+                 const m = /^(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252}):(\d{1,5})$/.exec(e);
+                 return m && +m[2] >= 1 && +m[2] <= 65535;
+               })),
 };
 // enum:a,b,c
 function checkType(spec, val) {

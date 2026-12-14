@@ -10,6 +10,7 @@ import RunPage from './pages/Run';
 import ChatPage from './pages/Chat';
 import SettingsPage from './pages/Settings';
 import DirectivePage from './pages/Directive';
+import RemediatePage from './pages/Remediate';
 import type { ChatFocus } from './api';
 
 // Hash routes: #/siem/<investigations|triage>[/<id>] (default), #/cases[/<id>], #/reports[/<task>],
@@ -53,8 +54,8 @@ export default function App() {
 
   const signOut = async () => { try { await post('/api/logout'); } finally { setMe(null); } };
   const [page, ...rest] = route;
-  // The directive page belongs to AI Fleet, or to AI Cases when sent from a case
-  const navPage = page === 'directive' ? (rest[1] ? 'cases' : 'fleet') : page;
+  // The directive and remediation pages belong to AI Fleet, or to AI Cases when sent from a case
+  const navPage = page === 'directive' || page === 'remediate' ? (rest[1] ? 'cases' : 'fleet') : page;
 
   return (
     <div className="shell">
@@ -81,7 +82,8 @@ export default function App() {
         {page === 'chat' && <ChatPage focus={chatFocus(rest)} />}
         {page === 'settings' && <SettingsPage />}
         {page === 'directive' && rest[0] && <DirectivePage node={rest[0]} caseId={rest[1]} />}
-        {!NAV.some(([id]) => id === page) && page !== 'directive' && <p>Unknown page. <a href="#/siem/investigations">Go to Investigations.</a></p>}
+        {page === 'remediate' && rest[0] && <RemediatePage node={rest[0]} caseId={rest[1]} />}
+        {!NAV.some(([id]) => id === page) && page !== 'directive' && page !== 'remediate' && <p>Unknown page. <a href="#/siem/investigations">Go to Investigations.</a></p>}
       </main>
     </div>
   );

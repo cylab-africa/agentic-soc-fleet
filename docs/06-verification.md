@@ -54,6 +54,19 @@ is added to the case as a comment by `svc-fleet-report-sink`.
 
 ## Remediation executor (dry run)
 
+With the SIEM AI Assistant, as an analyst with the `agentic-fleet-remediator`
+role (or a superuser):
+
+1. Open **Fleet**, then **Remediate** on the node's row. The row shows
+   **dry-run** for a new install.
+2. Choose **Block IP address**, enter `192.0.2.10`, direction `inbound`, and a
+   reason; **Preview**, then request it.
+3. After the node's next two polls, the history shows the result: `dry-run`,
+   with the exact commands it would run. Requesting the same action again
+   creates a new approval; the executor never accepts one approval twice.
+
+Without the assistant, test the executor by hand:
+
 1. On the orchestrator, write an intent and mint its approval:
 
    ```bash

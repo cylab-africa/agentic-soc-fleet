@@ -96,9 +96,10 @@ Each node generates its key at enrollment and registers it with the
 orchestrator; there the keys are root-only (`/etc/agentic-fleet/exec-keys/`,
 filled by the root-owned `agentic-fleet-exec-keys.path` importer, never by the
 network-facing registration service) and the minting tool is a root-owned copy
-(`/opt/agentic-fleet-mint`). Minting therefore
-takes the operator's sudo password, so no model, on the orchestrator or a
-node, can authorise a remediation.
+(`/opt/agentic-fleet-mint`). Minting runs as root: an administrator's `sudo`
+command, or the root minting service for an analyst who holds the Elastic role
+`agentic-fleet-remediator` and requests it in the SIEM AI Assistant. No model,
+on the orchestrator or a node, can authorise a remediation.
 
 The rule that makes this hold: **nothing the privileged side executes or
 trusts may be writable by a non-administrator.** That covers the code, the
@@ -117,7 +118,7 @@ during enrollment.
 The node installers set up the executor; nothing here is needed to install it.
 These are the commands for a manual test of the executor (as in
 [06-verification.md](../../docs/06-verification.md#remediation-executor-dry-run))
-or for an administrator remediating a node:
+or for an administrator remediating without the SIEM AI Assistant:
 
 ```bash
 # orchestrator (operator, sudo password)

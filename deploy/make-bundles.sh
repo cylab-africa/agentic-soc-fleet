@@ -16,6 +16,7 @@ set -euo pipefail
 
 REF="${1:-origin/main}"
 OUT="${2:-dist}"
+LINE="${FLEET_LINE:-v0.3}"   # release line in bundle names and VERSION files
 PATHS=(transport workspace siem-investigator assistant deploy)
 WORK=$(mktemp -d)
 # Portable archives: no extended attributes, ACLs or macOS metadata (GNU tar on
@@ -40,7 +41,7 @@ else
   SHA=$(git rev-parse --short "$REF^{commit}")   # an annotated tag: its commit, not the tag object
   git archive "$REF" "${PATHS[@]}" | tar -x -C "$WORK"
 fi
-DEST="$OUT/v0.2-$SHA"
+DEST="$OUT/$LINE-$SHA"
 T="$WORK/transport"; W="$WORK/workspace"; DP="$WORK/deploy"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"   # absolute: later steps cd elsewhere
@@ -58,7 +59,7 @@ cp -r "$T" "$I/transport"
 cp -r "$WORK/siem-investigator" "$I/siem-investigator"
 cp -r "$WORK/assistant/backend" "$WORK/assistant/deploy" "$WORK/assistant/README.md" "$I/assistant/"
 cp -r "$WORK/assistant/web/dist" "$I/assistant/web/dist"
-echo "v0.2-$SHA" > "$I/VERSION"
+echo "$LINE-$SHA" > "$I/VERSION"
 find "$I" -name node_modules -prune -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$I/deploy/"*.sh "$I/deploy/agentic-fleet-firewall" "$I/siem-investigator/install.sh"
 mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
@@ -69,13 +70,13 @@ mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
 # tools-macos.js is included so the same tree serves macOS nodes.
 U="$WORK/ubuntu"
 mkdir -p "$U/agentic-fleet" "$U/deploy"
-cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client}.js \
+cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client,contain}.js \
    "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$U/agentic-fleet/"
 mkdir -p "$U/deploy/lib"
 cp "$DP/install-node-linux.sh" "$U/deploy/"; cp "$DP/lib/node.sh" "$U/deploy/lib/"
 chmod 755 "$U/deploy/"*.sh
 printf '{ "name": "agentic-fleet-node", "private": true, "type": "module" }\n' > "$U/agentic-fleet/package.json"
-echo "v0.2-$SHA" > "$U/VERSION"
+echo "$LINE-$SHA" > "$U/VERSION"
 mktgz "$DEST/ubuntu-node.tgz" -C "$U" .
 
 # --- macOS node --- (same code; macOS installer instead of the Linux ones)
@@ -94,7 +95,7 @@ mkdir -p "$N/agentic-fleet" "$N/deploy"
 cp "$T/windows/"*.ps1 "$T/windows/"*.psm1 "$N/agentic-fleet/"
 cp "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$N/agentic-fleet/"
 cp "$DP/install-node-windows.ps1" "$N/deploy/"
-echo "v0.2-$SHA" > "$N/VERSION"
+echo "$LINE-$SHA" > "$N/VERSION"
 # Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI
 # code page, so non-ASCII text would be garbled: keep the scripts ASCII.
 if LC_ALL=C grep -l '[^ -~	]' "$N"/agentic-fleet/*.ps1 "$N"/agentic-fleet/*.psm1 "$N"/deploy/*.ps1 2>/dev/null; then
@@ -113,7 +114,7 @@ cp "$DP/install-pentest-agent.sh" "$K/deploy/"; cp "$DP/lib/common.sh" "$K/deplo
 cp -R "$W/pentest-agent" "$K/workspace/pentest-agent"
 find "$K" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$K/deploy/install-pentest-agent.sh" "$K/workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm_scan.py"
-echo "v0.2-$SHA" > "$K/VERSION"
+echo "$LINE-$SHA" > "$K/VERSION"
 mktgz "$DEST/kali-pentest.tgz" -C "$WORK" kali-pentest
 
 ( cd "$DEST" && shasum -a 256 orchestrator-install.tgz ubuntu-node.tgz macos-node.tgz windows-node.zip \

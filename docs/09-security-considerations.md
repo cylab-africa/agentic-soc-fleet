@@ -39,6 +39,32 @@ names and addresses, to the repository.
   in between can neither pose as the orchestrator nor learn the secret. The
   secret must be at least 32 characters (the installer makes 64 random hex
   characters), so it cannot be guessed offline from a recorded exchange.
+- Remediation from the SIEM AI Assistant: only analysts with the Elastic
+  application privilege `agentic-fleet:remediate` (role
+  `agentic-fleet-remediator`, or superusers) can request it, and the assistant
+  checks that with the analyst's own key. The assistant runs as the service
+  account and never reads a node key. Root minting (`agentic-fleet-remediate-mint`,
+  no network, no access to the fleet database) approves only actions the node
+  policy marks `allow`, with arguments of the policy's types, and takes the
+  containment allowlist from its own settings, never from the request. **Trust
+  change:** the minting service trusts the service account to have checked the
+  analyst. Whoever controls the service account can therefore request any
+  allowed action on any node, which before required root. The node's policy,
+  single-use approvals, the dry-run default and the hash-chained ledger (which
+  records each request, its analyst and reason) bound the damage. Keep nodes
+  dry-run until you need live remediation.
+- Host containment keeps DNS to the host's configured resolvers, DHCP and
+  loopback open, so a contained host could still tunnel data over DNS
+  through those resolvers. It also keeps the orchestrator, the containment
+  allowlist and the node's model endpoint reachable. Requests take up to one
+  poll interval (5 minutes by default) to reach a node.
+- The containment lockout guard releases a host that never reached the
+  orchestrator within 10 minutes of containment. An attacker on the host's
+  network who can block the node's traffic to the orchestrator during those 10
+  minutes could thus have it released. The release is in the ledger
+  (`containment-auto-release`) and on the AI Fleet tab.
+- `block_ip` has no matching unblock action: remove the rule on the host, or
+  reboot (block rules do not survive a reboot; containment does).
 - The registration service cannot write the root-only remediation keys: it
   drops each node's key in `/var/lib/agentic-fleet/exec-keys-incoming`, and a
   root-owned path unit checks it and moves it into `/etc/agentic-fleet/exec-keys`.

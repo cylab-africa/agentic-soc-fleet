@@ -117,6 +117,7 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
 .comment .button-link { padding: .15rem .55rem; font-size: .85rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; }
 button.secondary { background: transparent; color: var(--accent); }
+button.danger { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
 
 /* Run analysis */
 .jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .75rem; margin-top: .75rem; }

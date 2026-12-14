@@ -38,6 +38,7 @@ export interface FleetNode {
   host_id?: string | null; host_id_reported?: string | null; host_id_shared?: boolean;
   registered_at: string | null; last_seen: string | null;
   queued: number; waiting: number; in_progress: number; oldest_queued: string | null;
+  exec_status?: ExecStatus | null;
 }
 export interface LedgerRow { seq: number; ts: string; event: string; node_uid: string | null; task_id: string | null; data: string | null }
 export interface FleetNetwork {
@@ -140,3 +141,26 @@ export interface QueueEntry { host: string; state: 'queued' | 'running' | 'done'
 export interface QueueView { entries: QueueEntry[]; recent?: QueueEntry[]; updated?: string; max_per_hour?: number; missing?: boolean }
 export interface DirectivePreview { ok: true; node: string; node_uid: string; last_seen: string | null; task_id_example: string; ttl_hours: number; case_id: string | null; directive: string }
 export interface DirectiveResult { ok: true; task_id: string; node: string; expires_at: string; depth: number; case_id: string | null }
+
+export interface ExecStatus { live?: boolean; contained?: boolean; contained_since?: string | null; confirmed?: boolean;
+                              auto_released_at?: string | null; released_at?: string | null; updated_at?: string | null }
+export interface RemediationArg { name: string; type: string; choices: string[] | null; label: string }
+export interface RemediationAction { op: string; describe: string; args: RemediationArg[] }
+export interface RemediationNode { node_uid: string; hostname: string; enrolled_as: string; last_seen: string | null; exec_status: ExecStatus | null }
+export interface RemediationRecord {
+  id: string; node_uid: string; hostname: string; op: string; args: Record<string, string | number>; reason: string;
+  case_id: string | null; requested_by: string; requested_at: string;
+  state: 'approving' | 'refused' | 'queued' | 'delivered' | 'done' | 'expired' | 'unknown';
+  error: string | null; queued_at: string | null; expires_at: string | null; delivered_at: string | null;
+  result: { code: number; verdict: string; outcome: string; message: string } | null; result_at: string | null;
+}
+export interface RemediationView {
+  enabled: boolean; reason: string | null; can_remediate: boolean; role: string; contain_allow: string;
+  actions: RemediationAction[]; nodes: RemediationNode[]; history: RemediationRecord[];
+}
+export interface RemediationPreview {
+  node_uid: string; hostname: string; op: string; describe: string; args: Record<string, string | number>; reason: string;
+  case_id: string | null; live: boolean | null; contained: boolean | null; last_seen: string | null; warnings: string[];
+  contain_allow: string | null;
+}
+export interface RemediationResult extends RemediationPreview { id: string; state: RemediationRecord['state']; error: string | null; expires_at: string | null }

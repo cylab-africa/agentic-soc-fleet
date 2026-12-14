@@ -245,6 +245,7 @@ FLEET_KIBANA_USER=$FLEET_KIBANA_USER
 CASE_REPORTER=$CASE_REPORTER
 DISPATCH_EVERY_MIN=$DISPATCH_EVERY_MIN
 SHIP_DASHBOARDS=$SHIP_DASHBOARDS
+CONTAIN_ALLOW=$CONTAIN_ALLOW
 EOF
   sudo mv "$FLEET_SETTINGS.new" "$FLEET_SETTINGS"
 }
@@ -266,6 +267,42 @@ fleet_prompt_dashboards() {
     confirm_yes "Ship node reports to Kibana dashboards?" && SHIP_DASHBOARDS=1 || SHIP_DASHBOARDS=0
   else
     confirm "Ship node reports to Kibana dashboards?" && SHIP_DASHBOARDS=1 || SHIP_DASHBOARDS=0
+  fi
+  return 0
+}
+
+# Host containment allowlist: what a contained node may still reach besides
+# the orchestrator (always allowed) and its own model endpoint. Default: the
+# Elasticsearch host on 9200 and Fleet Server on 8220, so its telemetry keeps
+# flowing. Asked on every run (Enter keeps it), like the fleet networks.
+fleet_prompt_contain_allow() {
+  local def h e n=0
+  def="$(file_kv "$FLEET_SETTINGS" CONTAIN_ALLOW)"
+  if [ -z "$def" ]; then
+    h="$(printf '%s' "${ELASTIC_URL:-}" | sed -E 's#^[a-z]+://##; s#/.*$##; s#:[0-9]+$##')"
+    [ -n "$h" ] && def="$h:9200,$h:8220"
+  fi
+  echo
+  info "Host containment (SIEM AI Assistant > Remediate): a contained node can reach only this"
+  info "orchestrator, its model endpoint, DNS, DHCP and these host:port endpoints, normally"
+  info "Elasticsearch (9200) and Fleet Server (8220) so its telemetry keeps flowing."
+  info "Comma-separated host:port; '-' for none. Change later: re-run this installer."
+  read -r -p "Containment allowlist [${def:--}]: " _ans
+  case "$_ans" in
+    "") CONTAIN_ALLOW="$def" ;;
+    -) CONTAIN_ALLOW="" ;;
+    *) CONTAIN_ALLOW="$_ans" ;;
+  esac
+  CONTAIN_ALLOW="$(printf '%s' "$CONTAIN_ALLOW" | tr -d ' ')"
+  [ "$CONTAIN_ALLOW" = - ] && CONTAIN_ALLOW=""
+  if [ -n "$CONTAIN_ALLOW" ]; then
+    for e in ${CONTAIN_ALLOW//,/ }; do
+      n=$((n + 1))
+      [[ "$e" =~ ^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*):([0-9]{1,5})$ ]] \
+        && [ "${BASH_REMATCH[2]}" -ge 1 ] && [ "${BASH_REMATCH[2]}" -le 65535 ] \
+        || die "containment allowlist: '$e' is not host:port (an IPv6 address goes in brackets)"
+    done
+    [ "$n" -le 32 ] || die "containment allowlist: at most 32 endpoints"
   fi
   return 0
 }
@@ -444,7 +481,7 @@ fleet_install_code() {
   fleet_data_dirs
   mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec"
   cp "$T/common/"{launcher,state,mcp-pin}.js "$V02_DIR/common/"
-  cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check}.js "$V02_DIR/registration/"
+  cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check,remediate-enqueue}.js "$V02_DIR/registration/"
   cp "$T/case-dispatch/"{case-dispatch,elastic-setup,dashboard-setup}.js "$V02_DIR/case-dispatch/"
   cp "$T/node/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
   cat > "$V02_DIR/package.json" <<'JSON'
@@ -745,8 +782,11 @@ fleet_pin_once() {
 
 fleet_install_mint() {
   log "Installing the root-owned approval-minting tool (/opt/agentic-fleet-mint)"
-  sudo install -d -o root -g root -m 755 /opt/agentic-fleet-mint
+  sudo install -d -o root -g root -m 755 /opt/agentic-fleet-mint /opt/agentic-fleet-mint/node /opt/agentic-fleet-mint/registration
   sudo install -o root -g root -m 644 "$T/node/"{intent,approvals,mint-approval}.js /opt/agentic-fleet-mint/
+  # The remediation minting service keeps the repository layout (it imports ../node/)
+  sudo install -o root -g root -m 644 "$T/node/"{intent,approvals}.js "$T/node/policy.json" /opt/agentic-fleet-mint/node/
+  sudo install -o root -g root -m 644 "$T/registration/remediate-mint.js" /opt/agentic-fleet-mint/registration/
   printf '{ "name": "agentic-fleet-mint", "private": true, "type": "module" }\n' | sudo tee /opt/agentic-fleet-mint/package.json >/dev/null
   sudo install -d -o root -g root -m 700 /etc/agentic-fleet/exec-keys
   [ "$(stat -c %U "$(readlink -f "$NODE_BIN")")" = root ] \
@@ -777,6 +817,79 @@ EOF
   sudo systemctl daemon-reload
   sudo systemctl enable --now agentic-fleet-exec-keys.path >/dev/null
   sudo systemctl start agentic-fleet-exec-keys.service || warn "the key importer failed; see: journalctl -u agentic-fleet-exec-keys -n 20"
+  fleet_install_remediation
+}
+
+# Remediation from the SIEM AI Assistant. The assistant (service account)
+# checks that the analyst holds agentic-fleet:remediate and writes a request;
+# agentic-fleet-remediate-mint (root, no network) mints the single-use
+# approval with the node's key; agentic-fleet-remediate-enqueue (service
+# account) queues it in the fleet state for the node's next poll.
+#   requests/  assistant -> mint      outbox/  mint -> enqueue
+#   results/   mint and enqueue -> assistant (refusals, queued)
+fleet_install_remediation() {
+  local rd=/var/lib/agentic-fleet/remediation d
+  log "Installing remediation from the SIEM AI Assistant (agentic-fleet-remediate-*.path)"
+  sudo install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$rd"
+  for d in requests outbox results sent; do sudo install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$rd/$d"; done
+  sudo install -m 644 -o root -g root /dev/null /etc/agentic-fleet/remediation.env.new
+  sudo tee /etc/agentic-fleet/remediation.env.new >/dev/null <<EOF
+# Read by agentic-fleet-remediate-mint. What a contained node may still reach
+# besides the orchestrator and its model endpoint (host:port, comma-separated).
+CONTAIN_ALLOW=${CONTAIN_ALLOW:-}
+EOF
+  sudo mv /etc/agentic-fleet/remediation.env.new /etc/agentic-fleet/remediation.env
+  sudo tee /etc/systemd/system/agentic-fleet-remediate-mint.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet: mint remediation approvals requested in the SIEM AI Assistant
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/agentic-fleet/remediation.env
+Environment=REMEDIATION_DIR=$rd
+ExecStart=$NODE_BIN /opt/agentic-fleet-mint/registration/remediate-mint.js
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=$rd
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-remediate-mint.path >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet: watch for remediation requests from the SIEM AI Assistant
+[Path]
+DirectoryNotEmpty=$rd/requests
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-remediate-enqueue.service >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet: queue minted remediations for their nodes
+[Service]
+Type=oneshot
+User=$SERVICE_USER
+Environment=REMEDIATION_DIR=$rd
+ExecStart=$NODE_BIN $V02_DIR/registration/remediate-enqueue.js
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$rd $STATE_DIR
+PrivateTmp=yes
+EOF
+  sudo tee /etc/systemd/system/agentic-fleet-remediate-enqueue.path >/dev/null <<EOF
+[Unit]
+Description=Agentic Fleet: watch for minted remediations
+[Path]
+DirectoryNotEmpty=$rd/outbox
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now agentic-fleet-remediate-mint.path agentic-fleet-remediate-enqueue.path >/dev/null \
+    || warn "the remediation path units did not start; see: journalctl -u agentic-fleet-remediate-mint.path"
 }
 
 fleet_restart_services() {

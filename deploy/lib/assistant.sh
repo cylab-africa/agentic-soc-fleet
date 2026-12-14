@@ -331,6 +331,9 @@ CHAT_TIMEOUT_MIN=$ctime
 STATE_DB=/var/lib/agentic-fleet/state/fleet.db
 CASE_TASKS=/var/lib/agentic-fleet/state/case-tasks.json
 REPORT_SPOOL=/var/lib/agentic-fleet/reports
+# Remediate (orchestrators with the fleet): requests for the root minting
+# service; analysts need agentic-fleet:remediate (role agentic-fleet-remediator)
+REMEDIATION_DIR=/var/lib/agentic-fleet/remediation
 EOF
   sudo mv "$ASSISTANT_ETC/assistant.env.new" "$ASSISTANT_ETC/assistant.env"
 
@@ -366,7 +369,7 @@ ExecStart=$(command -v python3) $ASSISTANT_DIR/backend/soc_assistant.py
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/agentic-fleet/state $RUNS_DIR $SETTINGS_DIR
+ReadWritePaths=/var/lib/agentic-fleet/state $RUNS_DIR $SETTINGS_DIR -/var/lib/agentic-fleet/remediation
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes

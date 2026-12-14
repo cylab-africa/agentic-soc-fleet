@@ -1,5 +1,6 @@
-import type { Fleet, FleetNetwork, FleetNode } from '../api';
+import type { Fleet, FleetNetwork, FleetNode, RemediationView } from '../api';
 import { Ago, Badge, ErrorBox, Loading, Section, Time, useApi, usePaged } from '../ui';
+import { ExecBadges, RemediationHistory } from './Remediate';
 
 const STALE_MIN = 15;   // a node polls every 5 minutes by default
 
@@ -7,6 +8,7 @@ export default function FleetPage() {
   const { data, error, loading, reload } = useApi<Fleet>('/api/fleet');
   const nodes = usePaged(data?.nodes ?? []);
   const tasks = usePaged(data?.case_tasks ?? []);
+  const rem = useApi<RemediationView>('/api/remediation');
   const refresh = <button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>;
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Loading what="AI Fleet state" />;
@@ -21,7 +23,7 @@ export default function FleetPage() {
       <Section title="Nodes" actions={refresh}>
         {data.nodes.length === 0 ? <p className="muted">No enrolled nodes.</p> : (
           <table>
-            <thead><tr><th>Node</th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th></th></tr></thead>
+            <thead><tr><th>Node</th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th>Remediation</th><th></th></tr></thead>
             <tbody>
               {nodes.shown.map((n) => (
                 <tr key={n.node_uid}>
@@ -34,7 +36,9 @@ export default function FleetPage() {
                   <td>{n.waiting}</td>
                   <td>{n.in_progress}</td>
                   <td><Time value={n.oldest_queued} /></td>
-                  <td><a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(n.node_uid)}`}>Send directive</a></td>
+                  <td><ExecBadges st={n.exec_status} /></td>
+                  <td><a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(n.node_uid)}`}>Send directive</a>
+                    {rem.data?.enabled && <> <a className="button-link secondary-link" href={`#/remediate/${encodeURIComponent(n.node_uid)}`}>Remediate</a></>}</td>
                 </tr>
               ))}
             </tbody>
@@ -42,6 +46,15 @@ export default function FleetPage() {
         )}
         {nodes.pager}
       </Section>
+
+      {rem.data?.enabled && (
+        <Section title="Remediation">
+          <p className="muted small">Analysts with the Elastic role <span className="mono">{rem.data.role}</span> (or superusers) can contain
+            or release a host, block an IP address, kill a process or disable a service from a node's Remediate page.
+            {!rem.data.can_remediate && ' Your account does not have that role.'}</p>
+          <RemediationHistory rows={rem.data.history} showNode />
+        </Section>
+      )}
 
       {data.network && <NetworkSection net={data.network} />}
 

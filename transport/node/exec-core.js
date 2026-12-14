@@ -8,13 +8,16 @@
 // args already typed and validated. DENY and ASK never auto-execute.
 //
 // Execution is DRY-RUN unless `live` is true AND a command mapping exists for
-// the op on this platform.
+// the op on this platform. contain_host and release_host are handled by
+// contain.js (Linux and macOS) after the same checks.
 
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adjudicate } from './gate.js';
 import { verifyAndConsume, logExec } from './approvals.js';
+import { applyContainment, checkContainment, planContainment, readNodeEnv, readState, releaseContainment,
+         writeState, writeStatus } from './contain.js';
 
 export const CODES = { OK: 0, USAGE: 2, DENY: 3, ASK: 4, BAD_APPROVAL: 5, REPLAY: 6, EXEC_ERROR: 7 };
 
@@ -77,9 +80,10 @@ export function commandFor(op, a, platform = process.platform) {
   return null;
 }
 
-// ctx: { policy, key (Buffer), db, live (bool), caller (string, for the log) }
-// Returns { code, verdict, outcome, message }.
-export function handle(req, ctx) {
+// ctx: { policy, key (Buffer), db, live (bool), caller (string, for the log),
+//        stateDir, statusFile, nodeEnv (for containment), platform }
+// Returns a promise of { code, verdict, outcome, message }.
+export async function handle(req, ctx) {
   const { policy, key, db, live = false, caller = null } = ctx;
   const intent = req && req.intent;
   const approval = req && req.approval;
@@ -118,6 +122,7 @@ export function handle(req, ctx) {
   }
 
   // 4. Execute or dry-run.
+  if (intent.op === 'contain_host' || intent.op === 'release_host') return containment(intent, ctx, log);
   const cmds = commandFor(intent.op, intent.args || {});
   if (!live || !cmds) {
     const outcome = cmds ? 'dry-run' : 'dry-run(no-map)';
@@ -129,6 +134,39 @@ export function handle(req, ctx) {
     for (const [bin, ...a] of cmds) execFileSync(bin, a, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
     log('ALLOW', 'executed', JSON.stringify(cmds));
     return { code: CODES.OK, verdict: 'ALLOW', outcome: 'executed', message: `executed ${intent.op}` };
+  } catch (e) {
+    log('ALLOW', 'exec-error', e.message);
+    return { code: CODES.EXEC_ERROR, verdict: 'ALLOW', outcome: 'exec-error', message: `execution error: ${e.message}` };
+  }
+}
+
+// contain_host / release_host, after the policy and approval checks above.
+async function containment(intent, ctx, log) {
+  const { live = false, stateDir, statusFile, platform = process.platform } = ctx;
+  const ok = (outcome, message) => { log('ALLOW', outcome, message); return { code: CODES.OK, verdict: 'ALLOW', outcome, message }; };
+  if (platform !== 'linux' && platform !== 'darwin') return ok('dry-run(no-map)', `DRY-RUN ${intent.op}: not available on ${platform}`);
+  if (!stateDir) return ok('dry-run(no-map)', `DRY-RUN ${intent.op}: the executor has no state directory`);
+  try {
+    if (intent.op === 'release_host') {
+      const was = readState(stateDir);
+      if (!live) return ok('dry-run', `DRY-RUN release_host (executor not live): ${was.contained ? 'would release containment' : 'the host is not contained'}`);
+      releaseContainment({ platform });
+      const st = { contained: false, released_at: new Date().toISOString(), task_id: intent.task_id };
+      writeState(stateDir, st); writeStatus(statusFile, { live, st });
+      return ok('executed', was.contained ? 'released: normal network access restored' : 'released (the host was not contained)');
+    }
+    const plan = await planContainment(intent.args.allow, ctx.nodeEnv || readNodeEnv(), { resolvers: ctx.resolvers });
+    const allowed = plan.endpoints.map(e => `${e.family === 6 ? `[${e.ip}]` : e.ip}:${e.port} (${e.why})`).join(', ');
+    const extra = `${allowed}; DNS ${plan.resolvers.join(', ') || 'none'}` +
+                  (plan.unresolved.length ? `; not resolved, so not allowed: ${plan.unresolved.join(', ')}` : '');
+    if (!live) return ok('dry-run', `DRY-RUN contain_host (executor not live): would allow only ${extra}`);
+    applyContainment(plan, { platform, stateDir });
+    const st = { contained: true, since: new Date().toISOString(), task_id: intent.task_id, plan, confirmed: false };
+    writeState(stateDir, st); writeStatus(statusFile, { live, st });
+    const after = await checkContainment({ stateDir, statusFile, live, platform, probe: ctx.probe, log: () => {} });
+    return ok('executed', `contained: allows only ${extra}. ` + (after.confirmed
+      ? 'The orchestrator is reachable.'
+      : 'The orchestrator is not reachable yet; the node releases itself if it never is within 10 minutes.'));
   } catch (e) {
     log('ALLOW', 'exec-error', e.message);
     return { code: CODES.EXEC_ERROR, verdict: 'ALLOW', outcome: 'exec-error', message: `execution error: ${e.message}` };

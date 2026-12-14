@@ -47,6 +47,9 @@ Analyst writes (phase 3), each previewed in the web UI before it is sent:
 - comments on, and closing of, AI cases, with the analyst's own Elastic key.
 Notes and directives need ASSISTANT_RUN_PRIVILEGES (the analyst could close
 alerts); case writes need whatever Kibana requires of the analyst's key.
+Remediation (contain or release a host, block an IP address, kill a process,
+disable a service) needs the Elastic application privilege
+agentic-fleet:remediate (role agentic-fleet-remediator; superusers hold it).
 
 Standard library only (Python 3.9+). Configuration comes from the environment
 (systemd EnvironmentFile), or from --env FILE for testing.
@@ -133,6 +136,10 @@ class Config:
         self.node_bin = e("FLEET_NODE_BIN", "/usr/bin/node")
         self.directive_tool = e("OPERATOR_DIRECTIVE_TOOL",
                                 os.path.join(e("HOME", "/"), "agentic-fleet/registration/operator-directive.js"))
+        # Remediation (remediate-mint.js, fleet installs only)
+        self.remediation_dir = e("REMEDIATION_DIR", "/var/lib/agentic-fleet/remediation")
+        self.remediation_policy = e("REMEDIATION_POLICY", "/opt/agentic-fleet-mint/node/policy.json")
+        self.remediation_env = e("REMEDIATION_ENV_FILE", "/etc/agentic-fleet/remediation.env")
         # Chat (chat_worker.py)
         self.chat_python = e("CHAT_PYTHON", "/usr/bin/python3")
         self.chat_worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_worker.py")
@@ -227,7 +234,7 @@ def kibana(method, path, key, **kw):
 
 class Session:
     __slots__ = ("sid", "username", "full_name", "key", "key_id", "created", "last_seen", "expires", "can_run",
-                 "chats", "is_admin")
+                 "chats", "is_admin", "can_remediate")
 
 
 SESSIONS = {}
@@ -332,6 +339,7 @@ def login(username, password, ip):
     s.sid, s.key, s.key_id = sid, g["encoded"], g["id"]
     s.created = s.last_seen = utcnow()
     s.can_run = None
+    s.can_remediate = None
     s.chats = []
     s.is_admin = None
     s.expires = s.created + timedelta(hours=CFG.max_hours)
@@ -805,6 +813,255 @@ def run_directive(s, body, dry_run, ip):
     return res, None
 
 
+# ------------------------------------------------------------------ remediation
+# An analyst who holds the Elastic application privilege agentic-fleet:remediate
+# (role agentic-fleet-remediator; superusers hold every application privilege)
+# requests a remediation of one node. This service checks the privilege with
+# the analyst's own key and writes the request; the root minting service
+# (remediate-mint.js) checks it against the policy and mints a single-use
+# approval with the node's key; the enqueue step queues it for the node's next
+# poll. The node's executor checks the approval and the policy again and runs
+# nothing unless it is live. This service never holds a node key.
+
+REMEDIATION_APP, REMEDIATION_PRIV, REMEDIATION_ROLE = "agentic-fleet", "remediate", "agentic-fleet-remediator"
+REMEDIATION_ID_RE = re.compile(r"^rem-\d{8}T\d{6}Z-[0-9a-f]{8}$")
+REMEDIATION_LOCK = threading.Lock()
+REMEDIATION_TYPES = {
+    "ipv4": lambda v: isinstance(v, str) and bool(re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", v))
+                      and all(0 <= int(o) <= 255 for o in v.split(".")),
+    "int": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
+    "token": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", v)),
+}
+# What the form asks for each argument
+REMEDIATION_ARG_HELP = {
+    ("block_ip", "ip"): "IPv4 address to block",
+    ("block_ip", "direction"): "Direction",
+    ("kill_process", "pid"): "Process ID (PID) on the node",
+    ("disable_service", "name"): "Service name (Linux unit, macOS launchd label or Windows service name)",
+}
+
+
+def remediation_policy():
+    return read_json(CFG.remediation_policy) or {}
+
+
+def remediation_enabled():
+    if not os.path.exists(CFG.state_db):
+        return False, "Remediation is not available on this orchestrator: it runs no fleet."
+    req = os.path.join(CFG.remediation_dir, "requests")
+    if not os.path.isdir(req) or not remediation_policy().get("ops"):
+        return False, ("Remediation is not set up on this orchestrator. Re-run the orchestrator installer "
+                       "to add it.")
+    if not os.access(req, os.W_OK | os.X_OK):
+        return False, f"The assistant cannot write to {req}. Check its permissions."
+    return True, None
+
+
+def user_can_remediate(s):
+    """Cached per session: does the analyst hold agentic-fleet:remediate?"""
+    if s.can_remediate is None:
+        priv = es("POST", "/_security/user/_has_privileges", s.key, body={
+            "application": [{"application": REMEDIATION_APP, "privileges": [REMEDIATION_PRIV], "resources": ["*"]}]})
+        s.can_remediate = bool(priv.get("has_all_requested"))
+    return s.can_remediate
+
+
+def remediation_actions():
+    """The actions analysts can request: the policy's "allow" actions."""
+    out = []
+    for op, spec in (remediation_policy().get("ops") or {}).items():
+        if str(spec.get("verdict", "")).lower() != "allow":
+            continue
+        args = []
+        if op != "contain_host":        # its allowlist is set at install, not per request
+            for k, t in (spec.get("args") or {}).items():
+                args.append({"name": k, "type": "enum" if t.startswith("enum:") else t,
+                             "choices": t[5:].split(",") if t.startswith("enum:") else None,
+                             "label": REMEDIATION_ARG_HELP.get((op, k), k)})
+        out.append({"op": op, "describe": spec.get("describe", ""), "args": args})
+    return out
+
+
+def contain_allow():
+    return _kv_file(CFG.remediation_env).get("CONTAIN_ALLOW", "")
+
+
+def _exec_status(raw):
+    try:
+        st = json.loads(raw or "null")
+    except ValueError:
+        st = None
+    return st if isinstance(st, dict) else None
+
+
+def remediation_nodes():
+    with contextlib.closing(fleet_db()) as con:
+        rows = con.execute("SELECT * FROM bindings ORDER BY hostname").fetchall()
+    out = []
+    for b in rows:
+        cols = b.keys()
+        current = b["current_hostname"] if "current_hostname" in cols and b["current_hostname"] else b["hostname"]
+        out.append({"node_uid": b["node_uid"], "hostname": current, "enrolled_as": b["hostname"],
+                    "last_seen": b["last_seen"],
+                    "exec_status": _exec_status(b["exec_status"]) if "exec_status" in cols else None})
+    return out
+
+
+def remediation_history(node_uid=None, limit=50):
+    """Requests this service sent, newest first, with where each one is: being
+    approved, refused (and why), queued, delivered, done (the node's result) or
+    expired."""
+    sent_dir = os.path.join(CFG.remediation_dir, "sent")
+    try:
+        names = sorted((n for n in os.listdir(sent_dir) if n.endswith(".json")), reverse=True)
+    except OSError:
+        names = []
+    rows = {}
+    try:
+        with contextlib.closing(fleet_db()) as con:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "remediation" in tables:
+                for r in con.execute("SELECT id, status, created_at, expires_at, delivered_at, result, result_at "
+                                     "FROM remediation ORDER BY created_at DESC LIMIT 500"):
+                    rows[r["id"]] = dict(r)
+    except (OSError, sqlite3.Error):
+        pass
+    out = []
+    for n in names:
+        rec = read_json(os.path.join(sent_dir, n))
+        if not isinstance(rec, dict) or (node_uid and rec.get("node_uid") != node_uid):
+            continue
+        rid = rec.get("id")
+        res = read_json(os.path.join(CFG.remediation_dir, "results", f"{rid}.json")) or {}
+        row = rows.get(rid)
+        result = None
+        if row and row.get("result"):
+            try:
+                result = json.loads(row["result"])
+            except ValueError:
+                result = None
+        if row:
+            state = row["status"]
+        elif res and not res.get("ok"):
+            state = "refused"
+        elif os.path.exists(os.path.join(CFG.remediation_dir, "requests", f"{rid}.json")) \
+                or os.path.exists(os.path.join(CFG.remediation_dir, "outbox", f"{rid}.json")):
+            state = "approving"
+        else:
+            state = "unknown"
+        out.append({"id": rid, "node_uid": rec.get("node_uid"), "hostname": rec.get("hostname"),
+                    "op": rec.get("op"), "args": rec.get("args") or {}, "reason": rec.get("reason"),
+                    "case_id": rec.get("case_id"), "requested_by": rec.get("requested_by"),
+                    "requested_at": rec.get("requested_at"), "state": state,
+                    "error": res.get("error") if state == "refused" else None,
+                    "queued_at": res.get("queued_at"), "expires_at": (row or {}).get("expires_at") or res.get("expires_at"),
+                    "delivered_at": (row or {}).get("delivered_at"), "result": result,
+                    "result_at": (row or {}).get("result_at")})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def remediation_view(s, node_uid=None):
+    ok, why = remediation_enabled()
+    view = {"enabled": ok, "reason": why, "can_remediate": False, "role": REMEDIATION_ROLE,
+            "actions": [], "nodes": [], "history": [], "contain_allow": ""}
+    if not ok:
+        return view
+    view.update(can_remediate=user_can_remediate(s), actions=remediation_actions(), nodes=remediation_nodes(),
+                history=remediation_history(node_uid), contain_allow=contain_allow())
+    return view
+
+
+def remediation_request(s, body, preview, ip):
+    """Check and, unless previewing, write a remediation request. Returns
+    (result, None) or (None, (status, message))."""
+    ok, why = remediation_enabled()
+    if not ok:
+        return None, (503, why)
+    if not user_can_remediate(s):
+        log.warning("remediation refused for %s from %s: lacks %s:%s", s.username, ip, REMEDIATION_APP, REMEDIATION_PRIV)
+        return None, (403, f"Your Elastic account cannot request remediation. An administrator can assign the role "
+                           f"{REMEDIATION_ROLE} (in addition to your usual roles).")
+    node = next((n for n in remediation_nodes() if n["node_uid"] == str(body.get("node_uid") or "")), None)
+    if not node:
+        return None, (404, "No such enrolled node.")
+    actions = {a["op"]: a for a in remediation_actions()}
+    op = str(body.get("op") or "")
+    if op not in actions:
+        return None, (400, "Choose one of the available actions.")
+    spec = (remediation_policy().get("ops") or {}).get(op, {})
+    args = {}
+    if op != "contain_host":
+        given = body.get("args") if isinstance(body.get("args"), dict) else {}
+        for k, t in (spec.get("args") or {}).items():
+            v = given.get(k)
+            if t == "int" and isinstance(v, str) and v.strip().isdigit():
+                v = int(v.strip())
+            if isinstance(v, str):
+                v = v.strip()
+            good = (t.startswith("enum:") and v in t[5:].split(",")) or \
+                   (t in REMEDIATION_TYPES and REMEDIATION_TYPES[t](v))
+            if not good:
+                return None, (400, f"Enter a valid value for {REMEDIATION_ARG_HELP.get((op, k), k)}.")
+            args[k] = v
+    reason = str(body.get("reason") or "").strip()
+    if not 10 <= len(reason) <= 2000:
+        return None, (400, "Give a reason of 10 to 2,000 characters; the ledger records it with your name.")
+    cid = str(body.get("case_id") or "")
+    if cid and not CASE_ID_RE.match(cid):
+        return None, (400, "Invalid case.")
+    st = node["exec_status"] or {}
+    warnings = []
+    if not node["exec_status"]:
+        warnings.append("This node has not reported its remediation executor yet (it may run an older version, "
+                        "or the executor is not running). The request may fail on the node.")
+    elif not st.get("live"):
+        warnings.append("This node's executor is in dry-run mode: nothing changes on the host. The result says "
+                        "what would have run. (Re-run the node installer with live remediation to change this.)")
+    if op == "contain_host" and st.get("contained"):
+        warnings.append("This host is already contained; containing it again refreshes the allowlist.")
+    if op == "release_host" and node["exec_status"] and not st.get("contained"):
+        warnings.append("This host does not report being contained.")
+    if op == "contain_host":
+        warnings.append("If the node cannot reach this orchestrator within 10 minutes of containment, it "
+                        "releases itself, so a wrong allowlist cannot lock it out.")
+    summary = {"node_uid": node["node_uid"], "hostname": node["hostname"], "op": op,
+               "describe": actions[op]["describe"], "args": args, "reason": reason, "case_id": cid or None,
+               "live": bool(st.get("live")) if node["exec_status"] else None,
+               "contained": bool(st.get("contained")) if node["exec_status"] else None,
+               "last_seen": node["last_seen"], "warnings": warnings,
+               "contain_allow": contain_allow() if op == "contain_host" else None}
+    if preview:
+        return summary, None
+    now = utcnow()
+    rid = f"rem-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+    # hostname: the name the node enrolled under, which names its key on the orchestrator
+    req = {"id": rid, "node_uid": node["node_uid"], "hostname": node["enrolled_as"], "op": op, "args": args,
+           "reason": reason, "requested_by": s.username, "case_id": cid or None}
+    rec = {**req, "hostname": node["hostname"], "enrolled_as": node["enrolled_as"], "requested_at": iso(now),
+           "client_ip": ip}
+    with REMEDIATION_LOCK:
+        sent = os.path.join(CFG.remediation_dir, "sent")
+        os.makedirs(sent, mode=0o750, exist_ok=True)
+        tmp = os.path.join(sent, f".{rid}.tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        os.replace(tmp, os.path.join(sent, f"{rid}.json"))
+        rdir = os.path.join(CFG.remediation_dir, "requests")
+        tmp = os.path.join(rdir, f".{rid}.tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(req, fh)
+        os.replace(tmp, os.path.join(rdir, f"{rid}.json"))     # the path unit sees a complete file
+    log.info("remediation %s (%s %s) for %s requested by %s from %s%s", rid, op, json.dumps(args),
+             node["hostname"], s.username, ip, f" (case {cid})" if cid else "")
+    # The minting and enqueue services usually answer within a second or two
+    wait_for(os.path.join(CFG.remediation_dir, "results", f"{rid}.json"), timeout=8.0)
+    hist = next((h for h in remediation_history(node["node_uid"], 200) if h["id"] == rid), None)
+    return {**summary, "id": rid, "state": (hist or {}).get("state", "approving"),
+            "error": (hist or {}).get("error"), "expires_at": (hist or {}).get("expires_at")}, None
+
+
 def case_comment(s, case_id, comment):
     kibana("POST", f"/api/cases/{case_id}/comments", s.key,
            body={"type": "user", "comment": comment, "owner": "securitySolution"})
@@ -1057,7 +1314,8 @@ def fleet_overview():
                           "ips": json.loads(b["ips"] or "[]"), "macs": json.loads(b["macs"] or "[]"),
                           "registered_at": b["registered_at"], "last_seen": b["last_seen"],
                           "queued": q["n"], "waiting": q["waiting"] or 0,
-                          "in_progress": q["delivered"] or 0, "oldest_queued": q["oldest"]})
+                          "in_progress": q["delivered"] or 0, "oldest_queued": q["oldest"],
+                          "exec_status": _exec_status(b["exec_status"]) if "exec_status" in cols else None})
         expired = [dict(r) for r in con.execute(
             """SELECT e.id, b.hostname, e.enqueued_at, e.expires_at, e.expired_at FROM expired e
                LEFT JOIN bindings b ON b.node_uid=e.node_uid ORDER BY e.expired_at DESC LIMIT 25""")]
@@ -1670,7 +1928,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_chat_post(path)
         if path == "/api/settings":
             return self.api_settings_post()
-        if path.startswith(("/api/notes", "/api/directives")) or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path) \
+        if path.startswith(("/api/notes", "/api/directives", "/api/remediation")) or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path) \
                 or re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
             return self.api_writes_post(path)
         return self.error(404, "Not found.")
@@ -1747,6 +2005,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(404, "Not found.")
             elif path in ("/api/directives/preview", "/api/directives"):
                 res, err = run_directive(s, b, path.endswith("/preview"), ip)
+            elif path in ("/api/remediation/preview", "/api/remediation"):
+                res, err = remediation_request(s, b, path.endswith("/preview"), ip)
             elif re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
                 tid = urllib.parse.unquote(path.split("/")[3])
                 if not TASK_RE.match(tid):
@@ -1881,6 +2141,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, notes_view(s))
             if path == "/api/queue":
                 return self.send_json(200, queue_status() or {"entries": [], "missing": True})
+            if path == "/api/remediation":
+                node = arg("node")
+                return self.send_json(200, remediation_view(s, node if TASK_RE.match(node or "") else None))
             if path == "/api/directives":
                 ok, why = directives_enabled()
                 return self.send_json(200, {"enabled": ok, "reason": why, "can_send": ok and user_can_run(s)})

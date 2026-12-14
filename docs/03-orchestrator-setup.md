@@ -89,6 +89,7 @@ A new install asks for the values marked **asked**. The rest are asked only with
 | Kibana user for the fleet's case comments | Default `svc-fleet-report-sink` |
 | Case reporter | The investigator's Kibana user, default `svc-siem-investigator` |
 | Case dispatch interval | Minutes, default 5 |
+| Containment allowlist | `host:port` endpoints a contained node may still reach besides this orchestrator, its model endpoint, DNS and DHCP. Default: the Elasticsearch host on 9200 and 8220 (Fleet Server), so telemetry keeps flowing; put Fleet Server's own host if it runs elsewhere. Asked on every run; `-` for none. See [07-operations.md](07-operations.md#remediation) |
 | Ship node reports to Kibana dashboards | Default yes: creates the `agentic-soc-reports` index template, a write-only ingest key and the **SIEM AI Reports** dashboard (triage, investigation and node reports), and turns on shipping. See [10-report-dashboards.md](10-report-dashboards.md) |
 | Organization name (**asked**) | Subject of a new fleet CA |
 | Report-ingest token | Generated, or paste one. Nodes receive it at enrollment |
@@ -100,13 +101,13 @@ A new install asks for the values marked **asked**. The rest are asked only with
 
 | Item | Location |
 |---|---|
-| Services | `agentic-fleet-report-sink`, `agentic-fleet-registration`, `agentic-fleet-poll`; `agentic-fleet-exec-keys.path` (root: moves remediation keys received at enrollment into `exec-keys/`); timers `agentic-fleet-case-dispatch` and `agentic-fleet-audit`; `soc-assistant` and its helpers if the assistant is installed |
-| Settings, certificates, secrets | `/etc/agentic-fleet` (root only): `ca/` (fleet CA), `mcp-tls/` (orchestrator certificate), `enrollment.secret`, `orchestrator.env`, `siem/` (case dispatcher settings and the fleet's Kibana API key), `exec-keys/` (per-node remediation keys, received at enrollment), `node-model.env` (model defaults for nodes, if set) |
+| Services | `agentic-fleet-report-sink`, `agentic-fleet-registration`, `agentic-fleet-poll`; `agentic-fleet-exec-keys.path` (root: moves remediation keys received at enrollment into `exec-keys/`); `agentic-fleet-remediate-mint.path` (root, no network: mints approvals for remediation requested in the assistant) and `agentic-fleet-remediate-enqueue.path` (service account: queues them for nodes); timers `agentic-fleet-case-dispatch` and `agentic-fleet-audit`; `soc-assistant` and its helpers if the assistant is installed |
+| Settings, certificates, secrets | `/etc/agentic-fleet` (root only): `ca/` (fleet CA), `mcp-tls/` (orchestrator certificate), `enrollment.secret`, `orchestrator.env`, `siem/` (case dispatcher settings and the fleet's Kibana API key), `exec-keys/` (per-node remediation keys, received at enrollment), `remediation.env` (the containment allowlist), `node-model.env` (model defaults for nodes, if set) |
 | Queue, ledger, reports | `/var/lib/agentic-fleet/state` (`fleet.db`), `/var/lib/agentic-fleet/reports` |
 | Code | `~/agentic-fleet`, `~/agentic-fleet-report-sink`, `/opt/agentic-fleet-mint` (root-owned approval minting), `/usr/local/sbin/agentic-fleet-firewall` (section 9) |
 | Firewall | `ufw` allow rules for the fleet networks on tcp 8770 and 8772-8773; `/etc/agentic-fleet/firewall-status.json` (last check, read by the assistant's AI Fleet tab) |
 | SIEM AI investigator | `/opt/siem_ai_investigator` (two cron jobs: triage hourly, investigation every 5 minutes) |
-| Elastic objects | Role `fleet_case_dispatch` and user `svc-fleet-report-sink` with an API key; for the assistant, role `soc_assistant_grant` and user `svc-soc-assistant`; the investigator's own role, user and keys |
+| Elastic objects | Role `fleet_case_dispatch` and user `svc-fleet-report-sink` with an API key; for the assistant, role `soc_assistant_grant` and user `svc-soc-assistant`, and the application privilege `agentic-fleet:remediate` with the role `agentic-fleet-remediator` (assign it to analysts who may remediate nodes; superusers need no role); the investigator's own role, user and keys |
 
 The fleet's Kibana user is added to the investigator's
 `ANALYST_IGNORE_USERS`, so the fleet's comments are never read as analyst

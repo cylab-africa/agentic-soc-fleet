@@ -7,13 +7,21 @@
 // the binding table's cert fingerprint), and routing IPs come from what the
 // node reports, not the TCP source address, so NAT does not confuse routing.
 // See docs/design/v0.2-node-fetch.md.
+//
+// Remediation rides the same channel, separately from investigation
+// directives: approved requests (each with a single-use approval the root
+// minting service made for an authorized analyst) are returned on every poll
+// until the node reports their result, regardless of investigation slots, and
+// the node's report of its executor (live or dry-run, contained or not) is
+// kept on its binding.
 
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import { openState, findBindingByFingerprint, getBindings, touchBinding,
-         pendingForNode, ackDirectives, expireStale, ledgerAppend }
+         pendingForNode, ackDirectives, expireStale, ledgerAppend,
+         pendingRemediations, recordRemediationResults, setExecStatus }
   from '../common/state.js';
 
 const PORT      = Number(process.env.POLL_PORT || 8773);
@@ -80,15 +88,23 @@ app.post('/poll', (req, res) => {
   const { inflight, fresh, waiting } = pendingForNode(db, uid, slots);
   for (const d of fresh) ledgerAppend(db, { event: 'deliver', node_uid: uid, task_id: d.id });
 
+  // Remediation: record results first, so a finished request is not re-sent
+  const recorded = recordRemediationResults(db, uid, req.body?.remediation_results);
+  if (req.body?.exec_status) setExecStatus(db, uid, req.body.exec_status);
+  const remediations = pendingRemediations(db, uid);
+
   const hostname = (getBindings(db)[uid] || {}).hostname;
   console.log(`poll ${uid} (${hostname}) ack=${ackList.length} slots=${slots ?? 'all'} -> ` +
-              `${fresh.length} new, ${inflight.length} in flight, ${waiting} waiting`);
+              `${fresh.length} new, ${inflight.length} in flight, ${waiting} waiting` +
+              (remediations.length || recorded.length ? `; remediation ${remediations.length} out, ${recorded.length} results` : ''));
   res.json({
     node_uid: uid,
     poll_interval: INTERVAL,
     waiting,
     directives: [...inflight, ...fresh].map(d => ({
       id: d.id, directive: d.directive, enqueued_at: d.enqueued_at, expires_at: d.expires_at })),
+    remediations,
+    remediation_recorded: recorded,
   });
 });
 

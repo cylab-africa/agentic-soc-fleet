@@ -10,8 +10,12 @@ follow semantic versioning.
 - **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08, `v0.2.9` 2026-12-10, `v0.2.10` 2026-12-11) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
+- **v0.3 line** (tagged `v0.3.0` 2026-12-14) — adds governed remediation from
+  the SIEM AI Assistant: host containment and a catalogue of host actions
+  with recorded undo, single-use approvals, and fleet-wide on/off and
+  live/dry-run settings; two-factor sign-in for the assistant.
 
-## [v0.3.0] — unreleased (in testing)
+## [v0.3.0] — 2026-12-14
 
 ### Added
 - **Remediation and host containment from the SIEM AI Assistant**

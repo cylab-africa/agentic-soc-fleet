@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { Fleet, FleetNetwork, FleetNode, RemediationView } from '../api';
 import { Ago, Badge, ErrorBox, Loading, Section, Time, useApi, usePaged } from '../ui';
-import { ExecBadges, RemediationHistory } from './Remediate';
+import { ExecBadges, NodeVersionText, RemediationHistory } from './Remediate';
+import AddNodeSection from './AddNode';
 
 const STALE_MIN = 15;   // a node polls every 5 minutes by default
 
@@ -30,13 +31,14 @@ export default function FleetPage() {
           <table>
             <thead><tr><th aria-sort={desc ? 'descending' : 'ascending'}>
               <button type="button" className="link" onClick={() => setDesc(!desc)} title="Sort by node name">
-                Node {desc ? '▼' : '▲'}</button></th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th>Remediation</th><th></th></tr></thead>
+                Node {desc ? '▼' : '▲'}</button></th><th>Version</th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th>Remediation</th><th></th></tr></thead>
             <tbody>
               {nodes.shown.map((n) => (
                 <tr key={n.node_uid}>
                   <td><strong>{n.hostname}</strong><div className="muted small">{n.node_uid}</div>
                     {n.enrolled_as && n.enrolled_as !== n.hostname && <div className="small">enrolled as {n.enrolled_as}</div>}
                     <HostId n={n} /></td>
+                  <td><NodeVersionText v={n.version} /></td>
                   <td>{n.ips.join(', ') || '—'}</td>
                   <td className={stale(n.last_seen) ? 'warn' : ''}><Ago value={n.last_seen} />
                     {stale(n.last_seen) && <div className="small">not polling</div>}</td>
@@ -54,6 +56,8 @@ export default function FleetPage() {
         {nodes.pager}
       </Section>
 
+      <AddNodeSection />
+
       {rem.data && !rem.data.enabled && (
         <Section title="Remediation">
           <p className="muted small">{rem.data.reason}</p>
@@ -61,8 +65,9 @@ export default function FleetPage() {
       )}
       {rem.data?.enabled && (
         <Section title="Remediation">
-          <p className="muted small">Analysts with the Elastic role <span className="mono">{rem.data.role}</span> (or superusers) can contain
-            or release a host, block an IP address, kill a process or disable a service from a node's Remediate page.
+          <p className="muted small">Analysts with the Elastic role <span className="mono">{rem.data.role}</span> (or superusers) can act on a
+            host from its Remediate page: contain it, block addresses or domains, stop processes, quarantine files, and disable
+            accounts, keys, services, tasks and autoruns, each with an undo.
             {!rem.data.can_remediate && ' Your account does not have that role.'}</p>
           <RemediationHistory rows={rem.data.history} showNode actions={rem.data.actions}
                               nodeActions={(uid) => rem.data?.nodes.find((x) => x.node_uid === uid)?.actions || []} />

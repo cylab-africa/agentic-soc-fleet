@@ -54,7 +54,8 @@ Have ready:
 
 - the orchestrator's name or IP address, one its certificate lists (the
   orchestrator installer printed them);
-- the enrollment secret (on the orchestrator:
+- the enrollment secret (in the SIEM AI Assistant, **AI Fleet > Add a Node**,
+  for administrators; or on the orchestrator:
   `sudo cat /etc/agentic-fleet/enrollment.secret`), passed over a trusted
   channel;
 - for a cloud model only, its API key.
@@ -92,10 +93,13 @@ as the orchestrator or capture the secret. A wrong secret stops enrollment
 before the node sends anything.
 
 Download the package for the node's operating system (`ubuntu-node.tgz`,
-`macos-node.tgz` or `windows-node.zip`) and `SHA256SUMS` from the
-[latest release](https://github.com/cylab-africa/agentic-soc-fleet/releases/latest), or copy them from
-`dist/v0.3-<commit>/` if you built them yourself, and check the hash before
-unpacking.
+`macos-node.tgz` or `windows-node.zip`) from the SIEM AI Assistant
+(**AI Fleet > Add a Node**, which lists each package's SHA-256 and the steps
+for its operating system); from the
+[latest release](https://github.com/cylab-africa/agentic-soc-fleet/releases/latest) with `SHA256SUMS`; or from
+`dist/v0.3-<commit>/` if you built them yourself. Check the hash before
+unpacking. The assistant offers the packages that came with the
+orchestrator's own install bundle, so nodes get the same version.
 
 ## The installer's questions
 

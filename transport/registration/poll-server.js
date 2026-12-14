@@ -58,7 +58,7 @@ app.post('/poll', (req, res) => {
   const uid = findBindingByFingerprint(db, norm(peer.fingerprint256));
   if (!uid) return res.status(403).json({ error: 'certificate not bound to a known node (re-enroll)' });
 
-  const { ips, macs, ack, hostname: reportedName, host_id, installs } = req.body || {};
+  const { ips, macs, ack, hostname: reportedName, host_id, installs, version } = req.body || {};
   const now = new Date().toISOString();
   // Authoritative current IP set (DHCP-safe); merge any new MACs; follow a
   // rename; adopt the machine ID of a node enrolled before nodes sent one.
@@ -69,6 +69,7 @@ app.post('/poll', (req, res) => {
     hostname: typeof reportedName === 'string' ? reportedName : undefined,
     host_id: typeof host_id === 'string' ? host_id : undefined,
     installs,
+    version,
   });
   if (changed.renamed) {
     ledgerAppend(db, { event: 'rename', node_uid: uid, data: changed.renamed });

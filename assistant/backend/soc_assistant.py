@@ -147,6 +147,12 @@ class Config:
         # Two-factor sign-in (totp.py). On or off is an administrator's choice
         # in the Settings tab, kept in this file (default on).
         self.totp_file = e("ASSISTANT_TOTP_FILE", "/var/lib/agentic-fleet/assistant-2fa/totp.json")
+        # Node installer packages the orchestrator bundle carried, for download
+        # from the AI Fleet tab (root-owned, read-only to the assistant)
+        self.downloads_dir = e("ASSISTANT_DOWNLOADS_DIR", "/opt/soc-assistant/downloads")
+        # The secret nodes present to enroll (owned by the service account, which
+        # the assistant and the registration server run as)
+        self.enrollment_secret_file = e("FLEET_ENROLLMENT_SECRET_FILE", "/etc/agentic-fleet/enrollment.secret")
         # Chat (chat_worker.py)
         self.chat_python = e("CHAT_PYTHON", "/usr/bin/python3")
         self.chat_worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_worker.py")
@@ -629,6 +635,81 @@ def settings_enabled():
     if not os.access(req, os.W_OK | os.X_OK):
         return False, f"The assistant cannot write to {req}. Check its permissions."
     return True, None
+
+
+# ---------------------------------------------------------------- adding nodes
+# Node installer packages, downloadable by any signed-in analyst (they hold no
+# secrets; the enrollment secret is separate and administrators only).
+NODE_PACKAGES = {"ubuntu-node.tgz": "Linux", "macos-node.tgz": "macOS", "windows-node.zip": "Windows"}
+ENROLLMENT_SECRET_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{32,256}$")
+
+
+def node_downloads():
+    """The node packages this orchestrator can hand out, with their SHA-256
+    and the version they were built as."""
+    d = CFG.downloads_dir
+    sums = {}
+    try:
+        with open(os.path.join(d, "SHA256SUMS"), encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+                    sums[parts[1].lstrip("*")] = parts[0]
+    except OSError:
+        pass
+    out = []
+    for name, os_name in NODE_PACKAGES.items():
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            out.append({"name": name, "os": os_name, "size": os.path.getsize(p), "sha256": sums.get(name),
+                        "url": f"/api/downloads/{name}"})
+    version = None
+    try:
+        with open(os.path.join(d, "VERSION"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        v = re.sub(r"[^\w.+-]", "", lines[0]) if lines else ""
+        built = re.sub(r"[^\w :.-]", "", lines[1][6:]).strip() if len(lines) > 1 and lines[1].startswith("built ") else ""
+        version = (f"{v} (built {built})" if built else v) or None
+    except OSError:
+        pass
+    return {"packages": out, "version": version, "dir": d}
+
+
+def enrollment_view():
+    """The enrollment secret and when it last changed (administrators only)."""
+    path = CFG.enrollment_secret_file
+    try:
+        with open(path, encoding="utf-8") as fh:
+            secret = fh.read().strip()
+        changed = datetime.fromtimestamp(os.path.getmtime(path), timezone.utc)
+    except OSError as exc:
+        return {"available": False, "reason": f"The assistant cannot read {path} ({exc.strerror}).",
+                "secret": None, "changed_at": None, "file": path}
+    return {"available": True, "reason": None, "secret": secret, "changed_at": iso(changed), "file": path}
+
+
+def enrollment_change(s, body, ip):
+    """Administrators replace the enrollment secret: a new random one, or one
+    they enter. Nodes already enrolled are not affected; new ones need it."""
+    if not user_is_admin(s):
+        return None, (403, "Only an administrator (Elastic superuser) can change the enrollment secret.")
+    if body.get("generate") is True:
+        secret = secrets.token_hex(32)
+    else:
+        secret = str(body.get("secret") or "").strip()
+        if not ENROLLMENT_SECRET_RE.match(secret):
+            return None, (400, "Use 32 to 256 characters: letters, digits and . _ ~ + / = - (or generate one).")
+    path = CFG.enrollment_secret_file
+    try:
+        # Rewritten in place, so the file keeps its owner and mode 600
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(secret + "\n")
+    except OSError as exc:
+        return None, (503, f"The assistant cannot write {path} ({exc.strerror}). Re-run the orchestrator installer.")
+    log.warning("enrollment secret %s by %s from %s", "regenerated" if body.get("generate") is True else "replaced",
+                s.username, ip)
+    return enrollment_view(), None
 
 
 def installed_version():
@@ -1198,6 +1279,33 @@ def contain_allow():
     return _kv_file(CFG.remediation_env).get("CONTAIN_ALLOW", "")
 
 
+def _node_version(b):
+    """{version, built, source} for the code the node runs: what it reported on
+    its latest poll (source "poll"), or, for nodes installed before polls
+    carried it, the version of its last finished install or upgrade as its
+    installer recorded it (source "install"). None if neither is known."""
+    cols = b.keys()
+    if "node_version" in cols and b["node_version"]:
+        try:
+            v = json.loads(b["node_version"])
+        except ValueError:
+            v = None
+        if isinstance(v, dict) and v.get("version"):
+            return {"version": v["version"], "built": v.get("built"), "source": "poll"}
+    if "installs" in cols and b["installs"]:
+        try:
+            runs = json.loads(b["installs"])
+        except ValueError:
+            runs = []
+        for r in reversed(runs if isinstance(runs, list) else []):
+            if isinstance(r, dict) and r.get("action") in ("install", "upgrade"):
+                ver = r.get("version")
+                if r.get("finished") and isinstance(ver, str) and re.fullmatch(r"[\w.+-]{1,60}", ver):
+                    return {"version": ver, "built": None, "source": "install"}
+                break
+    return None
+
+
 def _exec_status(raw):
     try:
         st = json.loads(raw or "null")
@@ -1214,7 +1322,7 @@ def remediation_nodes():
         cols = b.keys()
         current = b["current_hostname"] if "current_hostname" in cols and b["current_hostname"] else b["hostname"]
         n = {"node_uid": b["node_uid"], "hostname": current, "enrolled_as": b["hostname"],
-             "last_seen": b["last_seen"],
+             "last_seen": b["last_seen"], "version": _node_version(b),
              "exec_status": _exec_status(b["exec_status"]) if "exec_status" in cols else None}
         n["actions"] = node_actions(n)
         n["platform"] = (n["exec_status"] or {}).get("platform")
@@ -1348,8 +1456,10 @@ def remediation_request(s, body, preview, ip):
         return None, (400, "Choose one of the available actions.")
     if op not in node["actions"]:
         if node["policy_version"] is None and op not in REMEDIATION_LEGACY_ACTIONS:
-            return None, (400, f"{node['hostname']} runs an older remediation executor that offers only containment. "
-                               "Re-run the node installer to upgrade it.")
+            ver = (node.get("version") or {}).get("version") or "a version older than v0.3.0"
+            return None, (400, f"{node['hostname']} runs {ver}, whose remediation executor has not reported its "
+                               "actions, so only containment is offered. Re-run the node installer to upgrade it, "
+                               "and check that its executor is running.")
         return None, (400, f"{node['hostname']} does not run {op} (not available on its platform).")
     spec = (remediation_policy().get("ops") or {}).get(op, {})
     args = {}
@@ -1708,7 +1818,7 @@ def fleet_overview():
                           "host_id": ident["host_id"], "host_id_reported": ident["host_id_reported"],
                           "ips": json.loads(b["ips"] or "[]"), "macs": json.loads(b["macs"] or "[]"),
                           "registered_at": b["registered_at"], "last_seen": b["last_seen"],
-                          "queued": q["n"], "waiting": q["waiting"] or 0,
+                          "version": _node_version(b), "queued": q["n"], "waiting": q["waiting"] or 0,
                           "in_progress": q["delivered"] or 0, "oldest_queued": q["oldest"],
                           "exec_status": _exec_status(b["exec_status"]) if "exec_status" in cols else None})
         expired = [dict(r) for r in con.execute(
@@ -2283,6 +2393,31 @@ class Handler(BaseHTTPRequestHandler):
     def error(self, status, message):
         self.send_json(status, {"error": message})
 
+    def send_download(self, s, name):
+        """A node installer package, as an attachment."""
+        if name not in NODE_PACKAGES:
+            return self.error(404, "Not found.")
+        path = os.path.join(CFG.downloads_dir, name)
+        try:
+            size = os.path.getsize(path)
+            fh = open(path, "rb")
+        except OSError:
+            return self.error(404, "This orchestrator has no such package. Re-run the orchestrator installer from a release bundle.")
+        with fh:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip" if name.endswith(".zip") else "application/gzip")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.end_headers()
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        log.info("node package %s downloaded by %s from %s", name, s.username, self.client_address[0])
+
     def body_json(self, limit=8192):
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > limit:
@@ -2329,7 +2464,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_chat_post(path)
         if path == "/api/settings":
             return self.api_settings_post()
-        if path.startswith(("/api/notes", "/api/directives", "/api/remediation")) or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path) \
+        if path.startswith(("/api/notes", "/api/directives", "/api/remediation", "/api/fleet/enrollment")) \
+                or re.fullmatch(r"/api/cases/[^/]+/(comment|close)", path) \
                 or re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
             return self.api_writes_post(path)
         return self.error(404, "Not found.")
@@ -2482,6 +2618,8 @@ class Handler(BaseHTTPRequestHandler):
                 res, err = remediation_request(s, b, path.endswith("/preview"), ip)
             elif path == "/api/remediation/settings":
                 res, err = remediation_settings_change(s, b, ip)
+            elif path == "/api/fleet/enrollment":
+                res, err = enrollment_change(s, b, ip)
             elif re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
                 tid = urllib.parse.unquote(path.split("/")[3])
                 if not TASK_RE.match(tid):
@@ -2577,6 +2715,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(401, "Sign in first.")
         arg = lambda k, d="": (q.get(k) or [d])[0]
         try:
+            if path == "/api/downloads":
+                return self.send_json(200, node_downloads())
+            m = re.fullmatch(r"/api/downloads/([A-Za-z0-9._-]+)", path)
+            if m:
+                return self.send_download(s, m.group(1))
+            if path == "/api/fleet/enrollment":
+                if not user_is_admin(s):
+                    return self.error(403, "Only an administrator (Elastic superuser) can see the enrollment secret.")
+                log.info("enrollment secret shown to %s from %s", s.username, self.client_address[0])
+                return self.send_json(200, enrollment_view())
             if path == "/api/mfa/admin":
                 if not user_is_admin(s):
                     return self.error(403, "Only an administrator (Elastic superuser) can manage two-factor sign-in.")

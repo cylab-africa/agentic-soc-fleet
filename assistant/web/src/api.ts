@@ -45,6 +45,8 @@ export interface FleetNode {
   registered_at: string | null; last_seen: string | null;
   queued: number; waiting: number; in_progress: number; oldest_queued: string | null;
   exec_status?: ExecStatus | null;
+  // The version of the code the node runs (its latest poll); null before v0.3.0
+  version?: NodeVersion | null;
 }
 export interface LedgerRow { seq: number; ts: string; event: string; node_uid: string | null; task_id: string | null; data: string | null }
 export interface FleetNetwork {
@@ -149,6 +151,7 @@ export interface QueueView { entries: QueueEntry[]; recent?: QueueEntry[]; updat
 export interface DirectivePreview { ok: true; node: string; node_uid: string; last_seen: string | null; task_id_example: string; ttl_hours: number; case_id: string | null; directive: string }
 export interface DirectiveResult { ok: true; task_id: string; node: string; expires_at: string; depth: number; case_id: string | null }
 
+export interface NodeVersion { version: string; built: string | null; source?: 'poll' | 'install' }
 export interface ExecStatus { live?: boolean; contained?: boolean; contained_since?: string | null; confirmed?: boolean;
                               auto_released_at?: string | null; released_at?: string | null; updated_at?: string | null;
                               policy_version?: number; platform?: string; actions?: string[];
@@ -158,7 +161,7 @@ export interface RemediationAction { op: string; describe: string; args: Remedia
                                      undo?: string | null; platforms?: string[]; preview?: Record<string, string[]>; is_undo?: boolean }
 export interface RemediationNode { node_uid: string; hostname: string; enrolled_as: string; last_seen: string | null; exec_status: ExecStatus | null;
                                    actions?: string[]; platform?: string | null; policy_version?: number | null;
-                                   effective_live?: boolean | null }
+                                   effective_live?: boolean | null; version?: NodeVersion | null }
 export interface RemediationFleet { enabled?: boolean; live: boolean; changed_by: string | null; changed_at: string | null }
 export interface RemediationSettings extends RemediationFleet {
   available: boolean; reason: string | null; enabled: boolean; nodes_pinned: number; nodes_older: number;

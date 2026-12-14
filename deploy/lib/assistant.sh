@@ -243,6 +243,16 @@ assistant_install() {
     "$REPO_ROOT/siem-investigator/note_scope.py" "$ASSISTANT_DIR/backend/"
   if [ -f "$REPO_ROOT/VERSION" ]; then sudo install -o root -g root -m 644 "$REPO_ROOT/VERSION" "$ASSISTANT_DIR/VERSION"
   else sudo rm -f "$ASSISTANT_DIR/VERSION"; fi
+  # Node installer packages from this bundle, downloadable from the AI Fleet
+  # tab (root-owned; the assistant only reads them)
+  if [ -d "$REPO_ROOT/node-packages" ]; then
+    sudo rm -rf "$ASSISTANT_DIR/downloads.new" && sudo cp -r "$REPO_ROOT/node-packages" "$ASSISTANT_DIR/downloads.new"
+    sudo chown -R root:root "$ASSISTANT_DIR/downloads.new" && sudo chmod -R a+rX,go-w "$ASSISTANT_DIR/downloads.new"
+    sudo rm -rf "$ASSISTANT_DIR/downloads" && sudo mv "$ASSISTANT_DIR/downloads.new" "$ASSISTANT_DIR/downloads"
+    info "Node packages for download from the AI Fleet tab: $(ls "$ASSISTANT_DIR/downloads" | grep -E '\.(tgz|zip)$' | tr '\n' ' ')"
+  else
+    info "No node packages in this bundle (a repository copy): the AI Fleet tab offers none for download"
+  fi
   sudo rm -rf "$ASSISTANT_DIR/web.new" && sudo cp -r "$dist" "$ASSISTANT_DIR/web.new"
   sudo chown -R root:root "$ASSISTANT_DIR/web.new" && sudo chmod -R a+rX,go-w "$ASSISTANT_DIR/web.new"
   sudo rm -rf "$ASSISTANT_DIR/web" && sudo mv "$ASSISTANT_DIR/web.new" "$ASSISTANT_DIR/web"
@@ -380,7 +390,8 @@ ExecStart=$(command -v python3) $ASSISTANT_DIR/backend/soc_assistant.py
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/agentic-fleet/state $RUNS_DIR $SETTINGS_DIR $TOTP_DIR -/var/lib/agentic-fleet/remediation
+# The enrollment secret: administrators can show and replace it (AI Fleet tab)
+ReadWritePaths=/var/lib/agentic-fleet/state $RUNS_DIR $SETTINGS_DIR $TOTP_DIR -/var/lib/agentic-fleet/remediation -/etc/agentic-fleet/enrollment.secret
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes

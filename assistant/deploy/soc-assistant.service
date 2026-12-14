@@ -18,7 +18,7 @@ Restart=on-failure
 # read fleet.db in WAL mode.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/agentic-fleet/state /var/lib/agentic-fleet/assistant-runs /var/lib/agentic-fleet/assistant-settings /var/lib/agentic-fleet/assistant-2fa
+ReadWritePaths=/var/lib/agentic-fleet/state /var/lib/agentic-fleet/assistant-runs /var/lib/agentic-fleet/assistant-settings /var/lib/agentic-fleet/assistant-2fa -/var/lib/agentic-fleet/remediation -/etc/agentic-fleet/enrollment.secret
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes

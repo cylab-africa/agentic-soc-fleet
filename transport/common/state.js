@@ -73,6 +73,8 @@ function migrateQueue(db) {
 //   current_hostname  the name the node reported on its latest poll
 //   names             every name the node has had (JSON list), enrolled first
 //   installs          the node's last installer runs, as it reports them (JSON list)
+//   node_version      the version of the code the node runs, from its latest poll
+//                     (JSON: {version, built})
 function migrateBindings(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(bindings)').all().map(c => c.name));
   if (!cols.has('host_id'))          db.exec('ALTER TABLE bindings ADD COLUMN host_id TEXT');
@@ -80,6 +82,7 @@ function migrateBindings(db) {
   if (!cols.has('current_hostname')) db.exec('ALTER TABLE bindings ADD COLUMN current_hostname TEXT');
   if (!cols.has('names'))            db.exec('ALTER TABLE bindings ADD COLUMN names TEXT');
   if (!cols.has('installs'))         db.exec('ALTER TABLE bindings ADD COLUMN installs TEXT');
+  if (!cols.has('node_version'))     db.exec('ALTER TABLE bindings ADD COLUMN node_version TEXT');
   // The node's remediation executor as its poll client last reported it (JSON:
   // live, contained, contained_since, confirmed, auto_released_at, ...)
   if (!cols.has('exec_status'))      db.exec('ALTER TABLE bindings ADD COLUMN exec_status TEXT');
@@ -295,7 +298,15 @@ function cleanInstalls(list) {
 //   { host_id_mismatch: {pinned, reported} }  a different machine ID than the
 //                                 pinned one, first time it is seen (NOT adopted)
 //   { installs: [...] }           installer runs the node had not reported before
-export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id, installs }) {
+// {version, built} as a node reports it (its VERSION file), or null
+export function cleanVersion(v) {
+  if (!v || typeof v !== 'object') return null;
+  const version = typeof v.version === 'string' && /^[\w.+-]{1,60}$/.test(v.version) ? v.version : null;
+  const built = typeof v.built === 'string' && /^[\w :.-]{1,40}$/.test(v.built) ? v.built : null;
+  return version ? { version, built } : null;
+}
+
+export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id, installs, version }) {
   const cur = db.prepare('SELECT * FROM bindings WHERE node_uid=?').get(uid);
   if (!cur) return {};
   const out = {};
@@ -321,6 +332,9 @@ export function touchBinding(db, uid, { ips, macs, last_seen, hostname, host_id,
               host_id=?, host_id_reported=? WHERE node_uid=?`)
     .run(JSON.stringify(ips || []), JSON.stringify(mergedMacs), last_seen, current,
          JSON.stringify(names), pinned, reported, uid);
+  const ver = cleanVersion(version);
+  if (ver && JSON.stringify(ver) !== cur.node_version)
+    db.prepare('UPDATE bindings SET node_version=? WHERE node_uid=?').run(JSON.stringify(ver), uid);
   const runs = cleanInstalls(installs);
   if (runs.length) {
     let before = [];
@@ -550,6 +564,15 @@ export function setExecStatus(db, uid, status) {
   const keep = {};
   for (const k of ['live', 'contained', 'contained_since', 'confirmed', 'auto_released_at', 'released_at', 'updated_at'])
     if (k in status) keep[k] = status[k];
+  // What the executor runs (policy version 3 and later), each checked: the
+  // SIEM AI Assistant offers a node only the actions it reports
+  if (status.disabled === true) keep.disabled = true;
+  if (Number.isInteger(status.policy_version) && status.policy_version >= 1 && status.policy_version <= 99)
+    keep.policy_version = status.policy_version;
+  if (['linux', 'darwin', 'win32'].includes(status.platform)) keep.platform = status.platform;
+  if (['orchestrator', 'dry-run'].includes(status.exec_mode)) keep.exec_mode = status.exec_mode;
+  if (Array.isArray(status.actions))
+    keep.actions = [...new Set(status.actions.filter(a => typeof a === 'string' && /^[a-z_]{1,40}$/.test(a)))].slice(0, 64);
   const prev = db.prepare('SELECT exec_status FROM bindings WHERE node_uid=?').get(uid);
   const was = prev && prev.exec_status ? JSON.parse(prev.exec_status) : {};
   if (keep.auto_released_at && keep.auto_released_at !== was.auto_released_at)

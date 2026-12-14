@@ -510,7 +510,9 @@ fleet_install_code() {
   log "Installing the orchestrator code in $V02_DIR"
   fleet_data_dirs
   mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec"
-  cp "$T/common/"{launcher,state,mcp-pin}.js "$V02_DIR/common/"
+  # Every shared module: the services import them (a missing one stops a service
+  # at start-up; transport/tests/install-sets.test.mjs checks the lists below)
+  cp "$T/common/"*.js "$V02_DIR/common/"
   cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check,remediate-enqueue}.js "$V02_DIR/registration/"
   cp "$T/case-dispatch/"{case-dispatch,elastic-setup,dashboard-setup}.js "$V02_DIR/case-dispatch/"
   cp "$T/node/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
@@ -951,10 +953,19 @@ fleet_restart_services() {
   sudo systemctl daemon-reload
   sudo systemctl enable agentic-fleet-report-sink agentic-fleet-registration agentic-fleet-poll >/dev/null
   sudo systemctl restart agentic-fleet-report-sink agentic-fleet-registration agentic-fleet-poll
-  sleep 2
-  local u
+  # A service that fails at start-up restarts in a loop and can look active for
+  # a moment: wait, then require it active with no restarts since this start
+  sleep 5
+  local u n
   for u in agentic-fleet-report-sink agentic-fleet-registration agentic-fleet-poll; do
-    systemctl is-active --quiet "$u" && info "$u active" || warn "$u not active — check: journalctl -u $u -n 30"
+    n="$(systemctl show -p NRestarts --value "$u" 2>/dev/null || echo 0)"
+    if systemctl is-active --quiet "$u" && [ "${n:-0}" = 0 ]; then
+      info "$u active"
+    else
+      warn "$u is NOT running (restarted ${n:-?} times). Nodes cannot enroll, poll or report until it is fixed. Its last messages:"
+      sudo journalctl -u "$u" -n 8 --no-pager -o cat 2>/dev/null | sed 's/^/      /' || true
+      FLEET_SERVICES_FAILED="${FLEET_SERVICES_FAILED:-} $u"
+    fi
   done
 }
 

@@ -53,6 +53,18 @@ const MAX_CONCURRENT = Math.max(1, Number(process.env.POLL_MAX_CONCURRENT || 1))
 const STALE_MS  = Number(process.env.POLL_STALE_NOTICE_MS || 900000);       // 15 min: tell the agent it is late
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPORT_CLIENT = path.join(__dirname, 'report-client.js');
+// The version of the code this client runs (the installer's VERSION file:
+// line 1 the version, line 2 "built ..."), reported on every poll
+export function codeVersion(file = path.join(__dirname, 'VERSION')) {
+  try {
+    const [v, b] = fs.readFileSync(file, 'utf8').split('\n');
+    const version = (v || '').trim();
+    if (!/^[\w.+-]{1,60}$/.test(version)) return null;
+    const built = (b || '').replace(/^built /, '').trim();
+    return { version, built: /^[\w :.-]{1,40}$/.test(built) ? built : null };
+  } catch { return null; }
+}
+const CODE_VERSION = codeVersion();
 const LOOP = path.join(__dirname, 'investigate-node.js');
 // The local remediation executor (agentic-fleet-exec). Remediations the poll
 // server delivers carry an approval the orchestrator minted for an authorized
@@ -265,6 +277,7 @@ function pollOnce() {
     // by host_id (the SIEM's host.id) before names
     const body = JSON.stringify({ ips, macs, hostname: currentHostname(), host_id: machineId(), ack: acked, slots,
                                   installs: installTimes(), remediation_results: results,
+                                  ...(CODE_VERSION ? { version: CODE_VERSION } : {}),
                                   ...(execStatus ? { exec_status: execStatus } : {}) });
     const u = new URL(URL_);
     const opts = {

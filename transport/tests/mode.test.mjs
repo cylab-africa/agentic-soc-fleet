@@ -102,6 +102,34 @@ test('remediation turned off in the Settings tab: settings read the same in ever
   assert.deepEqual(readSettings(f), { enabled: true, live: false }, 'unreadable: on and dry-run');
 });
 
+test('fleet state keeps what the executor reports, and the node version', async () => {
+  const S = await import(`${T}/common/state.js`);
+  const db = S.openState(path.join(tmp(), 'fleet.db'));
+  S.upsertBinding(db, 'n1', { hostname: 'web01', ips: [], macs: [], cert_fingerprint: 'x', registered_at: new Date().toISOString(), last_seen: null });
+  // What a policy version 3 executor reports survives, checked; junk does not
+  S.setExecStatus(db, 'n1', { live: false, contained: false, policy_version: 3, platform: 'darwin', exec_mode: 'orchestrator',
+                              actions: ['contain_host', 'block_ip', 'bad op!', 42], secret: 'no' });
+  let st = JSON.parse(db.prepare('SELECT exec_status FROM bindings WHERE node_uid=?').get('n1').exec_status);
+  assert.deepEqual(st, { live: false, contained: false, policy_version: 3, platform: 'darwin', exec_mode: 'orchestrator',
+                         actions: ['contain_host', 'block_ip'] });
+  S.setExecStatus(db, 'n1', { policy_version: '3', platform: 'beos', exec_mode: 'live' });
+  st = JSON.parse(db.prepare('SELECT exec_status FROM bindings WHERE node_uid=?').get('n1').exec_status);
+  assert.deepEqual(st, {}, 'ill-typed values are dropped');
+  // The version a poll reports
+  S.touchBinding(db, 'n1', { last_seen: new Date().toISOString(), version: { version: 'v0.3-b1248aa', built: '2026-12-14 10:45 UTC' } });
+  assert.deepEqual(JSON.parse(db.prepare('SELECT node_version FROM bindings WHERE node_uid=?').get('n1').node_version),
+                   { version: 'v0.3-b1248aa', built: '2026-12-14 10:45 UTC' });
+  S.touchBinding(db, 'n1', { last_seen: new Date().toISOString(), version: { version: 'v0.3; rm -rf /' } });
+  assert.equal(JSON.parse(db.prepare('SELECT node_version FROM bindings WHERE node_uid=?').get('n1').node_version).version,
+               'v0.3-b1248aa', 'a bad version is ignored');
+  // The poll client reads its own VERSION file
+  const { codeVersion } = await import(`${T}/node/poll-client.js`);
+  const f = path.join(tmp(), 'VERSION');
+  fs.writeFileSync(f, 'v0.3-b1248aa\nbuilt 2026-12-14 10:45 UTC\n');
+  assert.deepEqual(codeVersion(f), { version: 'v0.3-b1248aa', built: '2026-12-14 10:45 UTC' });
+  assert.equal(codeVersion(path.join(tmp(), 'none')), null);
+});
+
 test('status: a host that follows the orchestrator never reports itself live', async () => {
   const C = await import(`${T}/node/contain.js`);
   const d = tmp();

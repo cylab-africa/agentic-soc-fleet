@@ -453,6 +453,6 @@ dashboards, with optional MITRE ATT&CK mapping. Off by default; see
 | Secret | How |
 |---|---|
 | Report-ingest token | Delete `/etc/agentic-fleet/mcp-tls/report-ingest.token` and re-run the orchestrator installer (it generates a new one), then re-run each node installer with `--reenroll` (`-Reenroll`): enrollment brings the new token |
-| Enrollment secret | Delete `/etc/agentic-fleet/enrollment.secret` and re-run the orchestrator installer (it creates a new one), or write a new value into it and `sudo systemctl restart agentic-fleet-registration`; enrolled nodes are unaffected |
+| Enrollment secret | In the SIEM AI Assistant, **AI Fleet > Add a Node > Show the enrollment secret**, then **Generate a new one** or **Set one…** (administrators). It applies to the next enrollment with no restart, and each view and change is logged. Or write a new value into `/etc/agentic-fleet/enrollment.secret`. Enrolled nodes are unaffected |
 | Node key and certificate | Re-run the node installer with `--reenroll` (`-Reenroll`) |
 | Remediation key | Re-run the node installer with `--reenroll` (`-Reenroll`): the node generates a new key and registers it, replacing `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key` |

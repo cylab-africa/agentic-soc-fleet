@@ -126,7 +126,8 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(nodes["n-old"]["actions"], ["contain_host", "release_host"])
         res, err = self.ask("disable_local_account", {"user": "mallory"}, node="n-old")
         self.assertIsNone(res)
-        self.assertIn("older remediation executor", err[1])
+        self.assertIn("a version older than v0.3.0", err[1])
+        self.assertIsNone(nodes["n-old"]["version"])
         res, err = self.ask("disable_launch_item", {"label": "com.evil.agent"})
         self.assertIsNone(res)
 

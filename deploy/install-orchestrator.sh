@@ -456,6 +456,10 @@ fi
 
 record_run "$RUN_ACTION" finished
 echo
+if [ -n "${FLEET_SERVICES_FAILED:-}" ]; then
+  warn "Installed, but these fleet services are NOT running:${FLEET_SERVICES_FAILED}. Nodes cannot enroll, poll or
+    report until they are. See their messages above, or: journalctl -u <service> -n 30"
+fi
 log "Orchestrator install complete (AI investigator + fleet dispatch)."
 SANS="$(openssl x509 -in /etc/agentic-fleet/mcp-tls/orchestrator.crt -noout -ext subjectAltName 2>/dev/null \
         | tr ',' '\n' | sed -n 's/^ *\(DNS\|IP Address\):\(.*\)$/\2/p' | paste -sd ' ' - || true)"
@@ -463,7 +467,9 @@ cat <<EOF
 Next:
   - Each node installer needs only two things: this orchestrator's name or address
     (one of: ${SANS:-see /etc/agentic-fleet/mcp-tls/orchestrator.crt}) and the enrollment
-    secret (sudo cat /etc/agentic-fleet/enrollment.secret; pass it over a trusted channel).
+    secret (SIEM AI Assistant > AI Fleet > Add a Node, as an administrator, or
+    sudo cat /etc/agentic-fleet/enrollment.secret; pass it over a trusted channel).
+    The node packages can be downloaded there too.
     Enrollment gives the node the fleet CA, its certificate, the report-ingest token and
     the model defaults, and registers the node's remediation key here.
   - Model offered to nodes: this orchestrator's (/etc/agentic-fleet/node-model.env). Each

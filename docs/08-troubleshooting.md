@@ -165,6 +165,13 @@ not override these. Common refusals:
 | `no audit baseline was captured at install` | `restore_audit_policy` has nothing to restore | Re-run the node installer (with auditd installed on Linux) to capture one |
 | `not available on …` (`dry-run(no-map)`) | The action does not exist on that platform | See the table in [07-operations.md](07-operations.md#actions) |
 
+**"…has not reported its actions, so only containment is offered".** The
+AI Fleet tab's Version column shows what the node runs. If it is older than
+v0.3.0, re-run the node installer. If it is current, check that its executor
+is running (Linux: `systemctl status agentic-fleet-exec`; macOS:
+`/Library/Logs/agentic-fleet/exec.log`; Windows: the "Agentic Fleet Exec"
+task) and wait for the next poll.
+
 **A result says `no-change`.** The host was already in the requested state (for
 example, the account was already disabled). Nothing ran, and there is no
 evidence record to undo.

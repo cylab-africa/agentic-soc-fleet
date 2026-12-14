@@ -42,6 +42,14 @@ $deadlineMs = [double]$cfg.report_deadline_min * 60000
 $staleMs = [double]$cfg.stale_notice_min * 60000
 $maxConcurrent = [math]::Max(1, [int]$cfg.max_concurrent)
 $loopScript = Join-Path $PSScriptRoot 'investigate-node.ps1'
+# The version of the code this client runs (VERSION: line 1 the version, line 2
+# "built ..."), reported on every poll
+$script:CodeVersion = $null
+$verLines = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -TotalCount 2 -ErrorAction SilentlyContinue)
+if ($verLines.Count -and ([string]$verLines[0]).Trim() -match '^[\w.+-]{1,60}$') {
+  $built = if ($verLines.Count -gt 1) { (([string]$verLines[1]) -replace '^built ', '').Trim() } else { '' }
+  $script:CodeVersion = [ordered]@{ version = ([string]$verLines[0]).Trim(); built = $(if ($built -match '^[\w :.-]{1,40}$') { $built } else { $null }) }
+}
 $psExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 foreach ($d in @($paths.Spool, $paths.Logs)) {
   if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
@@ -267,6 +275,7 @@ function Invoke-Poll {
   $fields = [ordered]@{ ips = $net.ips; macs = $net.macs; hostname = (Get-FleetHostName)
                         host_id = (Get-FleetHostId); ack = $acked; slots = $slots; remediation_results = $results
                         installs = (Get-FleetInstallTimes) }
+  if ($script:CodeVersion) { $fields['version'] = $script:CodeVersion }
   if ($remediationOn) { $es = Read-ExecStatus } else { $es = [ordered]@{ disabled = $true } }
   if ($es) { $fields['exec_status'] = $es }
   $body = ConvertTo-FleetJson $fields

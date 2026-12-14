@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ApiError, post, type ExecStatus, type RemediationAction, type RemediationArg, type RemediationPreview,
+import { ApiError, post, type ExecStatus, type NodeVersion, type RemediationAction, type RemediationArg, type RemediationPreview,
          type RemediationRecord, type RemediationResult, type RemediationSettings, type RemediationView } from '../api';
 import { Ago, ErrorBox, Loading, Section, Time, useApi } from '../ui';
 
@@ -46,6 +46,15 @@ const TYPE_HINTS: Record<string, string> = {
   evidence: 'rem-…',
 };
 const FINISHED = ['executed', 'partial'];
+
+// The version of the code a node runs, as it reports it on each poll
+export function NodeVersionText({ v }: { v: NodeVersion | null | undefined }) {
+  if (!v) return <span className="small muted" title="The node has not reported a version (code older than v0.3.0)">not reported</span>;
+  const title = v.source === 'install'
+    ? 'From the node\'s last finished install or upgrade (its poll client reports its version from v0.3.1 on)'
+    : v.built ? `Reported by the node; built ${v.built}` : 'Reported by the node';
+  return <span className="mono small" title={title}>{v.version}</span>;
+}
 
 // The executor's effective mode: live or dry-run for a host that follows the
 // orchestrator (the fleet setting), or dry-run pinned on the host
@@ -264,7 +273,8 @@ export default function RemediatePage({ node, caseId, undo }: { node: string; ca
           addition to your usual roles (superusers need none).</div>}
         {v.enabled && !n && <div className="error" role="alert">No enrolled node {node}.</div>}
         {n && (
-          <p>Executor: <ExecBadges st={n.exec_status} live={n.effective_live} /> <span className="muted small">· last poll <Ago value={n.last_seen} /></span></p>
+          <p>Executor: <ExecBadges st={n.exec_status} live={n.effective_live} /> <span className="muted small">· version </span>
+            <NodeVersionText v={n.version} /> <span className="muted small">· last poll <Ago value={n.last_seen} /></span></p>
         )}
         <p className="muted small">The node fetches the request on its next poll (every 5 minutes by default) and reports the result
           on the poll after that. The orchestrator approves exactly the action you preview, once; the node's executor checks
@@ -280,8 +290,9 @@ export default function RemediatePage({ node, caseId, undo }: { node: string; ca
           </div>
         ) : !preview ? (
           <>
-            {older && <p className="warn small">This node runs an older remediation executor, which offers only containment.
-              Re-run the node installer to upgrade it to the full catalogue.</p>}
+            {older && <p className="warn small">This node's remediation executor has not reported its actions
+              ({n?.version ? `the node runs ${n.version.version}` : 'the node runs code older than v0.3.0'}), so only containment is
+              offered. Re-run the node installer to upgrade it, and check that its executor is running.</p>}
             <div className="action-groups">
               {groups.map(([c, acts]) => (
                 <fieldset className="action-group" key={c}>

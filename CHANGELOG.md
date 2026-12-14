@@ -10,10 +10,49 @@ follow semantic versioning.
 - **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08, `v0.2.9` 2026-12-10, `v0.2.10` 2026-12-11) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
-- **v0.3 line** (tagged `v0.3.0` 2026-12-14) — adds governed remediation from
+- **v0.3 line** (tagged `v0.3.0` and `v0.3.1` 2026-12-14) — adds governed remediation from
   the SIEM AI Assistant: host containment and a catalogue of host actions
   with recorded undo, single-use approvals, and fleet-wide on/off and
   live/dry-run settings; two-factor sign-in for the assistant.
+
+## [v0.3.1] — 2026-12-14
+
+### Fixed
+- **Nodes could not poll after an orchestrator upgrade to v0.3.0.**
+  The orchestrator installer copied the shared modules from a fixed list that
+  missed `common/remediation-settings.js`, so the poll server and the
+  remediation queueing service stopped at start-up: no node could poll,
+  report or receive work. The installer now copies every shared module, and a
+  new test (`transport/tests/install-sets.test.mjs`) checks that everything
+  the installers and bundles install has its imports installed too.
+- **Failed fleet services are hard to miss:** the installer waits for the
+  report sink, registration and poll services, treats one that keeps
+  restarting as failed, prints its last messages, and repeats the warning at
+  the end of the install.
+- **Nodes offered only containment:** the orchestrator kept only the older
+  fields of each node's executor status and dropped what policy version 3
+  executors report (policy version, platform, execution mode, actions). Every
+  upgraded node therefore looked like an older executor in the SIEM AI
+  Assistant. The fields are now kept, each checked. Nodes need no change: the
+  next poll after the orchestrator upgrade brings them in.
+
+### Added
+- **Add a Node (AI Fleet tab):** download the Linux, macOS and Windows node
+  packages from the SIEM AI Assistant, with each package's SHA-256 and the
+  install steps for its operating system. The orchestrator's install bundle
+  now carries the node packages (`node-packages/`), and the installer puts
+  them in `/opt/soc-assistant/downloads`, so nodes get the orchestrator's own
+  version. Any signed-in analyst can download them; they hold no secrets.
+- **Enrollment secret in the assistant:** administrators (Elastic
+  superusers) can show the enrollment secret, generate a new one, or set
+  their own (32 to 256 characters). The registration server reads the
+  current secret at each enrollment, so a change needs no restart. Nodes
+  already enrolled are unaffected. Each view and change is logged.
+- **Node versions on the AI Fleet tab:** each node reports the version and
+  build of the code it runs on every poll; the Nodes table has a Version
+  column, and the Remediate page shows it. Nodes installed before this
+  report the version of their last finished install or upgrade instead, so
+  no node needs reinstalling for it.
 
 ## [v0.3.0] — 2026-12-14
 

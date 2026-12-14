@@ -81,7 +81,23 @@ const SERVER_CERT = fs.readFileSync(path.join(TLS_DIR, 'orchestrator.crt'));
 const SERVER_KEY  = fs.readFileSync(path.join(TLS_DIR, 'orchestrator.key'));
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
-const hmac = (msg) => crypto.createHmac('sha256', SECRET).update(msg).digest('hex');
+// Administrators can replace the secret in the SIEM AI Assistant: re-read it
+// (at most once a second), so a new one applies to the next enrollment without
+// a restart. A missing, unreadable or too-short file keeps the last good one.
+let secretAt = Date.now();
+function currentSecret(file = process.env.REG_ENROLLMENT_SECRET_FILE, now = Date.now()) {
+  if (!file || now - secretAt < 1000) return SECRET;
+  secretAt = now;
+  try {
+    const s = fs.readFileSync(file, 'utf8').trim();
+    if (s.length >= 32) {
+      if (s !== SECRET) console.log('enrollment secret changed: new enrollments need the new one');
+      SECRET = s;
+    } else console.error('the enrollment secret file holds fewer than 32 characters; keeping the previous secret');
+  } catch (e) { console.error(`enrollment secret unreadable (${e.message}); keeping the previous secret`); }
+  return SECRET;
+}
+const hmac = (msg) => crypto.createHmac('sha256', currentSecret()).update(msg).digest('hex');
 const normFp = (fp) => String(fp || '').replace(/:/g, '').toLowerCase();
 
 function hexEquals(a, b) {

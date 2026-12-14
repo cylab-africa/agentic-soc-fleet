@@ -5,7 +5,7 @@
 | Secret | Where it lives | Who needs it |
 |---|---|---|
 | Fleet CA key | `/etc/agentic-fleet/ca/` on the orchestrator | Nobody else; it never leaves the orchestrator |
-| Enrollment secret | `/etc/agentic-fleet/enrollment.secret` | Node installers, once, at enrollment |
+| Enrollment secret | `/etc/agentic-fleet/enrollment.secret` (the service account, mode 600) | Node installers, once, at enrollment; the registration server; administrators in the SIEM AI Assistant (shown and changed on request, logged) |
 | Report-ingest token | `/etc/agentic-fleet/mcp-tls/report-ingest.token`; each node's secrets | Every node, to submit reports; sent to the node at enrollment |
 | Remediation keys | `/etc/agentic-fleet/exec-keys/<node>.key` (root only); the node's executor key | One per node; generated on the node at enrollment and registered with the orchestrator; the minting tool and that node's executor |
 | Node private key | Linux and macOS: root-only file; Windows: non-exportable machine key container | That node only |

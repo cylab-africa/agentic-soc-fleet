@@ -68,7 +68,7 @@ cp -r "$WORK/assistant/web/dist" "$I/assistant/web/dist"
 printf '%s\nbuilt %s\n' "$LINE-$SHA" "$BUILT" > "$I/VERSION"
 find "$I" -name node_modules -prune -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$I/deploy/"*.sh "$I/deploy/agentic-fleet-firewall" "$I/siem-investigator/install.sh"
-mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
+# (packed after the node bundles, which it carries for download from the assistant)
 
 # --- Ubuntu (Linux) node ---
 # Every Node.js file a Linux or macOS node runs, from transport/node/, flat
@@ -110,6 +110,14 @@ fi
 # zip adds to an existing archive, so start a new one (no stale files from an earlier build)
 rm -f "$DEST/windows-node.zip"
 ( cd "$N" && zip -qrX "$DEST/windows-node.zip" . )
+
+# The orchestrator bundle carries the node packages, so administrators can
+# download them from the SIEM AI Assistant's AI Fleet tab
+mkdir -p "$I/node-packages"
+cp "$DEST/ubuntu-node.tgz" "$DEST/macos-node.tgz" "$DEST/windows-node.zip" "$I/node-packages/"
+( cd "$I/node-packages" && shasum -a 256 ubuntu-node.tgz macos-node.tgz windows-node.zip > SHA256SUMS )
+cp "$I/VERSION" "$I/node-packages/VERSION"
+mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
 
 # --- Kali pentest agent --- (standalone: no fleet enrollment or certificates)
 # The installer, its shared library, and the pentest workspace (policy files,

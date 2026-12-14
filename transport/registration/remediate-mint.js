@@ -31,6 +31,12 @@ const DIR = process.env.REMEDIATION_DIR || '/var/lib/agentic-fleet/remediation';
 const KEYS = process.env.EXEC_KEY_DIR || '/etc/agentic-fleet/exec-keys';
 const POLICY = process.env.REMEDIATION_POLICY || path.join(HERE, '..', 'node', 'policy.json');
 const REM_ENV = process.env.REMEDIATION_ENV_FILE || '/etc/agentic-fleet/remediation.env';
+// The fleet's remediation settings, set by administrators in the SIEM AI
+// Assistant's Settings tab: {"enabled", "live", "changed_by", "changed_at"}
+// (as transport/common/remediation-settings.js; read here directly so the
+// root-owned minting tool stays self-contained). Missing or unreadable means
+// enabled and dry-run.
+const SETTINGS = process.env.REMEDIATION_SETTINGS || path.join(DIR, 'settings.json');
 const MAX_PER_RUN = Number(process.env.REMEDIATION_MAX_PER_RUN || 50);
 
 const ID_RE = /^rem-[A-Za-z0-9-]{8,64}$/;
@@ -60,7 +66,13 @@ const refuse = (id, error) => {
 };
 
 // One request -> an outbox entry, or a refusal. Throws only on a bug.
-export function mint(req, { policy, keyDir = KEYS, containAllow = '' }) {
+function fleetSettings(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { return {}; }
+}
+export function fleetLive(file = SETTINGS) { return fleetSettings(file).live === true; }
+export function fleetEnabled(file = SETTINGS) { return fleetSettings(file).enabled !== false; }
+
+export function mint(req, { policy, keyDir = KEYS, containAllow = '', live = false }) {
   const id = String(req?.id || '');
   if (!ID_RE.test(id)) return { error: 'bad request id' };
   if (!NODE_UID_RE.test(String(req.node_uid || ''))) return { error: 'bad node id' };
@@ -73,21 +85,37 @@ export function mint(req, { policy, keyDir = KEYS, containAllow = '' }) {
   const spec = policy.ops?.[op];
   if (!spec) return { error: `unknown action ${op}` };
   if (String(spec.verdict).toLowerCase() !== 'allow') return { error: `${op} is not allowed from the SIEM AI Assistant (policy: ${spec.verdict})` };
-  const args = op === 'contain_host' ? { allow: containAllow } : (req.args && typeof req.args === 'object' ? req.args : {});
-  const intent = { op, args, task_id: id, nonce: crypto.randomBytes(8).toString('hex') };
+  const args = op === 'contain_host' ? { allow: containAllow } : (req.args && typeof req.args === 'object' ? { ...req.args } : {});
+  // The containment allowlist protects these addresses and names from block_ip
+  // and block_domain. It comes from this orchestrator's settings, never from
+  // the request, and the approval binds it like every other argument.
+  // (A protect argument on any other op is left in place, so validation refuses it.)
+  if (spec.args && Object.hasOwn(spec.args, 'protect')) args.protect = containAllow || '';
+  // Live only when the fleet is live and the analyst did not ask for a dry run.
+  // Signed with the rest of the intent, so nothing in transit can change it.
+  const mode = live && req.dry_run !== true ? 'live' : 'dry-run';
+  const intent = { op, args, task_id: id, nonce: crypto.randomBytes(8).toString('hex'), mode };
   const v = validateIntent(intent, policy);
   if (!v.ok) return { error: v.error };
   const keyFile = path.join(keyDir, `${req.hostname}.key`);
   if (!fs.existsSync(keyFile)) return { error: `no remediation key for ${req.hostname} (it is received at enrollment; re-enroll the node)` };
   const approval = mintApproval(readKey(keyFile), intent);
-  return { entry: { id, node_uid: req.node_uid, hostname: req.hostname, op, args, request: { intent, approval },
+  return { entry: { id, node_uid: req.node_uid, hostname: req.hostname, op, args, mode, request: { intent, approval },
                     requested_by: by, reason, case_id: req.case_id ? String(req.case_id).slice(0, 128) : null,
                     minted_at: new Date().toISOString() } };
+}
+
+// REMEDIATION_ENABLED=false (the orchestrator installer's --no-remediation):
+// read-only mode. Nothing is minted; every request is refused.
+export function remediationOn(env = process.env, file = REM_ENV) {
+  const v = env.REMEDIATION_ENABLED ?? (envValue(file, 'REMEDIATION_ENABLED') || 'true');
+  return !/^(false|0|no|off)$/i.test(String(v).trim());
 }
 
 function main() {
   const policy = JSON.parse(fs.readFileSync(POLICY, 'utf8'));
   const containAllow = process.env.CONTAIN_ALLOW ?? envValue(REM_ENV, 'CONTAIN_ALLOW');
+  const on = remediationOn() && fleetEnabled();
   const reqDir = path.join(DIR, 'requests');
   let names = [];
   try { names = fs.readdirSync(reqDir).filter(n => n.endsWith('.json') && !n.startsWith('.')).sort(); }
@@ -100,11 +128,13 @@ function main() {
       if (!st.isFile() || st.size > 64 * 1024) throw new Error('not a plain file under 64 KiB');
       req = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (`${req.id}.json` !== name) throw new Error('the file name does not match the request id');
-      const r = mint(req, { policy, containAllow });
+      const r = on ? mint(req, { policy, containAllow, live: fleetLive() })
+        : { error: remediationOn() ? 'remediation is turned off in the SIEM AI Assistant\'s Settings tab'
+                                   : 'remediation is turned off on this orchestrator (REMEDIATION_ENABLED=false, read-only mode)' };
       if (r.error) refuse(req.id, r.error);
       else {
         writeJson(path.join(DIR, 'outbox'), `${r.entry.id}.json`, r.entry);
-        console.log(`minted ${r.entry.id}: ${r.entry.op} for ${r.entry.hostname}, requested by ${r.entry.requested_by}`);
+        console.log(`minted ${r.entry.id}: ${r.entry.op} (${r.entry.mode}) for ${r.entry.hostname}, requested by ${r.entry.requested_by}`);
       }
     } catch (e) {
       refuse(req?.id || name.replace(/\.json$/, ''), `unreadable request: ${e.message}`);

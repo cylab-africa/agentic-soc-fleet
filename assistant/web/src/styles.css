@@ -75,6 +75,8 @@ th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: up
   color: var(--text); border-radius: 6px; margin-right: .25rem; cursor: pointer; text-decoration: none; font: inherit; }
 .tab.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .pager { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: .75rem; }
+/* On a line of its own, clear of the pager's buttons */
+.add-note { margin: 1.25rem 0 0; }
 
 input, select, button { font: inherit; }
 input, select { padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
@@ -181,3 +183,23 @@ pre.preview { white-space: pre-wrap; word-break: break-word; background: var(--c
 /* Actions on a report page (Investigate this report, Open case) */
 .report-action { margin-top: 1rem; }
 .report-action .confirm > p, .report-action .confirm > dl, .report-action .confirm > figure { flex-basis: 100%; margin: 0; }
+
+/* Two-factor sign-in */
+.code-input { font-size: 1.25rem; letter-spacing: .2em; max-width: 9rem; }
+.secret-key { font-size: 1.1rem; letter-spacing: .08em; word-break: break-all; }
+
+/* Two-factor setup: the QR code, centered on a white margin */
+.qr { text-align: center; margin: 12px 0; }
+.qr img { image-rendering: pixelated; background: #fff; }
+
+/* A heading inside a section */
+.subhead { font-size: 1rem; margin: 16px 0 4px; }
+
+/* The installed build under the product name */
+.brand .version { font-size: 0.7rem; font-weight: normal; opacity: 0.7; white-space: nowrap; }
+
+/* Remediate page: the actions, one bordered group per category */
+.action-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; margin: 12px 0; align-items: start; }
+.action-group { border: 1px solid var(--border, #d0d7de); border-radius: 8px; padding: 6px 12px 10px; margin: 0; }
+.action-group legend { font-weight: 600; padding: 0 6px; }
+.action-group .toolbar { margin: 4px 0 0; flex-wrap: wrap; }

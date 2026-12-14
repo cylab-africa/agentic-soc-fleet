@@ -1,8 +1,8 @@
-// MCP tool-description pinning (v0.2, rec #6).
+// MCP tool-description pinning (design rec #6).
 //
 // MCP passes a server's tool names, descriptions, and input schemas into the
 // client's model context, and nothing in the protocol stops a server from
-// changing them after first use (a "rug-pull"). The v0.2 node-fetch poll path
+// changing them after first use (a "rug-pull"). The node-fetch poll path
 // removes the inbound investigate MCP server entirely, but the orchestrator
 // still speaks MCP to the report-sink (submit_report) and to any configured
 // mcp.servers. Pin the hash of each advertised tool and alert on drift.

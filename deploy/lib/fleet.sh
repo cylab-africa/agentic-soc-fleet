@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# fleet.sh — v0.2 orchestrator steps used by install-orchestrator.sh (fresh
-# install, or a re-run that upgrades an earlier v0.2-da3f643 or later install).
+# fleet.sh — orchestrator steps used by install-orchestrator.sh (fresh
+# install, or a re-run that upgrades a v0.2-da3f643 or later install).
 # Sourced after common.sh; not meant to be executed directly.
 #
 # Callers set: REPO_ROOT. Functions set and use the globals documented at
@@ -246,6 +246,7 @@ CASE_REPORTER=$CASE_REPORTER
 DISPATCH_EVERY_MIN=$DISPATCH_EVERY_MIN
 SHIP_DASHBOARDS=$SHIP_DASHBOARDS
 CONTAIN_ALLOW=$CONTAIN_ALLOW
+REMEDIATION_ENABLED=${REMEDIATION_ENABLED:-true}
 EOF
   sudo mv "$FLEET_SETTINGS.new" "$FLEET_SETTINGS"
 }
@@ -268,6 +269,35 @@ fleet_prompt_dashboards() {
   else
     confirm "Ship node reports to Kibana dashboards?" && SHIP_DASHBOARDS=1 || SHIP_DASHBOARDS=0
   fi
+  return 0
+}
+
+# Remediation from the SIEM AI Assistant: on (default) or off. Off is the
+# read-only mode: the assistant offers no remediation, the minting service
+# refuses to sign approvals and the poll server hands nodes none, so nodes only
+# investigate. --no-remediation / --remediation set it; otherwise a new install
+# asks (default yes) and a re-run keeps the earlier answer (--ask-all asks).
+fleet_prompt_remediation() {
+  local def
+  def="$(file_kv "$FLEET_SETTINGS" REMEDIATION_ENABLED)"
+  if [ -n "${REMEDIATION_FLAG:-}" ]; then
+    REMEDIATION_ENABLED="$REMEDIATION_FLAG"
+  elif [ -n "$def" ] && [ "${ASK_ALL:-0}" != 1 ]; then
+    REMEDIATION_ENABLED="$def"
+  else
+    echo
+    info "Remediation lets analysts with the remediator role contain or release hosts, block IP"
+    info "addresses, kill processes and disable services on AI Fleet nodes, from the SIEM AI"
+    info "Assistant. Without it the deployment is read-only: nodes only investigate and report."
+    if [ "$def" = false ]; then
+      confirm "Allow remediation from the SIEM AI Assistant?" && REMEDIATION_ENABLED=true || REMEDIATION_ENABLED=false
+    else
+      confirm_yes "Allow remediation from the SIEM AI Assistant?" && REMEDIATION_ENABLED=true || REMEDIATION_ENABLED=false
+    fi
+  fi
+  case "$REMEDIATION_ENABLED" in false|0|no|off) REMEDIATION_ENABLED=false ;; *) REMEDIATION_ENABLED=true ;; esac
+  # Keep the allowlist the settings already hold when containment is not offered
+  [ "$REMEDIATION_ENABLED" = true ] || CONTAIN_ALLOW="$(file_kv "$FLEET_SETTINGS" CONTAIN_ALLOW)"
   return 0
 }
 
@@ -477,7 +507,7 @@ fleet_data_dirs() {
 }
 
 fleet_install_code() {
-  log "Installing the v0.2 orchestrator code in $V02_DIR"
+  log "Installing the orchestrator code in $V02_DIR"
   fleet_data_dirs
   mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec"
   cp "$T/common/"{launcher,state,mcp-pin}.js "$V02_DIR/common/"
@@ -586,7 +616,7 @@ EOF
 fleet_write_report_sink_dropin() {
   sudo mkdir -p /etc/systemd/system/agentic-fleet-report-sink.service.d
   sudo tee /etc/systemd/system/agentic-fleet-report-sink.service.d/case-dispatch.conf >/dev/null <<EOF
-# v0.2 case dispatch: node findings for case-dispatched tasks are posted to the
+# Case dispatch: node findings for case-dispatched tasks are posted to the
 # Kibana case as comments by the fleet user (owner of the API key below).
 [Service]
 Environment=HOME=$HOME
@@ -629,6 +659,8 @@ After=network.target
 User=$SERVICE_USER
 Environment=HOME=$HOME
 Environment=POLL_TLS_DIR=/etc/agentic-fleet/mcp-tls
+# false: read-only, no remediation goes to the nodes (installer --no-remediation)
+Environment=REMEDIATION_ENABLED=${REMEDIATION_ENABLED:-true}
 ExecStart=$NODE_BIN $V02_DIR/registration/poll-server.js
 Restart=on-failure
 [Install]
@@ -829,16 +861,33 @@ EOF
 #   results/   mint and enqueue -> assistant (refusals, queued)
 fleet_install_remediation() {
   local rd=/var/lib/agentic-fleet/remediation d
-  log "Installing remediation from the SIEM AI Assistant (agentic-fleet-remediate-*.path)"
+  if [ "${REMEDIATION_ENABLED:-true}" = true ]; then
+    log "Installing remediation from the SIEM AI Assistant (agentic-fleet-remediate-*.path)"
+  else
+    log "Remediation is OFF (read-only): the minting and queueing services are stopped"
+  fi
   sudo install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$rd"
   for d in requests outbox results sent; do sudo install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$rd/$d"; done
   sudo install -m 644 -o root -g root /dev/null /etc/agentic-fleet/remediation.env.new
   sudo tee /etc/agentic-fleet/remediation.env.new >/dev/null <<EOF
-# Read by agentic-fleet-remediate-mint. What a contained node may still reach
-# besides the orchestrator and its model endpoint (host:port, comma-separated).
+# Read by agentic-fleet-remediate-mint, -enqueue and the SIEM AI Assistant.
+# false: read-only mode, no remediation (re-run the installer with
+# --remediation or --no-remediation to change it).
+REMEDIATION_ENABLED=${REMEDIATION_ENABLED:-true}
+# What a contained node may still reach besides the orchestrator and its model
+# endpoint (host:port, comma-separated).
 CONTAIN_ALLOW=${CONTAIN_ALLOW:-}
 EOF
   sudo mv /etc/agentic-fleet/remediation.env.new /etc/agentic-fleet/remediation.env
+  # The fleet's execution mode: live or dry-run for every node that follows
+  # the orchestrator. Administrators change it in the SIEM AI Assistant's
+  # Settings tab; the minting service signs it into each approval. A new
+  # install starts in dry-run; re-runs keep the setting.
+  if ! sudo test -s "$rd/settings.json"; then
+    printf '{"enabled": true, "live": false, "changed_by": "installer", "changed_at": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      | sudo install -o "$SERVICE_USER" -g "$SERVICE_USER" -m 640 /dev/stdin "$rd/settings.json"
+  fi
+  info "Remediation execution: $(sudo grep -q '"live": *true' "$rd/settings.json" && echo LIVE || echo dry-run) for nodes that follow the orchestrator (change it in the SIEM AI Assistant's Settings tab)"
   sudo tee /etc/systemd/system/agentic-fleet-remediate-mint.service >/dev/null <<EOF
 [Unit]
 Description=Agentic Fleet: mint remediation approvals requested in the SIEM AI Assistant
@@ -888,8 +937,14 @@ DirectoryNotEmpty=$rd/outbox
 WantedBy=multi-user.target
 EOF
   sudo systemctl daemon-reload
-  sudo systemctl enable --now agentic-fleet-remediate-mint.path agentic-fleet-remediate-enqueue.path >/dev/null \
-    || warn "the remediation path units did not start; see: journalctl -u agentic-fleet-remediate-mint.path"
+  if [ "${REMEDIATION_ENABLED:-true}" = true ]; then
+    sudo systemctl enable --now agentic-fleet-remediate-mint.path agentic-fleet-remediate-enqueue.path >/dev/null \
+      || warn "the remediation path units did not start; see: journalctl -u agentic-fleet-remediate-mint.path"
+  else
+    sudo systemctl disable --now agentic-fleet-remediate-mint.path agentic-fleet-remediate-enqueue.path >/dev/null 2>&1 || true
+    # Requests written before the switch are never minted
+    sudo find "$rd/requests" "$rd/outbox" -maxdepth 1 -type f -name '*.json' -delete 2>/dev/null || true
+  fi
 }
 
 fleet_restart_services() {

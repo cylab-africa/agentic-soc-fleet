@@ -10,7 +10,7 @@ and an analyst can comment on and close AI cases (with their own key), add
 analyst notes and change settings (through the settings service), and send
 directives to enrolled nodes (through the directive tool).
 
-![SIEM AI Assistant, level 1 data flow of 3.0: the analyst's browser signs in over HTTPS; the web backend (3.1, soc_assistant.py) grants an API key on the analyst's behalf and runs every SIEM query, case comment and close with it; a chat worker (3.2) answers each question in its own process with the analyst's key and read-only query tools, calling the model; run requests go to the run service (3.3, the investigator's account, correlate.py and investigate.py), settings and standing notes to the settings service (3.4, the investigator's account, .env and notes), and directives to the directive tool (3.5), which writes the fleet state (D1). The backend reads the report spool (D3), the investigator's memory (D6) and fleet.db read-only.](../docs/figures/SIEM_AI_Assistant_Data_Flow.png)
+![SIEM AI Assistant, level 1 data flow of 3.0: the analyst's browser signs in over HTTPS with an Elastic password and, unless turned off, a code from an authenticator app; the web backend (3.1, soc_assistant.py) checks the code against the two-factor store (D8), grants an API key on the analyst's behalf and runs every SIEM query, case comment and close with it; a chat worker (3.2) answers each question in its own process with the analyst's key and read-only query tools, calling the model; run requests go to the run service (3.3, the investigator's account, correlate.py and investigate.py), settings and standing notes to the settings service (3.4, the investigator's account, .env and notes), and directives and remediation requests to 3.5 (operator-directive.js, and remediate-mint.js, a root service with no network that mints single-use approvals), which write the fleet state (D1). The backend reads the report spool (D3), the investigator's memory (D6) and fleet.db read-only.](../docs/figures/SIEM_AI_Assistant_Data_Flow.png)
 
 ## Sign-in and permissions
 
@@ -48,6 +48,41 @@ can read it. It is opened read-only: SQLite `mode=ro`, files opened for reading.
 The memory files are read directly, not through
 `siem_common.memory_context()`, because that call rotates the memory file,
 which is a write.
+
+## Two-factor sign-in
+
+Two-factor sign-in is **on by default**: after the Elastic password, every
+sign-in asks for a 6-digit code from the analyst's authenticator app
+(time-based one-time passwords, RFC 6238; Microsoft or Google Authenticator,
+or a password manager).
+
+- **Setting up:** an analyst without an app sets one up at their next sign-in,
+  right after the password: the assistant shows a QR code to scan with the app
+  (**Can't scan it?** shows a setup key and setup link to enter instead), and
+  the analyst confirms with one code from the app. The QR code is drawn by the
+  assistant itself (`backend/qr.py`); nothing is sent to another service.
+- **Codes:** each code is accepted once, one 30-second step of clock drift
+  either way is allowed, and five wrong codes lock the account's code checks
+  for 10 minutes. An unfinished sign-in step expires after 10 minutes.
+- **Administrators** (Elastic superusers, or
+  `ASSISTANT_SETTINGS_ADMIN_CLUSTER_PRIVILEGES`) turn two-factor sign-in off or
+  on in the **Settings** tab, and reset an analyst's app there (a lost phone);
+  the analyst then sets up a new one at their next sign-in.
+- **No administrator can sign in** (the only one lost their phone): on the
+  orchestrator, `sudo python3 /opt/soc-assistant/backend/totp.py reset
+  <username>` removes that analyst's app, and `... totp.py off` turns
+  two-factor sign-in off for everyone (`on` turns it back on, `status` shows
+  the state). It takes effect at the next sign-in, with no restart, and the
+  store records the change as made from the console. Editing an env file does
+  not do this: the on/off choice lives in the two-factor store.
+- **Storage:** the secrets and the on/off choice are kept in
+  `ASSISTANT_TOTP_FILE` (`/var/lib/agentic-fleet/assistant-2fa/totp.json`,
+  mode 600, readable only by the assistant's account).
+- **Logs:** sign-ins, setups, resets, refused codes and the on/off choice are
+  logged (`journalctl -u soc-assistant`).
+
+Remediation needs no code of its own: only analysts with the remediator role
+(and Elastic superusers) can request it.
 
 ## Pages
 

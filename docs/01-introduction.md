@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This guide deploys the Agentic Security Fleet, v0.2:
+This guide deploys the Agentic Security Fleet:
 
 - **Orchestrator**: an Ubuntu server that investigates SIEM alerts, opens
   Kibana Security cases, dispatches the alerts of each case to the security
@@ -20,7 +20,7 @@ cases; the fleet only adds comments.
 
 ## Architecture
 
-![Agentic Security Fleet architecture, level 0 data flow. Orchestrator: the SIEM AI investigator (1.0) reads new alerts from Elastic Security, closes benign and false-positive alerts and opens AI cases; the case dispatcher (2.0) routes each AI case to its node by host.id and queues one directive in the fleet state (D1); the SIEM AI Assistant (3.0) serves analysts over HTTPS and acts under each analyst's own SIEM key; the registration server (4.0, TCP 8772), poll server (5.0, TCP 8773) and report sink (6.0, TCP 8770) face the nodes. Security node, outbound connections only: enrollment (7.0) once, the poll client and bounded read-only investigation loop (8.0), and the report client (9.0), whose report the sink posts to the case as a comment. The investigator, the assistant and each node call a model endpoint. The remediation executor is a separate local service that runs only operator-approved, single-use actions.](figures/Architecture_Data_Flow.png)
+![Agentic Security Fleet architecture, level 0 data flow. Orchestrator: the SIEM AI investigator (1.0) reads new alerts from Elastic Security, closes benign and false-positive alerts and opens AI cases; the case dispatcher (2.0) routes each AI case to its node by host.id and queues one directive in the fleet state (D1); the SIEM AI Assistant (3.0) serves analysts over HTTPS and acts under each analyst's own SIEM key; the registration server (4.0, TCP 8772), poll server (5.0, TCP 8773) and report sink (6.0, TCP 8770) face the nodes. Security node, outbound connections only: enrollment (7.0) once, the poll client and bounded read-only investigation loop (8.0), and the report client (9.0), whose report the sink posts to the case as a comment. The investigator, the assistant and each node call a model endpoint. The remediation executor is a separate local service: the loop has no path to it, and the poll client hands it only single-use approvals minted on the orchestrator for analysts with the remediator role.](figures/Architecture_Data_Flow.png)
 
 The pentest agent (Kali, OpenClaw) is not in the diagram: it is a standalone
 host, and its authorized activity reaches the fleet only as SIEM telemetry.
@@ -44,11 +44,11 @@ protocols; numbers show sequence.
 
 The SIEM AI investigator on the orchestrator (steps 1 and 2 below):
 
-![SIEM AI analyst pipeline, level 1 data flow: hourly, correlation (1.0) reads alerts, events and Fleet host context from the Elastic SIEM indices, asks the model for a verdict per host, closes benign and false-positive alerts and writes one report per host; every 5 minutes, investigation (2.0) takes qualifying reports from a queue, one at a time and the most urgent first, runs read-only query tools step by step with the model and writes an investigation report; publishing (3.0) opens or comments on a Kibana case, or holds it back when an analyst closed a case for the same rule or indicator. Both stages read the analyst notes, which analysts set in the SIEM AI Assistant, can look up IP and hash reputation, and read and append a shared daily memory (4.0). Analysts review cases in Kibana and start runs on demand from the assistant.](figures/SIEM_AI_Analyst_Data_Flow.png)
+![SIEM AI analyst pipeline, level 1 data flow: hourly, correlation (1.0) reads alerts, events and Fleet host context from the Elastic SIEM indices, asks the model for a verdict per host, closes benign and false-positive alerts and writes one report per host; every 5 minutes, investigation (2.0) takes qualifying reports from a queue, one at a time and the most urgent first, runs read-only query tools step by step with the model, checks its verdict against its written conclusion and writes an investigation report; publishing (3.0) opens or comments on a Kibana case, whose title and verdict tag follow the latest verdict, or holds it back when an analyst closed a case for the same rule or indicator. Both stages read the analyst notes, matched by host, alert name or traffic address, which analysts set in the SIEM AI Assistant; investigation proposes new notes from closed cases. Both can look up IP and hash reputation, and read and append a shared daily memory (4.0). Analysts review cases in Kibana and start runs on demand from the assistant, including Investigate now; replay mode reruns past reports into a separate index without changing anything.](figures/SIEM_AI_Analyst_Data_Flow.png)
 
 The security node, once a directive reaches it (steps 4 to 6):
 
-![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
+![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report. The poll client also passes single-use remediation approvals to the separate remediation executor and reports the results.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
 
 1. **Correlate.** Every hour the SIEM AI investigator groups new alerts by
    host and asks a model for a verdict. It closes benign and false-positive

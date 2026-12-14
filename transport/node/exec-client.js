@@ -1,4 +1,4 @@
-// Unprivileged client for the remediation executor service (v0.2, rec #2).
+// Unprivileged client for the remediation executor service (design rec #2).
 //
 // Runs as <NODE_USER> (the agent's identity). It holds no key and cannot
 // execute anything itself: it forwards an {intent, approval} minted by the

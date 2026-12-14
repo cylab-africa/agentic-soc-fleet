@@ -58,6 +58,7 @@ Standard library only (Python 3.9+). Configuration comes from the environment
 import argparse
 import contextlib
 import hashlib
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -76,6 +77,9 @@ from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import qr
+import totp
 
 log = logging.getLogger("soc-assistant")
 
@@ -140,6 +144,9 @@ class Config:
         self.remediation_dir = e("REMEDIATION_DIR", "/var/lib/agentic-fleet/remediation")
         self.remediation_policy = e("REMEDIATION_POLICY", "/opt/agentic-fleet-mint/node/policy.json")
         self.remediation_env = e("REMEDIATION_ENV_FILE", "/etc/agentic-fleet/remediation.env")
+        # Two-factor sign-in (totp.py). On or off is an administrator's choice
+        # in the Settings tab, kept in this file (default on).
+        self.totp_file = e("ASSISTANT_TOTP_FILE", "/var/lib/agentic-fleet/assistant-2fa/totp.json")
         # Chat (chat_worker.py)
         self.chat_python = e("CHAT_PYTHON", "/usr/bin/python3")
         self.chat_worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_worker.py")
@@ -233,8 +240,14 @@ def kibana(method, path, key, **kw):
 # ------------------------------------------------------------------ sessions
 
 class Session:
+    # mfa: "ok", or the second sign-in step still owed: "verify" (enter a code)
+    # or "enroll" (set up a device). Until "ok", only that step and sign-out work.
     __slots__ = ("sid", "username", "full_name", "key", "key_id", "created", "last_seen", "expires", "can_run",
-                 "chats", "is_admin", "can_remediate")
+                 "chats", "is_admin", "can_remediate", "mfa", "mfa_until")
+
+
+TOTP = None             # totp.Store, set at start
+MFA_STEP_TIME = timedelta(minutes=10)   # time to finish the second sign-in step
 
 
 SESSIONS = {}
@@ -285,7 +298,8 @@ def get_session(sid):
         s = SESSIONS.get(sid)
         if not s:
             return None
-        if now >= s.expires or now - s.last_seen > timedelta(minutes=CFG.idle_min):
+        if now >= s.expires or now - s.last_seen > timedelta(minutes=CFG.idle_min) \
+                or (s.mfa != "ok" and now >= s.mfa_until):
             del SESSIONS[sid]
             expired = s
         else:
@@ -359,10 +373,74 @@ def login(username, password, ip):
         invalidate_key(s, "not authorized")
         return None, (403, "Your Elastic account is valid but lacks the SOC analyst privileges "
                            "this application requires.")
+    # Second step, while two-factor sign-in is on: a code from the analyst's
+    # app, or setting one up when they have none
+    try:
+        on = TOTP.enabled()
+        enrolled = TOTP.enrolled(s.username) if on else False
+    except (OSError, ValueError) as exc:
+        log.error("two-factor store %s unreadable: %s", CFG.totp_file, exc)
+        invalidate_key(s, "two-factor store unreadable")
+        return None, (503, "Sign-in is unavailable. Ask an administrator to check the assistant's logs.")
+    s.mfa = ("verify" if enrolled else "enroll") if on else "ok"
+    s.mfa_until = utcnow() + MFA_STEP_TIME
     with SESSIONS_LOCK:
         SESSIONS[sid] = s
-    log.info("sign-in: %s from %s (key %s, expires %s)", s.username, ip, s.key_id, iso(s.expires))
+    log.info("sign-in%s: %s from %s (key %s, expires %s)",
+             "" if s.mfa == "ok" else f" (password accepted, {s.mfa} step owed)",
+             s.username, ip, s.key_id, iso(s.expires))
     return s, None
+
+
+# ------------------------------------------------------------------ two-factor sign-in
+
+def totp_enrolled(username):
+    """True or False, or None when the store cannot be read."""
+    try:
+        return TOTP.enrolled(username)
+    except (OSError, ValueError) as exc:
+        log.error("two-factor store %s unreadable: %s", CFG.totp_file, exc)
+        return None
+
+
+def totp_limited(username):
+    now = time.time()
+    with SESSIONS_LOCK:
+        k = ("totp", username.lower())
+        FAILURES[k] = [t for t in FAILURES.get(k, []) if now - t < FAIL_WINDOW]
+        return len(FAILURES[k]) >= FAIL_LIMIT
+
+
+def totp_check(s, code, what, ip):
+    """(True, None) when the code is the analyst's and unused, else (False,
+    (status, message)). Failures count toward a lockout."""
+    if totp_limited(s.username):
+        log.warning("two-factor rate limit hit for %s from %s (%s)", s.username, ip, what)
+        return False, (429, "Too many wrong codes. Try again in 10 minutes.")
+    try:
+        ok = TOTP.verify(s.username, code)
+    except (OSError, ValueError) as exc:
+        log.error("two-factor check failed: %s", exc)
+        return False, (503, "The two-factor check is unavailable. Ask an administrator to check the assistant's logs.")
+    if not ok:
+        record_failure_kind("totp", s.username)
+        log.warning("two-factor code refused for %s from %s (%s)", s.username, ip, what)
+        # 400, not 401: the web app reads a 401 as a lost session and signs out
+        return False, (400, "That code is not valid. Enter the current code from your authenticator app.")
+    return True, None
+
+
+def record_failure_kind(kind, value):
+    with SESSIONS_LOCK:
+        FAILURES.setdefault((kind, value.lower()), []).append(time.time())
+
+
+def totp_enabled():
+    try:
+        return TOTP.enabled()
+    except (OSError, ValueError) as exc:
+        log.error("two-factor store %s unreadable: %s", CFG.totp_file, exc)
+        return True
 
 # ------------------------------------------------------------------ on-demand investigator runs
 
@@ -551,6 +629,20 @@ def settings_enabled():
     if not os.access(req, os.W_OK | os.X_OK):
         return False, f"The assistant cannot write to {req}. Check its permissions."
     return True, None
+
+
+def installed_version():
+    """The VERSION the installer copied next to the backend (line 1, and the
+    build time from line 2), shown in the top bar so analysts and
+    administrators can see which build is running."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    v = re.sub(r"[^\w.+-]", "", lines[0]) if lines else ""
+    built = re.sub(r"[^\w :.-]", "", lines[1][6:]).strip() if len(lines) > 1 and lines[1].startswith("built ") else ""
+    return (f"{v} (built {built})" if built else v) or None
 
 
 def user_is_admin(s):
@@ -826,28 +918,198 @@ def run_directive(s, body, dry_run, ip):
 REMEDIATION_APP, REMEDIATION_PRIV, REMEDIATION_ROLE = "agentic-fleet", "remediate", "agentic-fleet-remediator"
 REMEDIATION_ID_RE = re.compile(r"^rem-\d{8}T\d{6}Z-[0-9a-f]{8}$")
 REMEDIATION_LOCK = threading.Lock()
+def _ascii(v):
+    return isinstance(v, str) and bool(re.fullmatch(r"[\x20-\x7e]*", v))
+
+
+def _ipnet(v):
+    if not isinstance(v, str) or not 0 < len(v) <= 64 or not _ascii(v) or "%" in v:
+        return False
+    ip, _, plen = v.partition("/")
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if a.version == 4 and not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", ip):
+        return False
+    if not _:
+        return True
+    if not re.fullmatch(r"\d{1,3}", plen):
+        return False
+    return (8 if a.version == 4 else 16) <= int(plen) <= (32 if a.version == 4 else 128)
+
+
+def _endpoints(v):
+    if not isinstance(v, str) or len(v) > 4096:
+        return False
+    if v == "":
+        return True
+    items = v.split(",")
+    return len(items) <= 32 and all(
+        (m := re.fullmatch(r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252}):(\d{1,5})", e))
+        and 1 <= int(m.group(2)) <= 65535 for e in items)
+
+
+def _abspath(v):
+    return (isinstance(v, str) and bool(re.fullmatch(r"/[\x20-\x7e]{1,4095}", v)) and "//" not in v
+            and not {"..", "."} & set(v.split("/")))
+
+
+def _winpath(v):
+    return (isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z]:\\[\x20-\x7e]{1,4093}", v))
+            and not re.search(r"(^|\\)\.\.?(\\|$)", v) and not re.search(r'[<>"|?*]', v[2:]) and "\\\\" not in v)
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+# The argument types of policy.json (version 3), as transport/node/intent.js
+# checks them; the node checks again, so this only gives the analyst an early,
+# clear error.
 REMEDIATION_TYPES = {
     "ipv4": lambda v: isinstance(v, str) and bool(re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", v))
                       and all(0 <= int(o) <= 255 for o in v.split(".")),
-    "int": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
-    "token": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", v)),
+    "ipnet": _ipnet,
+    "int": lambda v: _is_int(v) and v >= 0,
+    "pid": lambda v: _is_int(v) and 1 < v <= 4194304,
+    "bool": lambda v: isinstance(v, bool),
+    "token": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}", v)),
+    "username": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", v))
+                          and not re.fullmatch(r"\.+", v),
+    "timestamp": lambda v: isinstance(v, str) and bool(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z", v)),
+    "sha256": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[0-9a-fA-F]{64}", v)),
+    "fingerprint": lambda v: isinstance(v, str) and bool(re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", v)),
+    "domain": lambda v: isinstance(v, str) and len(v) <= 253 and bool(re.fullmatch(
+        r"(?=[A-Za-z0-9])([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]", v)),
+    "label": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", v)),
+    "taskname": lambda v: isinstance(v, str) and len(v) <= 256 and _ascii(v) and bool(re.fullmatch(
+        r"(\\[A-Za-z0-9 ._()-]{1,128})+|[A-Za-z0-9_][A-Za-z0-9._@-]{0,120}\.timer", v))
+        and not re.search(r"(^|\\)\.\.?(\\|$)", v),
+    "entryname": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9 ._()@{}-]{0,254}", v))
+                           and ".." not in v,
+    "evidence": lambda v: isinstance(v, str) and bool(re.fullmatch(r"rem-[A-Za-z0-9-]{8,64}", v)),
+    "abspath": _abspath,
+    "winpath": _winpath,
+    "filepath": lambda v: _abspath(v) or _winpath(v),
+    "endpoints": _endpoints,
 }
-# What the form asks for each argument
+# Set by the orchestrator, never by the analyst: hidden from the form
+REMEDIATION_HIDDEN_ARGS = {("contain_host", "allow"), ("block_ip", "protect"), ("block_domain", "protect")}
+# What the form asks for each argument (op-specific first, then by name)
 REMEDIATION_ARG_HELP = {
-    ("block_ip", "ip"): "IPv4 address to block",
+    ("block_ip", "ip"): "IP address or CIDR range to block (IPv4 or IPv6)",
     ("block_ip", "direction"): "Direction",
     ("kill_process", "pid"): "Process ID (PID) on the node",
+    ("kill_process", "start_time"): "Process start time, UTC (process.start in Elastic, e.g. 2026-12-14T11:50:00Z)",
+    ("kill_process", "exe_sha256"): "Executable SHA-256 (optional; process.hash.sha256)",
+    ("kill_process", "tree"): "Also stop its child processes",
     ("disable_service", "name"): "Service name (Linux unit, macOS launchd label or Windows service name)",
+    ("disable_service", "domain"): "macOS launchd domain (optional; default system)",
+    ("disable_service", "uid"): "macOS user ID for the gui or user domain",
+    ("quarantine_file", "path"): "Full path of the file on the node",
+    ("remove_group_member", "group"): "Administrators group (sudo, wheel, admin or Administrators)",
+    ("revoke_ssh_key", "fingerprint"): "Key fingerprint (ssh-keygen -lf: SHA256:...)",
+    ("disable_scheduled_task", "kind"): "Kind of task",
+    ("disable_scheduled_task", "name"): "Task (Windows: \\Folder\\Name; systemd: name.timer)",
+    ("disable_scheduled_task", "line_sha256"): "SHA-256 of the exact cron line (cron only)",
+    ("disable_launch_item", "label"): "launchd label (the plist's name without .plist)",
+    ("disable_autorun_entry", "location"): "Where it starts from",
+    ("disable_autorun_entry", "name"): "Registry value name, or the Startup folder item's file name",
+    ("disable_autorun_entry", "user"): "Account (for the user's own Run keys or Startup folder)",
+    ("restore_security_agent", "name"): "Security agent (as listed in the node's SECURITY_AGENTS)",
+    ("block_domain", "domain"): "Domain to sinkhole (the exact name; block subdomains separately)",
+    "user": "Local account name",
+    "evidence_id": "Request ID of the action to undo",
 }
+# Actions a node reports through exec_status. Nodes that do not report them
+# run an older executor (policy version 2), whose argument types differ, so
+# only containment is offered there.
+REMEDIATION_LEGACY_ACTIONS = ("contain_host", "release_host")
 
 
 def remediation_policy():
     return read_json(CFG.remediation_policy) or {}
 
 
+# The fleet's execution mode: live or dry-run for every node whose executor
+# follows the orchestrator (the default; a host can be pinned to dry-run with
+# the node installer's --exec-dry-run). The minting service signs the mode into
+# each approval. Administrators change it in the Settings tab.
+def _remediation_settings_file():
+    return os.path.join(CFG.remediation_dir, "settings.json")
+
+
+def remediation_settings():
+    """enabled: remediation on (default) or turned off by an administrator;
+    live: approved actions run (true) or are only described (false, default)."""
+    st = read_json(_remediation_settings_file())
+    st = st if isinstance(st, dict) else {}
+    return {"enabled": st.get("enabled") is not False, "live": st.get("live") is True,
+            "changed_by": st.get("changed_by"), "changed_at": st.get("changed_at")}
+
+
+def set_remediation_settings(user, **changes):
+    cur = remediation_settings()
+    st = {"enabled": changes.get("enabled", cur["enabled"]), "live": changes.get("live", cur["live"]),
+          "changed_by": user, "changed_at": iso(utcnow())}
+    path = _remediation_settings_file()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+    return remediation_settings()
+
+
+def node_effective_live(node, fleet_live):
+    """Live, dry-run or unknown for one node: a pinned host is dry-run; a host
+    that follows the orchestrator takes the fleet setting; an older executor
+    reports its own local mode."""
+    st = node.get("exec_status") or {}
+    if not st:
+        return None
+    mode = st.get("exec_mode")
+    if mode == "dry-run":
+        return False
+    if mode == "orchestrator":
+        return bool(fleet_live)
+    return bool(st.get("live"))
+
+
+def remediation_switch():
+    """REMEDIATION_ENABLED in remediation.env (the orchestrator installer's
+    --no-remediation / --remediation); on when the file does not say."""
+    try:
+        with open(CFG.remediation_env, encoding="utf-8") as fh:
+            for line in fh:
+                k, _, v = line.strip().partition("=")
+                if k.strip() == "REMEDIATION_ENABLED":
+                    return v.strip().strip('"\'').lower() not in ("false", "0", "no", "off")
+    except OSError:
+        pass
+    return True
+
+
 def remediation_enabled():
+    """Remediation can be requested: available on this orchestrator and not
+    turned off in the Settings tab."""
+    ok, why = remediation_available()
+    if ok and not remediation_settings()["enabled"]:
+        return False, ("Remediation is turned off in the Settings tab: AI Fleet nodes only investigate. An "
+                       "administrator can turn it back on there.")
+    return ok, why
+
+
+def remediation_available():
+    """The orchestrator installer set remediation up and did not make this a
+    read-only deployment (--no-remediation), which the Settings tab cannot undo."""
     if not os.path.exists(CFG.state_db):
         return False, "Remediation is not available on this orchestrator: it runs no fleet."
+    if not remediation_switch():
+        return False, ("Remediation is turned off on this orchestrator (read-only mode): AI Fleet nodes only "
+                       "investigate. An administrator can turn it on by re-running the orchestrator installer "
+                       "with --remediation.")
     req = os.path.join(CFG.remediation_dir, "requests")
     if not os.path.isdir(req) or not remediation_policy().get("ops"):
         return False, ("Remediation is not set up on this orchestrator. Re-run the orchestrator installer "
@@ -866,20 +1128,70 @@ def user_can_remediate(s):
     return s.can_remediate
 
 
+def _arg_help(op, k):
+    return REMEDIATION_ARG_HELP.get((op, k)) or REMEDIATION_ARG_HELP.get(k) or k
+
+
 def remediation_actions():
-    """The actions analysts can request: the policy's "allow" actions."""
+    """The actions analysts can request: the policy's "allow" actions, with
+    their arguments (minus those the orchestrator sets), what each does, its
+    undo and the platforms it runs on."""
     out = []
-    for op, spec in (remediation_policy().get("ops") or {}).items():
+    ops = remediation_policy().get("ops") or {}
+    for op, spec in ops.items():
         if str(spec.get("verdict", "")).lower() != "allow":
             continue
         args = []
-        if op != "contain_host":        # its allowlist is set at install, not per request
-            for k, t in (spec.get("args") or {}).items():
-                args.append({"name": k, "type": "enum" if t.startswith("enum:") else t,
-                             "choices": t[5:].split(",") if t.startswith("enum:") else None,
-                             "label": REMEDIATION_ARG_HELP.get((op, k), k)})
-        out.append({"op": op, "describe": spec.get("describe", ""), "args": args})
+        for k, t in (spec.get("args") or {}).items():
+            if (op, k) in REMEDIATION_HIDDEN_ARGS:
+                continue
+            optional = t.endswith("?")
+            t = t.rstrip("?")
+            args.append({"name": k, "type": "enum" if t.startswith("enum:") else t,
+                         "choices": t[5:].split(",") if t.startswith("enum:") else None,
+                         "optional": optional, "label": _arg_help(op, k)})
+        out.append({"op": op, "describe": spec.get("describe", ""), "args": args,
+                    "category": spec.get("category"), "mitre": ", ".join(spec.get("mitre") or []) or None,
+                    "undo": spec.get("undo"), "platforms": spec.get("platforms") or [],
+                    "preview": spec.get("preview") or {},
+                    # An inverse names the request it reverses (evidence_id); release_host reverses containment
+                    "is_undo": "evidence_id" in (spec.get("args") or {}) or op == "release_host"})
     return out
+
+
+def node_actions(node):
+    """The ops this node's executor runs (its exec_status), or containment
+    only for an older executor that does not say."""
+    st = node.get("exec_status") or {}
+    acts = st.get("actions")
+    if isinstance(acts, list):
+        return [a for a in acts if isinstance(a, str)]
+    return list(REMEDIATION_LEGACY_ACTIONS)
+
+
+def _preview_commands(spec, args, platform):
+    """The commands an action runs on this node's platform, from the policy's
+    preview, with the request's values filled in (display only)."""
+    lines = (spec.get("preview") or {}).get(platform or "") or []
+    return [re.sub(r"\{(\w+)\}", lambda m: str(args.get(m.group(1), m.group(0))), str(l)) for l in lines]
+
+
+def _coerce_arg(t, v):
+    """Form values arrive as text: numbers and true/false become JSON types."""
+    if isinstance(v, str):
+        v = v.strip()
+        if t in ("int", "pid") and v.isdigit():
+            return int(v)
+        if t == "bool" and v.lower() in ("true", "false"):
+            return v.lower() == "true"
+    return v
+
+
+def remediation_sent(rid):
+    if not REMEDIATION_ID_RE.match(str(rid or "")):
+        return None
+    rec = read_json(os.path.join(CFG.remediation_dir, "sent", f"{rid}.json"))
+    return rec if isinstance(rec, dict) else None
 
 
 def contain_allow():
@@ -901,9 +1213,13 @@ def remediation_nodes():
     for b in rows:
         cols = b.keys()
         current = b["current_hostname"] if "current_hostname" in cols and b["current_hostname"] else b["hostname"]
-        out.append({"node_uid": b["node_uid"], "hostname": current, "enrolled_as": b["hostname"],
-                    "last_seen": b["last_seen"],
-                    "exec_status": _exec_status(b["exec_status"]) if "exec_status" in cols else None})
+        n = {"node_uid": b["node_uid"], "hostname": current, "enrolled_as": b["hostname"],
+             "last_seen": b["last_seen"],
+             "exec_status": _exec_status(b["exec_status"]) if "exec_status" in cols else None}
+        n["actions"] = node_actions(n)
+        n["platform"] = (n["exec_status"] or {}).get("platform")
+        n["policy_version"] = (n["exec_status"] or {}).get("policy_version")
+        out.append(n)
     return out
 
 
@@ -965,12 +1281,52 @@ def remediation_history(node_uid=None, limit=50):
 def remediation_view(s, node_uid=None):
     ok, why = remediation_enabled()
     view = {"enabled": ok, "reason": why, "can_remediate": False, "role": REMEDIATION_ROLE,
-            "actions": [], "nodes": [], "history": [], "contain_allow": ""}
+            "actions": [], "nodes": [], "history": [], "contain_allow": "", "fleet": remediation_settings()}
     if not ok:
         return view
-    view.update(can_remediate=user_can_remediate(s), actions=remediation_actions(), nodes=remediation_nodes(),
+    fleet = view["fleet"]
+    nodes = remediation_nodes()
+    for n in nodes:
+        n["effective_live"] = node_effective_live(n, fleet["live"])
+    view.update(can_remediate=user_can_remediate(s), actions=remediation_actions(), nodes=nodes,
                 history=remediation_history(node_uid), contain_allow=contain_allow())
     return view
+
+
+def remediation_settings_view():
+    """For the Settings tab: whether remediation is available here, on or off,
+    and live or dry-run."""
+    ok, why = remediation_available()
+    view = {"available": ok, "reason": why, **remediation_settings(), "nodes_pinned": 0, "nodes_older": 0}
+    if ok:
+        try:
+            for n in remediation_nodes():
+                st = n["exec_status"] or {}
+                if st.get("exec_mode") == "dry-run":
+                    view["nodes_pinned"] += 1
+                elif st and "exec_mode" not in st:
+                    view["nodes_older"] += 1
+        except (OSError, sqlite3.Error):
+            pass
+    return view
+
+
+def remediation_settings_change(s, body, ip):
+    """Administrators turn remediation on or off, and live or dry-run, for the fleet."""
+    ok, why = remediation_available()
+    if not ok:
+        return None, (503, why)
+    if not user_is_admin(s):
+        return None, (403, "Only an administrator (Elastic superuser) can change remediation settings.")
+    changes = {k: body[k] for k in ("enabled", "live") if k in body}
+    if not changes or not all(isinstance(v, bool) for v in changes.values()):
+        return None, (400, "Say whether remediation is on, or whether it runs live.")
+    set_remediation_settings(s.username, **changes)
+    st = remediation_settings()
+    log.warning("remediation settings changed by %s from %s: %s", s.username, ip,
+                ", ".join(f"{k} {'on' if v else 'off'}" if k == "enabled" else f"{'LIVE' if v else 'dry-run'}"
+                          for k, v in changes.items()))
+    return remediation_settings_view(), None
 
 
 def remediation_request(s, body, preview, ip):
@@ -990,21 +1346,39 @@ def remediation_request(s, body, preview, ip):
     op = str(body.get("op") or "")
     if op not in actions:
         return None, (400, "Choose one of the available actions.")
+    if op not in node["actions"]:
+        if node["policy_version"] is None and op not in REMEDIATION_LEGACY_ACTIONS:
+            return None, (400, f"{node['hostname']} runs an older remediation executor that offers only containment. "
+                               "Re-run the node installer to upgrade it.")
+        return None, (400, f"{node['hostname']} does not run {op} (not available on its platform).")
     spec = (remediation_policy().get("ops") or {}).get(op, {})
     args = {}
-    if op != "contain_host":
-        given = body.get("args") if isinstance(body.get("args"), dict) else {}
-        for k, t in (spec.get("args") or {}).items():
-            v = given.get(k)
-            if t == "int" and isinstance(v, str) and v.strip().isdigit():
-                v = int(v.strip())
-            if isinstance(v, str):
-                v = v.strip()
-            good = (t.startswith("enum:") and v in t[5:].split(",")) or \
-                   (t in REMEDIATION_TYPES and REMEDIATION_TYPES[t](v))
-            if not good:
-                return None, (400, f"Enter a valid value for {REMEDIATION_ARG_HELP.get((op, k), k)}.")
-            args[k] = v
+    given = body.get("args") if isinstance(body.get("args"), dict) else {}
+    for k, t in (spec.get("args") or {}).items():
+        if (op, k) in REMEDIATION_HIDDEN_ARGS:
+            continue                    # set by the orchestrator when the request is approved
+        optional = t.endswith("?")
+        t = t.rstrip("?")
+        v = _coerce_arg(t, given.get(k))
+        if optional and (v is None or v == ""):
+            continue
+        good = (t.startswith("enum:") and v in t[5:].split(",")) or \
+               (t in REMEDIATION_TYPES and REMEDIATION_TYPES[t](v))
+        if not good:
+            return None, (400, f"Enter a valid value for {_arg_help(op, k)}.")
+        args[k] = v
+    undoes = None
+    if "evidence_id" in args:
+        # An undo names the request whose change it reverses: on this node, and
+        # an action this op undoes
+        prev = remediation_sent(args["evidence_id"])
+        prev_op = (prev or {}).get("op")
+        if not prev or prev.get("node_uid") != node["node_uid"]:
+            return None, (400, "That request ID is not a request sent to this node.")
+        if ((remediation_policy().get("ops") or {}).get(prev_op) or {}).get("undo") != op:
+            return None, (400, f"{op} does not undo {prev_op}.")
+        undoes = {"id": prev.get("id"), "op": prev_op, "args": prev.get("args") or {},
+                  "requested_by": prev.get("requested_by"), "requested_at": prev.get("requested_at")}
     reason = str(body.get("reason") or "").strip()
     if not 10 <= len(reason) <= 2000:
         return None, (400, "Give a reason of 10 to 2,000 characters; the ledger records it with your name.")
@@ -1012,13 +1386,24 @@ def remediation_request(s, body, preview, ip):
     if cid and not CASE_ID_RE.match(cid):
         return None, (400, "Invalid case.")
     st = node["exec_status"] or {}
+    fleet = remediation_settings()
+    dry_only = body.get("dry_run") is True
+    eff = node_effective_live(node, fleet["live"])
     warnings = []
+    if dry_only:
+        warnings.append("Dry run requested: the node describes what it would do and changes nothing.")
+    elif st.get("exec_mode") == "dry-run":
+        warnings.append("This host is pinned to dry-run (node installer --exec-dry-run): nothing changes on it. "
+                        "Re-run its installer with --exec-follow to follow the orchestrator.")
+    elif st.get("exec_mode") == "orchestrator" and not fleet["live"]:
+        warnings.append("Remediation execution is dry-run for the fleet: nothing changes on the host. "
+                        "An administrator can turn it live in the Settings tab.")
     if not node["exec_status"]:
         warnings.append("This node has not reported its remediation executor yet (it may run an older version, "
                         "or the executor is not running). The request may fail on the node.")
-    elif not st.get("live"):
-        warnings.append("This node's executor is in dry-run mode: nothing changes on the host. The result says "
-                        "what would have run. (Re-run the node installer with live remediation to change this.)")
+    elif "exec_mode" not in st and not st.get("live"):
+        warnings.append("This node runs an older executor in dry-run mode: nothing changes on the host. Re-run "
+                        "its installer to follow the orchestrator's setting.")
     if op == "contain_host" and st.get("contained"):
         warnings.append("This host is already contained; containing it again refreshes the allowlist.")
     if op == "release_host" and node["exec_status"] and not st.get("contained"):
@@ -1026,9 +1411,19 @@ def remediation_request(s, body, preview, ip):
     if op == "contain_host":
         warnings.append("If the node cannot reach this orchestrator within 10 minutes of containment, it "
                         "releases itself, so a wrong allowlist cannot lock it out.")
+    if op in ("block_ip", "block_domain"):
+        warnings.append("The orchestrator, the node's model endpoint, its DNS servers and the containment "
+                        "allowlist are protected: the node refuses a block that covers any of them.")
+    if op == "block_domain":
+        warnings.append("A hosts-file sinkhole does not stop software that resolves names itself (DNS over HTTPS "
+                        "or a hard-coded resolver). Block the addresses too.")
+    if actions[op]["undo"] is None and not actions[op]["is_undo"]:
+        warnings.append("This action cannot be undone from here.")
     summary = {"node_uid": node["node_uid"], "hostname": node["hostname"], "op": op,
                "describe": actions[op]["describe"], "args": args, "reason": reason, "case_id": cid or None,
-               "live": bool(st.get("live")) if node["exec_status"] else None,
+               "undo": actions[op]["undo"], "undoes": undoes, "platform": node["platform"],
+               "commands": _preview_commands(spec, args, node["platform"]),
+               "live": (False if dry_only else eff), "dry_run": dry_only,
                "contained": bool(st.get("contained")) if node["exec_status"] else None,
                "last_seen": node["last_seen"], "warnings": warnings,
                "contain_allow": contain_allow() if op == "contain_host" else None}
@@ -1038,7 +1433,7 @@ def remediation_request(s, body, preview, ip):
     rid = f"rem-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
     # hostname: the name the node enrolled under, which names its key on the orchestrator
     req = {"id": rid, "node_uid": node["node_uid"], "hostname": node["enrolled_as"], "op": op, "args": args,
-           "reason": reason, "requested_by": s.username, "case_id": cid or None}
+           "reason": reason, "requested_by": s.username, "case_id": cid or None, "dry_run": dry_only}
     rec = {**req, "hostname": node["hostname"], "enrolled_as": node["enrolled_as"], "requested_at": iso(now),
            "client_ip": ip}
     with REMEDIATION_LOCK:
@@ -1842,6 +2237,7 @@ def get_case(key, case_id):
             "comments": [{"id": x.get("id"), "comment": x.get("comment"), "created_at": x.get("created_at"),
                           "created_by": x.get("created_by")} for x in comments],
             "alerts": alerts, "fleet_tasks": fleet, "directive_node": enrolled_node(host),
+            "remediation_on": remediation_enabled()[0],
             "kibana_url": f"{CFG.kibana_url}{'/s/' + CFG.kibana_space if CFG.kibana_space else ''}"
                           f"/app/security/cases/{case_id}"}
 
@@ -1896,9 +2292,12 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None
 
-    def session(self):
+    def session(self, pending=False):
+        """The signed-in session. One still owing its second sign-in step
+        counts only where pending=True (that step, /api/me and sign-out)."""
         c = SimpleCookie(self.headers.get("Cookie", ""))
-        return get_session(c[COOKIE].value if COOKIE in c else None)
+        s = get_session(c[COOKIE].value if COOKIE in c else None)
+        return s if s and (pending or s.mfa == "ok") else None
 
     def same_origin(self):
         """State-changing requests must come from this site's own pages."""
@@ -1922,6 +2321,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_login()
         if path == "/api/logout":
             return self.api_logout()
+        if path.startswith("/api/mfa/"):
+            return self.api_mfa_post(path)
         if path == "/api/runs":
             return self.api_start_run()
         if path.startswith("/api/chat"):
@@ -1959,7 +2360,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, self.me(s), {"Set-Cookie": cookie})
 
     def api_logout(self):
-        s = self.session()
+        s = self.session(pending=True)
         if s:
             with SESSIONS_LOCK:
                 SESSIONS.pop(s.sid, None)
@@ -1967,6 +2368,78 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=end_session, args=(s, "signed out"), daemon=True).start()
         self.send_json(200, {"ok": True},
                        {"Set-Cookie": f"{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"})
+
+    def api_mfa_post(self, path):
+        s = self.session(pending=True)
+        if not s:
+            return self.error(401, "Sign in first.")
+        ip = self.client_address[0]
+        b = self.body_json() or {}
+        if path == "/api/mfa/verify":
+            if s.mfa != "verify":
+                return self.error(409, "No code is owed for this sign-in.")
+            ok, err = totp_check(s, b.get("code"), "sign-in", ip)
+            if not ok:
+                return self.error(*err)
+            s.mfa = "ok"
+            log.info("sign-in: %s from %s (two-factor code accepted)", s.username, ip)
+            return self.send_json(200, self.me(s))
+        if path in ("/api/mfa/enroll/start", "/api/mfa/enroll/finish"):
+            # Only during sign-in, for an analyst who has no app yet
+            if s.mfa != "enroll":
+                return self.error(409, "Your account already has an authenticator app. An administrator can reset it.")
+            if totp_limited(s.username):
+                return self.error(429, "Too many wrong codes. Try again in 10 minutes.")
+            try:
+                if path.endswith("/start"):
+                    secret = TOTP.start_enrollment(s.username)
+                    if not secret:
+                        return self.error(409, "Your account already has an authenticator app. An administrator can reset it.")
+                    log.info("two-factor setup started: %s from %s", s.username, ip)
+                    uri = totp.provisioning_uri(secret, s.username)
+                    return self.send_json(200, {"secret": secret, "uri": uri,
+                                                # The setup link as a QR code for the app to scan
+                                                "qr_svg": qr.svg(uri),
+                                                "minutes": int(totp.PENDING_TTL.total_seconds() // 60)})
+                ok, why = TOTP.finish_enrollment(s.username, b.get("code"), ip)
+            except (OSError, ValueError) as exc:
+                log.error("two-factor enrollment failed: %s", exc)
+                return self.error(503, "Two-factor sign-in is unavailable. Ask an administrator to check the assistant's logs.")
+            if not ok:
+                record_failure_kind("totp", s.username)
+                return self.error(400, why)
+            s.mfa = "ok"
+            log.info("two-factor enrollment finished: %s from %s", s.username, ip)
+            return self.send_json(200, self.me(s))
+        # Administrators: turn two-factor sign-in on or off, reset an analyst's app
+        if s.mfa != "ok":
+            return self.error(401, "Sign in first.")
+        try:
+            admin = user_is_admin(s)
+        except Upstream:
+            return self.error(502, "Could not check your Elastic permissions. Try again shortly.")
+        if not admin:
+            return self.error(403, "Only an administrator (Elastic superuser) can manage two-factor sign-in.")
+        try:
+            if path == "/api/mfa/admin/settings":
+                if not isinstance(b.get("enabled"), bool):
+                    return self.error(400, "Say whether two-factor sign-in is on.")
+                TOTP.set_enabled(b["enabled"], s.username)
+                log.warning("two-factor sign-in turned %s by %s from %s", "on" if b["enabled"] else "OFF",
+                            s.username, ip)
+                return self.send_json(200, TOTP.overview())
+            user = str(b.get("username") or "").strip()
+            if not user or len(user) > 256 or any(ord(ch) < 32 for ch in user):
+                return self.error(400, "Enter the analyst's Elastic username.")
+            if path == "/api/mfa/admin/reset":
+                had = TOTP.reset(user)
+                log.info("two-factor device %s for %s by %s from %s", "reset" if had else "reset (none)",
+                         user, s.username, ip)
+                return self.send_json(200, {"ok": True, "had_device": had})
+        except (OSError, ValueError) as exc:
+            log.error("two-factor administration failed: %s", exc)
+            return self.error(503, "Two-factor sign-in is unavailable. Ask an administrator to check the assistant's logs.")
+        return self.error(404, "Not found.")
 
     def api_start_run(self):
         s = self.session()
@@ -2007,6 +2480,8 @@ class Handler(BaseHTTPRequestHandler):
                 res, err = run_directive(s, b, path.endswith("/preview"), ip)
             elif path in ("/api/remediation/preview", "/api/remediation"):
                 res, err = remediation_request(s, b, path.endswith("/preview"), ip)
+            elif path == "/api/remediation/settings":
+                res, err = remediation_settings_change(s, b, ip)
             elif re.fullmatch(r"/api/reports/[^/]+/case(/preview)?", path):
                 tid = urllib.parse.unquote(path.split("/")[3])
                 if not TASK_RE.match(tid):
@@ -2087,17 +2562,30 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def me(s):
         return {"username": s.username, "full_name": s.full_name, "expires": iso(s.expires),
-                "idle_minutes": CFG.idle_min, "kibana_url": CFG.kibana_url}
+                "idle_minutes": CFG.idle_min, "kibana_url": CFG.kibana_url, "mfa": s.mfa,
+                "version": installed_version(),
+                "totp": {"enabled": totp_enabled(), "enrolled": bool(totp_enrolled(s.username))}}
 
     # --- read API
     def api_get(self, path, q):
-        s = self.session()
+        s = self.session(pending=True)
+        if s and path == "/api/me":
+            return self.send_json(200, self.me(s))
+        if s and s.mfa != "ok":
+            s = None
         if not s:
             return self.error(401, "Sign in first.")
         arg = lambda k, d="": (q.get(k) or [d])[0]
         try:
-            if path == "/api/me":
-                return self.send_json(200, self.me(s))
+            if path == "/api/mfa/admin":
+                if not user_is_admin(s):
+                    return self.error(403, "Only an administrator (Elastic superuser) can manage two-factor sign-in.")
+                try:
+                    view = TOTP.overview()
+                except (OSError, ValueError) as exc:
+                    log.error("two-factor store unreadable: %s", exc)
+                    return self.error(503, "The two-factor store cannot be read. Check the assistant's logs.")
+                return self.send_json(200, view)
             if path == "/api/fleet":
                 return self.send_json(200, fleet_overview())
             if path == "/api/reports":
@@ -2141,6 +2629,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, notes_view(s))
             if path == "/api/queue":
                 return self.send_json(200, queue_status() or {"entries": [], "missing": True})
+            if path == "/api/remediation/settings":
+                return self.send_json(200, remediation_settings_view())
             if path == "/api/remediation":
                 node = arg("node")
                 return self.send_json(200, remediation_view(s, node if TASK_RE.match(node or "") else None))
@@ -2221,7 +2711,7 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    global CFG, GRANT_KEY, ES_CTX
+    global CFG, GRANT_KEY, ES_CTX, TOTP
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--env", help="read settings from this file (testing)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -2239,6 +2729,12 @@ def main():
         raise SystemExit(f"soc-assistant: cannot read ASSISTANT_GRANT_KEY_FILE: {exc}")
     if not GRANT_KEY:
         raise SystemExit("soc-assistant: ASSISTANT_GRANT_KEY_FILE is empty")
+    TOTP = totp.Store(CFG.totp_file)
+    try:
+        TOTP.overview()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"soc-assistant: cannot read ASSISTANT_TOTP_FILE {CFG.totp_file}: {exc}")
+    log.info("two-factor sign-in: %s", "on" if totp_enabled() else "OFF (turned off in the Settings tab)")
     ES_CTX = ssl.create_default_context(cafile=CFG.ca_cert or None)
     # Python 3.13+ turns on strict X.509 checks, which reject the CA that
     # Elasticsearch generates at install (no key-usage extension). The chain

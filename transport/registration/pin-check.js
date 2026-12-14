@@ -1,4 +1,4 @@
-// MCP tool-description pin check (v0.2, rec #6).
+// MCP tool-description pin check (design rec #6).
 //
 // Calls tools/list on an MCP endpoint and compares the advertised tool
 // name/description/inputSchema hashes against a pinned manifest. --write

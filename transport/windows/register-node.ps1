@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Enroll this Windows node with the orchestrator (v0.2 registration).
+  Enroll this Windows node with the orchestrator (registration).
 
 .DESCRIPTION
   PowerShell port of transport/node/register-node.js. The operator

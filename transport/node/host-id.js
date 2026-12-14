@@ -1,4 +1,4 @@
-// This host's stable identity for the orchestrator (v0.2).
+// This host's stable identity for the orchestrator.
 //
 // The machine ID is what Elastic Agent and the Beats report as `host.id`
 // on every event, so the case dispatcher can route a SIEM case to the node it

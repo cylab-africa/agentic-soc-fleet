@@ -197,3 +197,12 @@ trust_ca_system_service() {  # trust_ca_system_service UNIT
     | sudo tee "/etc/systemd/system/$unit.d/override.conf" >/dev/null
   sudo systemctl daemon-reload
 }
+
+# "v0.3-4abaaf2 (built 2026-12-14 09:41 UTC)" from a bundle's or an install's
+# VERSION file (line 1: the version, line 2: "built ..."), or the fallback.
+fleet_version_text() {
+  local f="$1" none="${2:-none}" v b
+  v="$(head -n1 "$f" 2>/dev/null | tr -cd 'A-Za-z0-9._+-' || true)"
+  b="$(sed -n '2s/^built //p' "$f" 2>/dev/null | tr -cd 'A-Za-z0-9 :.-' || true)"
+  if [ -n "$v" ]; then echo "$v${b:+ (built $b)}"; else echo "$none"; fi
+}

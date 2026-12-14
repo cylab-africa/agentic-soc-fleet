@@ -1,4 +1,4 @@
-// v0.2 queue status — orchestrator side, read-only.
+// Queue status — orchestrator side, read-only.
 //
 // Shows each enrolled node's queue (waiting / delivered-unacked, age, expiry,
 // merged count) and recent expiries. Runs the same expiry pass as the poll

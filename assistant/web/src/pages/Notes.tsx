@@ -127,7 +127,7 @@ export default function AnalystNotes() {
         {paged.pager}
         {data.can_add ? (open === 'new'
           ? <NoteForm initial={EMPTY} busy={busy} error={err} save="Save note" onCancel={() => setOpen(null)} onSave={(d) => act('/api/notes', bodyOf(d))} />
-          : <button type="button" onClick={() => { setErr(null); setMove(false); setOpen('new'); }}>Add a note</button>)
+          : <p className="add-note"><button type="button" onClick={() => { setErr(null); setMove(false); setOpen('new'); }}>Add a note</button></p>)
           : data.enabled && <p className="muted small">Adding notes requires an Elastic role that can close alerts.</p>}
       </Section>
     </>

@@ -11,6 +11,7 @@ import ChatPage from './pages/Chat';
 import SettingsPage from './pages/Settings';
 import DirectivePage from './pages/Directive';
 import RemediatePage from './pages/Remediate';
+import { SignInStep } from './pages/TwoFactor';
 import type { ChatFocus } from './api';
 
 // Hash routes: #/siem/<investigations|triage>[/<id>] (default), #/cases[/<id>], #/reports[/<task>],
@@ -51,16 +52,20 @@ export default function App() {
   if (!checked) return <main className="center"><p className="muted">Loading…</p></main>;
   // A new sign-in always starts on the Investigations tab
   if (!me) return <Login onSignedIn={(m) => { window.location.hash = '#/siem/investigations'; setMe(m); }} />;
+  // Password accepted; the two-factor step is still owed
+  if (me.mfa !== 'ok') return <SignInStep me={me} onDone={setMe}
+                                          onCancel={async () => { try { await post('/api/logout'); } finally { setMe(null); } }} />;
 
   const signOut = async () => { try { await post('/api/logout'); } finally { setMe(null); } };
   const [page, ...rest] = route;
   // The directive and remediation pages belong to AI Fleet, or to AI Cases when sent from a case
-  const navPage = page === 'directive' || page === 'remediate' ? (rest[1] ? 'cases' : 'fleet') : page;
+  const navPage = page === 'directive' || page === 'remediate' ? (rest[1] && !rest[1].startsWith('undo:') ? 'cases' : 'fleet') : page;
 
   return (
     <div className="shell">
       <header className="topbar">
-        <div className="brand">SIEM AI Assistant</div>
+        <div className="brand">SIEM AI Assistant
+          {me.version && <div className="version" title="Installed version">{me.version}</div>}</div>
         <nav aria-label="Main">
           {NAV.map(([id, label]) => (
             <a key={id} href={`#/${id}`} className={navPage === id ? 'active' : ''}
@@ -82,7 +87,9 @@ export default function App() {
         {page === 'chat' && <ChatPage focus={chatFocus(rest)} />}
         {page === 'settings' && <SettingsPage />}
         {page === 'directive' && rest[0] && <DirectivePage node={rest[0]} caseId={rest[1]} />}
-        {page === 'remediate' && rest[0] && <RemediatePage node={rest[0]} caseId={rest[1]} />}
+        {page === 'remediate' && rest[0] && <RemediatePage node={rest[0]}
+                                                            caseId={rest.slice(1).find((x) => x && !x.startsWith('undo:'))}
+                                                            undo={rest.find((x) => x.startsWith('undo:'))?.slice(5)} />}
         {!NAV.some(([id]) => id === page) && page !== 'directive' && page !== 'remediate' && <p>Unknown page. <a href="#/siem/investigations">Go to Investigations.</a></p>}
       </main>
     </div>

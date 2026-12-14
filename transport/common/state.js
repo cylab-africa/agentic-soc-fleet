@@ -1,4 +1,4 @@
-// Shared SQLite state for the orchestrator (v0.2).
+// Shared SQLite state for the orchestrator.
 //
 // Replaces the JSON read-modify-write files (bindings.json, queue.json) whose
 // concurrent writers silently lost records — the registration and poll servers

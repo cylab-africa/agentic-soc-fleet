@@ -21,8 +21,8 @@ const C = await import(`${T}/node/contain.js`);
 const { handle } = await import(`${T}/node/exec-core.js`);
 const { openApprovals, mintApproval } = await import(`${T}/node/approvals.js`);
 const { validateIntent } = await import(`${T}/node/intent.js`);
-const { mint } = await import(`${T}/registration/remediate-mint.js`);
-const { enqueue } = await import(`${T}/registration/remediate-enqueue.js`);
+const { mint, remediationOn: mintOn } = await import(`${T}/registration/remediate-mint.js`);
+const { enqueue, remediationOn: enqueueOn } = await import(`${T}/registration/remediate-enqueue.js`);
 const S = await import(`${T}/common/state.js`);
 const PC = await import(`${T}/node/poll-client.js`);
 const policy = JSON.parse(fs.readFileSync(`${T}/node/policy.json`, 'utf8'));
@@ -35,12 +35,12 @@ const lookup = async (h) => ({ 'orch.example.org': [{ address: '10.0.0.2', famil
   'elastic.example.org': [{ address: '10.0.0.3', family: 4 }] })[h] || [];
 const valid = (op, args) => validateIntent({ op, task_id: 't', nonce: '12345678', args }, policy).ok;
 
-test('policy: mapped actions allowed, quarantine refused, isolate_host gone', () => {
-  for (const op of ['contain_host', 'release_host', 'block_ip', 'kill_process', 'disable_service'])
+test('policy: version 3, mapped actions allowed, isolate_host gone', () => {
+  assert.equal(policy.version, 3);
+  for (const op of ['contain_host', 'release_host', 'block_ip', 'kill_process', 'disable_service', 'quarantine_file'])
     assert.equal(policy.ops[op].verdict, 'allow', op);
-  assert.equal(policy.ops.quarantine_file_unix.verdict, 'ask');
-  assert.equal(policy.ops.quarantine_file_win.verdict, 'ask');
   assert.equal(valid('isolate_host', {}), false);
+  assert.equal(valid('quarantine_file_unix', { path: '/tmp/x' }), false, 'v2 ops are gone');
 });
 
 test('endpoints argument type', () => {
@@ -113,9 +113,14 @@ test('executor: dry-run, replay, ask, tampering', async () => {
   assert.equal((await handle(req(ci), ctx)).code, 6, 'replay');
   out = await handle(req({ op: 'release_host', task_id: 'rem-2', nonce: 'n0000002', args: {} }), ctx);
   assert.equal(out.outcome, 'dry-run');
-  out = await handle(req({ op: 'kill_process', task_id: 'rem-3', nonce: 'n0000003', args: { pid: 4242 } }), ctx);
-  assert.equal(out.outcome, 'dry-run');
-  out = await handle(req({ op: 'quarantine_file_unix', task_id: 'rem-4', nonce: 'n0000004', args: { path: '/tmp/x' } }), ctx);
+  out = await handle(req({ op: 'block_ip', task_id: 'rem-3', nonce: 'n0000003', args: { ip: '198.51.100.7', direction: 'inbound' } }), ctx);
+  assert.equal(out.outcome, 'dry-run', out.message);
+  assert.match(out.message, /would run: iptables -I INPUT -s 198\.51\.100\.7/);
+  out = await handle(req({ op: 'block_ip', task_id: 'rem-3b', nonce: 'n0000013', args: { ip: '10.0.0.2', direction: 'both' } }), ctx);
+  assert.equal(out.code, 3, 'the orchestrator address is protected, even with a valid approval');
+  assert.match(out.message, /must stay reachable/);
+  const askPolicy = { ...policy, ops: { ...policy.ops, quarantine_file: { ...policy.ops.quarantine_file, verdict: 'ask' } } };
+  out = await handle(req({ op: 'quarantine_file', task_id: 'rem-4', nonce: 'n0000004', args: { path: '/tmp/x' } }), { ...ctx, policy: askPolicy });
   assert.equal(out.code, 4, 'ask is refused');
   const t = req({ op: 'block_ip', task_id: 'rem-5', nonce: 'n0000005', args: { ip: '203.0.113.9', direction: 'inbound' } });
   t.intent.args.ip = '203.0.113.10';
@@ -142,7 +147,9 @@ test('mint: approval binds the exact intent; policy and arguments are enforced',
   // contain_host takes the allowlist from the orchestrator settings, never from the request
   const c = mint(request({ op: 'contain_host', args: { allow: '198.51.100.1:22' } }), { policy, keyDir: kd, containAllow: 'elastic.example.org:9200' });
   assert.deepEqual(c.entry.args, { allow: 'elastic.example.org:9200' });
-  for (const [o, why] of [[{ op: 'quarantine_file_unix', args: { path: '/tmp/x' } }, /not allowed/],
+  const askPolicy = { ...policy, ops: { ...policy.ops, quarantine_file: { ...policy.ops.quarantine_file, verdict: 'ask' } } };
+  assert.match(mint(request({ op: 'quarantine_file', args: { path: '/tmp/x' } }), { policy: askPolicy, keyDir: kd }).error, /not allowed/);
+  for (const [o, why] of [[{ op: 'quarantine_file_unix', args: { path: '/tmp/x' } }, /unknown action/],
                           [{ op: 'isolate_host', args: {} }, /unknown action/],
                           [{ args: { ip: '203.0.113.9; reboot', direction: 'both' } }, /bad arg ip/],
                           [{ args: { ip: '203.0.113.9', direction: 'both', extra: 1 } }, /unexpected arg/],
@@ -207,4 +214,31 @@ test('poll client: an unreachable executor is reported as an error result', asyn
   const r = await PC.execRequest({ intent: {}, approval: '' }, { socket: path.join(tmp(), 'none.sock'), timeoutMs: 2000 });
   assert.equal(r.code, 7);
   assert.match(r.message, /not reachable/);
+});
+
+// ---------------------------------------------------------------- read-only mode (REMEDIATION_ENABLED=false)
+test('read-only node: remediations are refused, never passed to an executor', async () => {
+  const st = { dispatched: {}, remediation: {}, remediation_done: {} };
+  let called = 0;
+  const exec = async () => { called++; return { code: 0, verdict: 'ALLOW', outcome: 'executed', message: '' }; };
+  const list = [{ id: 'rem-9', request: { intent: { op: 'contain_host', task_id: 'rem-9' }, approval: 'x' } }];
+  assert.equal(await PC.runRemediations(st, list, exec, () => {}, false), 1);
+  assert.equal(called, 0, 'the executor is never contacted');
+  assert.equal(st.remediation['rem-9'].outcome, 'refused');
+  assert.match(st.remediation['rem-9'].message, /investigation-only/);
+});
+
+test('read-only switch: node, minting and queueing services read REMEDIATION_ENABLED', () => {
+  const d = tmp();
+  const nodeEnv = path.join(d, 'node.env'), remEnv = path.join(d, 'remediation.env');
+  fs.writeFileSync(nodeEnv, 'NODE_ID=ws-1\nREMEDIATION_ENABLED=false\n');
+  fs.writeFileSync(remEnv, 'REMEDIATION_ENABLED=false\nCONTAIN_ALLOW=\n');
+  assert.equal(PC.remediationEnabled({}, nodeEnv), false, 'from node.env');
+  assert.equal(PC.remediationEnabled({ REMEDIATION_ENABLED: 'true' }, nodeEnv), true, 'the environment wins');
+  assert.equal(PC.remediationEnabled({}, path.join(d, 'missing.env')), true, 'on by default');
+  for (const on of [mintOn, enqueueOn]) {
+    assert.equal(on({}, remEnv), false);
+    assert.equal(on({}, path.join(d, 'missing.env')), true);
+    assert.equal(on({ REMEDIATION_ENABLED: 'off' }, path.join(d, 'missing.env')), false);
+  }
 });

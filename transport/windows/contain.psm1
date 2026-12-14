@@ -198,12 +198,22 @@ function Write-FleetContainState([string]$StateDir, $State) {
   Move-Item -LiteralPath "$f.tmp" -Destination $f -Force
 }
 
+# Added to every status: the policy version, platform and actions this node
+# runs (set once by the executor service at start-up)
+# (Process-wide, so every loaded copy of this module writes the same fields.)
+function Set-FleetStatusExtra([System.Collections.IDictionary]$Extra) { $global:AgenticFleetStatusExtra = $Extra }
+
 function Write-FleetExecStatus([string]$StatusFile, [bool]$Live, $State) {
   if (-not $StatusFile) { return }
   $g = { param($n) if ($State -and $State.PSObject.Properties[$n]) { $State.$n } else { $null } }
   $s = [ordered]@{ live = $Live; contained = [bool](& $g 'contained'); contained_since = (& $g 'since')
                    confirmed = [bool](& $g 'confirmed'); auto_released_at = (& $g 'auto_released_at')
                    released_at = (& $g 'released_at'); updated_at = [DateTime]::UtcNow.ToString('o') }
+  $extra = Get-Variable -Name AgenticFleetStatusExtra -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+  if ($extra) { foreach ($k in $extra.Keys) { $s[$k] = $extra[$k] } }
+  # An executor that follows the orchestrator is not live by itself: each
+  # approval says. Older assistants read only "live"; newer ones use exec_mode.
+  if ($extra -and $extra.Contains('exec_mode')) { $s.live = $false }
   [System.IO.File]::WriteAllText("$StatusFile.tmp", ($s | ConvertTo-Json -Compress))
   Move-Item -LiteralPath "$StatusFile.tmp" -Destination $StatusFile -Force
 }
@@ -241,4 +251,4 @@ function Invoke-FleetContainCheck([string]$StateDir, [string]$StatusFile, [bool]
 
 Export-ModuleMember -Function ConvertFrom-FleetEndpoints, Get-FleetContainPlan, Get-FleetBlockRanges, Get-FleetContainRanges,
   Invoke-FleetContainApply, Invoke-FleetContainRelease, Read-FleetContainState, Write-FleetContainState, Write-FleetExecStatus,
-  Test-FleetReachable, Invoke-FleetContainCheck, Get-FleetNodeEndpoints
+  Test-FleetReachable, Invoke-FleetContainCheck, Get-FleetNodeEndpoints, Get-FleetDnsServers, Set-FleetStatusExtra

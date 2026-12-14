@@ -1450,7 +1450,15 @@ nodes and node software, installed as agentic-fleet). "Elastic Fleet" is
 Elastic's manager of Elastic Agents. In everything you write, use one of these
 two names, never "Fleet", "the fleet" or "fleet node" alone: say "AI Fleet
 node", "AI Fleet installer", "enrolled in Elastic Fleet". Copy file paths, and
-the names of services and tasks, exactly."""
+the names of services and tasks, exactly.
+
+Logins: call failed logins "brute force" or "password guessing" only when the
+data shows many password attempts against accounts that exist on the host. A
+vulnerability scanner's or penetration tester's login checks (a few attempts,
+nonexistent or default account names such as invalid-user, admin or test, or
+attempts that stop after a check) are scanning or account enumeration: say
+"SSH login probing" or "invalid-user login attempts" instead. Name the source,
+and say whether any attempt succeeded."""
 
 DEPLOYMENT_CONTEXT_RULES = """Deployment context lists this SOC's own components. It is worked out from
 the SOC's installation and enrollment records, not from analyst notes or from

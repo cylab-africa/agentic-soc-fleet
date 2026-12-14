@@ -238,11 +238,20 @@ export function writeState(stateDir, st) {
 }
 
 // A short, readable status for the poll client to report (no secrets).
+// Added to every status: the policy version, platform and actions this node
+// runs (set once by the executor service at start-up)
+let STATUS_EXTRA = {};
+export function setStatusExtra(extra) { STATUS_EXTRA = { ...extra }; }
+
 export function writeStatus(file, { live, st }) {
   if (!file) return;
   const s = { live: Boolean(live), contained: Boolean(st.contained), contained_since: st.since || null,
               confirmed: Boolean(st.confirmed), auto_released_at: st.auto_released_at || null,
-              released_at: st.released_at || null, updated_at: new Date().toISOString() };
+              released_at: st.released_at || null, updated_at: new Date().toISOString(), ...STATUS_EXTRA };
+  // An executor that follows the orchestrator is not live by itself: each
+  // approval says. Older assistants read only "live", so it is false here and
+  // the new ones use exec_mode with the fleet setting.
+  if (STATUS_EXTRA.exec_mode) s.live = false;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(s) + '\n', { mode: 0o644 });

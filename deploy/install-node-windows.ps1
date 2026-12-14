@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Install, upgrade or remove the Agentic Security Fleet v0.2 node on Windows.
+  Install, upgrade or remove the Agentic Security Fleet node on Windows.
 
 .DESCRIPTION
   Everything runs on Windows PowerShell 5.1, which is part of Windows: no
@@ -19,8 +19,10 @@
       offering the orchestrator's defaults;
     - registers the "Agentic Fleet Poll" scheduled task (SYSTEM, at startup,
       restarts on failure) and "Agentic Fleet Exec", the remediation executor
-      (loopback only, dry-run unless -ExecLive; every action also needs an
-      approval minted on the orchestrator with this node's key).
+      (loopback only; live or dry-run as the orchestrator says, unless
+      -ExecDryRun pins this host to dry-run; every action also needs an
+      approval minted on the orchestrator with this node's key). With
+      -NoRemediation it registers no executor: the node is investigation-only.
 
   Re-running it on an installed node upgrades the code in place and keeps the
   settings, enrollment and secrets, unless you choose to change them.
@@ -32,17 +34,26 @@
 
 .PARAMETER Reenroll
   Enroll again even if the node already has a certificate (new key).
-.PARAMETER ExecLive
-  Make the remediation executor live (asks to confirm). Re-runs keep the
-  current mode; a new install is dry-run.
+.PARAMETER ExecFollow
+  The remediation executor follows the orchestrator's live or dry-run setting
+  (SIEM AI Assistant > Settings). This is the default; use it to undo
+  -ExecDryRun. -ExecLive is an older name for it.
 .PARAMETER ExecDryRun
-  Put the remediation executor back in dry-run.
+  Pin this host's remediation executor to dry-run, whatever the orchestrator
+  says. Re-runs keep the host's choice.
+.PARAMETER NoRemediation
+  Investigation-only node: no remediation executor, and the poll client
+  refuses any remediation (REMEDIATION_ENABLED false in node.json). Re-runs
+  keep the earlier choice; the default is on.
+.PARAMETER Remediation
+  Turn remediation back on after -NoRemediation.
 .PARAMETER Uninstall
   Remove the scheduled tasks and the code. Asks before deleting settings,
   certificates, secrets and the node key.
 #>
 [CmdletBinding()]
-param([switch]$Reenroll, [switch]$ExecLive, [switch]$ExecDryRun, [switch]$Uninstall)
+param([switch]$Reenroll, [switch]$ExecFollow, [switch]$ExecLive, [switch]$ExecDryRun, [switch]$NoRemediation, [switch]$Remediation,
+      [switch]$Uninstall)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
@@ -124,7 +135,16 @@ if ($Uninstall) {
   exit 0
 }
 
-Log 'Agentic Security Fleet v0.2 - Windows node installer'
+# "v0.3-4abaaf2 (built 2026-12-14 09:41 UTC)" from a VERSION file (line 1: the
+# version, line 2: "built ..."), or the fallback
+function Get-VersionText([string]$Path, [string]$None = 'none') {
+  $lines = @(Get-Content -LiteralPath $Path -TotalCount 2 -ErrorAction SilentlyContinue)
+  if (-not $lines.Count -or -not ([string]$lines[0]).Trim()) { return $None }
+  $v = ([string]$lines[0]).Trim() -replace '[^\w.+-]', ''
+  $b = if ($lines.Count -gt 1) { (([string]$lines[1]) -replace '^built ', '' -replace '[^\w :.-]', '').Trim() } else { '' }
+  if ($b) { return "$v (built $b)" } else { return $v }
+}
+Log ("Agentic Security Fleet - Windows node installer, version " + (Get-VersionText (Join-Path $bundle 'VERSION') 'from a repository copy (no VERSION file)'))
 
 # ------------------------------------------------------------------ older installs
 $old = @()
@@ -135,7 +155,7 @@ if (Test-Path -LiteralPath $oldExec) { $old += "Node.js executor in $oldExec" }
 if ($old.Count) {
   Warn 'Found pieces of an earlier (Node.js or OpenClaw based) node install:'
   $old | ForEach-Object { Write-Host "    - $_" }
-  if (Confirm-Yes 'Remove them? (v0.2 nodes need no inbound port and no Node.js)') {
+  if (Confirm-Yes 'Remove them? (current nodes need no inbound port and no Node.js)') {
     foreach ($t in @('agentic-fleet-node-mcp', 'openclaw-node-mcp', $taskExec)) {
       if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $t -Confirm:$false }
     }
@@ -197,23 +217,56 @@ if ($doEnroll) {
   if (-not $enrollSecret) { Die 'the enrollment secret is required' }
 }
 
-$wasLive = ($cfg.EXEC_LIVE -eq $true) -or ([string]$cfg.EXEC_LIVE -eq '1')
-$execLive = $wasLive
-if ($ExecDryRun) { $execLive = $false }
-if ($ExecLive -and -not $wasLive) {
-  Warn 'LIVE: actions approved on the orchestrator will run (firewall blocks, taskkill, service disable).'
-  $execLive = Confirm-No 'Make the remediation executor live?'
+# Remediation on this node: on unless -NoRemediation (or an earlier run) turned it off
+$remediationOn = -not ([string]$cfg.REMEDIATION_ENABLED -match '^(?i)(false|0|no|off)$')
+if ($NoRemediation) { $remediationOn = $false }
+if ($Remediation) { $remediationOn = $true }
+$cfg.REMEDIATION_ENABLED = $remediationOn
+if (-not $remediationOn) { Info 'Remediation: OFF. This node is investigation-only: no remediation executor is registered.' }
+
+# The executor follows the orchestrator's live or dry-run setting unless this
+# host is pinned to dry-run (-ExecDryRun). Re-runs keep the host's choice; a
+# node.json from an older installer (no EXEC_MODE) follows the orchestrator.
+$oldMode = if ([string]$cfg.EXEC_MODE -eq 'dry-run') { 'dry-run' } else { 'orchestrator' }
+$execMode = $oldMode
+if ($ExecFollow -or $ExecLive) { $execMode = 'orchestrator' }
+if ($ExecDryRun) { $execMode = 'dry-run' }
+if (-not $remediationOn) { $execMode = 'dry-run' }
+$cfg.EXEC_MODE = $execMode
+$execLive = $execMode -eq 'orchestrator'
+$modeText = if ($execLive) { 'follows the orchestrator (live or dry-run, set in the SIEM AI Assistant''s Settings tab)' } else { 'dry-run, pinned on this host (-ExecFollow to follow the orchestrator)' }
+
+# Protected objects the remediation executor always refuses to touch, on top
+# of its built-in list (Administrator, SYSTEM, the fleet's tasks, Elastic
+# Agent and Defend, Windows directories...). Comma-separated in node.json; a
+# re-run keeps values already there.
+#   PROTECTED_ACCOUNTS  the administrator running this installer
+#   PROTECTED_SERVICES  WinRM and Remote Desktop, only if enabled now
+#   SECURITY_AGENTS     what restore_security_agent may re-enable
+function Set-CfgDefault([string]$Name, [string]$Value) {
+  if (-not $cfg.PSObject.Properties[$Name]) { $cfg | Add-Member -NotePropertyName $Name -NotePropertyValue $Value }
 }
-$cfg.EXEC_LIVE = $execLive
+$me = ([Security.Principal.WindowsIdentity]::GetCurrent().Name -split '\\')[-1]
+if ($me -ieq 'SYSTEM' -or $me -like '*$') { $me = '' }
+$remoteAdmin = @()
+foreach ($svc in @('WinRM', 'TermService')) {
+  $w = Get-CimInstance -ClassName Win32_Service -Filter ("Name = '{0}'" -f $svc) -ErrorAction SilentlyContinue
+  if ($w -and $w.StartMode -ne 'Disabled') { $remoteAdmin += $svc }
+}
+Set-CfgDefault 'PROTECTED_ACCOUNTS' $me
+Set-CfgDefault 'PROTECTED_SERVICES' ($remoteAdmin -join ',')
+Set-CfgDefault 'SECURITY_AGENTS' 'WinDefend,Elastic Agent,ElasticEndpoint,Sysmon,Sysmon64,EventLog,defender-realtime'
 
 Write-Host ''
 Log 'Review'
 @"
+    Installing       : $(Get-VersionText (Join-Path $bundle 'VERSION') 'a repository copy')
+    Installed now    : $(Get-VersionText (Join-Path $codeDir 'VERSION'))
     Node host name   : $($cfg.hostname)
     Orchestrator     : $($cfg.poll_url) (poll), $($cfg.report_url) (reports)
     Model            : $(if (-not $askModel) { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" } elseif ($doEnroll) { 'the orchestrator''s, unless you choose another after enrollment' } else { 'asked after you proceed' })
     Enroll           : $(if ($doEnroll) { 'yes (CA, certificate, token and model defaults from the orchestrator)' } else { 'no (already enrolled)' })
-    Executor         : $(if ($execLive) { 'LIVE (approved actions run)' } else { 'dry-run (approved actions are logged, not run)' })
+    Executor         : $(if (-not $remediationOn) { 'none: remediation OFF, investigation-only (-Remediation turns it on)' } else { "remediation on; $modeText" })
     Code             : $codeDir
     Data             : $dataDir
 "@ | Write-Host
@@ -241,6 +294,17 @@ function Save-NodeConfig {
   [System.IO.File]::WriteAllText($paths.Config, (ConvertTo-FleetJson $out -Pretty), $utf8)
 }
 Save-NodeConfig
+
+# The audit policy in force at install, which restore_audit_policy re-applies
+# after an attacker clears or weakens it. Kept if already captured (a re-run
+# must not adopt a policy an attacker left behind); delete it to re-capture.
+$baseDir = Join-Path $paths.Exec 'baseline'
+$baseline = Join-Path $baseDir 'audit.csv'
+if ($remediationOn -and -not (Test-Path -LiteralPath $baseline)) {
+  if (-not (Test-Path -LiteralPath $baseDir)) { New-Item -ItemType Directory -Force -Path $baseDir | Out-Null }
+  & auditpol.exe /backup "/file:$baseline" | Out-Null
+  if ($LASTEXITCODE -eq 0) { Info "Audit baseline saved for restore_audit_policy ($baseline)" } else { Warn "auditpol /backup failed ($LASTEXITCODE): restore_audit_policy will refuse" }
+} elseif (Test-Path -LiteralPath $baseline) { Info "Audit baseline kept ($baseline)" }
 $installAction = if ($existing) { 'upgrade' } else { 'install' }
 Save-InstallTime $installAction
 
@@ -390,8 +454,22 @@ function Register-FleetTask ($name, $script, $description) {
 }
 Log "Registering the '$taskPoll' scheduled task (SYSTEM, at startup)"
 Register-FleetTask $taskPoll 'poll-client.ps1' 'Agentic Security Fleet: polls the orchestrator and runs read-only investigations.'
-Log "Registering the '$taskExec' scheduled task (SYSTEM, $(if ($execLive) { 'LIVE' } else { 'dry-run' }), 127.0.0.1:8774)"
-Register-FleetTask $taskExec 'exec-service.ps1' 'Agentic Security Fleet: governed remediation executor (loopback only).'
+if ($remediationOn) {
+  Log "Registering the '$taskExec' scheduled task (SYSTEM, $modeText, 127.0.0.1:8774)"
+  Register-FleetTask $taskExec 'exec-service.ps1' 'Agentic Security Fleet: governed remediation executor (loopback only).'
+} else {
+  # Investigation-only: remove an executor an earlier run registered. A
+  # contained host keeps its firewall rules until released, so refuse then.
+  $execStatus = Join-Path $paths.Exec 'status.json'
+  if ((Test-Path -LiteralPath $execStatus) -and ((Get-Content -LiteralPath $execStatus -Raw) -match '"contained"\s*:\s*true')) {
+    Die 'this host is contained. Release it from the SIEM AI Assistant (Remediate > Release host) before turning remediation off.'
+  }
+  if (Get-ScheduledTask -TaskName $taskExec -ErrorAction SilentlyContinue) {
+    Log "Remediation is off: removing the '$taskExec' scheduled task"
+    Stop-ScheduledTask -TaskName $taskExec -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $taskExec -Confirm:$false
+  }
+}
 Start-Sleep -Seconds 5
 $state = (Get-ScheduledTask -TaskName $taskPoll).State
 if ($state -eq 'Running') { Info "$taskPoll is running" } else { Warn "$taskPoll state is '$state': see $($paths.Logs)\poll.log" }

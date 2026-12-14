@@ -1,4 +1,4 @@
-// v0.2 registration (enrollment) client — node side (Linux, macOS).
+// Registration (enrollment) client — node side (Linux, macOS).
 //
 // The operator gives the node only the orchestrator's address and the
 // enrollment secret. The secret authenticates both ends and is never sent

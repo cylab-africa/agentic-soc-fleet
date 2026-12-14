@@ -1,7 +1,7 @@
-# Windows node test checklist (v0.2)
+# Windows node test checklist
 
 First real run of the PowerShell node on Windows PowerShell 5.1. Use a Windows
-11 VM that can reach a v0.2 orchestrator (ports 8772, 8773, 8770) and the model
+11 VM that can reach the orchestrator (ports 8772, 8773, 8770) and the model
 endpoint. Record the result of each step; anything that fails, copy the last
 lines of the log named in the step.
 
@@ -19,7 +19,7 @@ Take a VM snapshot now, so you can rerun from a clean machine.
 
 ## 1. Bundle
 
-1. Copy `windows-node.zip` and `SHA256SUMS` from `dist/v0.2-*/` to the VM.
+1. Copy `windows-node.zip` and `SHA256SUMS` from `dist/v0.3-*/` to the VM.
 2. In PowerShell, compare the hash with `SHA256SUMS`:
    `Get-FileHash .\windows-node.zip -Algorithm SHA256`
 3. `Expand-Archive .\windows-node.zip -DestinationPath C:\fleet-install`

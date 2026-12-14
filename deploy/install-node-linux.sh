@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install-node-linux.sh - install, upgrade or remove the Agentic Security Fleet
-# v0.2 node on Linux (tested on Ubuntu 24.04, 22.04 and 20.04; any systemd
+# node on Linux (tested on Ubuntu 24.04, 22.04 and 20.04; any systemd
 # distribution with Node.js 22.5 or later).
 #
 # No OpenClaw: each directive runs through the bounded, read-only
@@ -23,20 +23,27 @@
 #     read-only collection needs (read any file, read other processes' /proc
 #     entries), no ptrace or other debugging system calls, no new privileges;
 #   - installs the remediation executor (agentic-fleet-exec.socket and
-#     .service, root, dry-run unless --exec-live): it runs only actions
+#     .service, root; live or dry-run as the orchestrator says, unless
+#     --exec-dry-run pins this host to dry-run): it runs only actions
 #     approved with this node's key from the orchestrator, through a socket
-#     that only administrators (the sudo group) can use.
+#     that only administrators (the sudo group) can use. With
+#     --no-remediation it installs no executor: the node is investigation-only.
 #
 # Re-running it upgrades the code in place and keeps the settings, enrollment
 # and secrets unless you choose to change them.
 #
 # Usage (from the unpacked ubuntu-node.tgz, as a user with sudo, or as root):
-#   ./deploy/install-node-linux.sh [--reenroll] [--update-node] [--exec-live | --exec-dry-run]
+#   ./deploy/install-node-linux.sh [--reenroll] [--update-node] [--exec-follow | --exec-dry-run]
+#                                  [--no-remediation | --remediation]
 #   ./deploy/install-node-linux.sh --uninstall
 # --update-node moves the NodeSource repository to the newest LTS major
 # (without it, a re-run keeps the major already configured and installs its
-# latest release). --exec-live / --exec-dry-run switch the executor (re-runs
-# keep its current mode; a new install is dry-run).
+# latest release). The executor follows the orchestrator's live or dry-run
+# setting (SIEM AI Assistant > Settings); --exec-dry-run pins this host to
+# dry-run and --exec-follow undoes that (re-runs keep the host's choice;
+# --exec-live is an older name for --exec-follow). --no-remediation makes the
+# node investigation-only (no executor; the poll client refuses remediations);
+# --remediation turns it back on. Re-runs keep the earlier choice; default on.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUNDLE="$(cd "$HERE/.." && pwd)"
@@ -49,9 +56,11 @@ for a in "$@"; do
     --reenroll) REENROLL=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --update-node) UPDATE_NODE=1 ;;
-    --exec-live) EXEC_MODE=1 ;;
-    --exec-dry-run) EXEC_MODE=0 ;;
-    -h|--help) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --exec-follow|--exec-live) EXEC_MODE=orchestrator ;;
+    --exec-dry-run) EXEC_MODE=dry-run ;;
+    --no-remediation) REMEDIATION=false ;;
+    --remediation) REMEDIATION=true ;;
+    -h|--help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $a" ;;
   esac
 done
@@ -88,7 +97,7 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 [ -f "$SRC/investigate-node.js" ] || die "the bundle is incomplete ($SRC/investigate-node.js missing): unpack ubuntu-node.tgz and run from it"
-log "Agentic Security Fleet v0.2 - Linux node installer"
+log "Agentic Security Fleet - Linux node installer, version $(fleet_version_text "$BUNDLE/VERSION" 'from a repository copy (no VERSION file)')"
 
 # ------------------------------------------------------------------ Node.js
 # Debian/Ubuntu: NodeSource apt repository, set up as in NodeSource's manual
@@ -214,7 +223,7 @@ if [ "$DRY" != 1 ] && command -v systemctl >/dev/null 2>&1; then
 fi
 if [ ${#OLD[@]} -gt 0 ]; then
   warn "Found services from an earlier (OpenClaw based) node install: ${OLD[*]}"
-  if confirm_yes "Stop, disable and remove them? (v0.2 nodes need no inbound port and no OpenClaw)"; then
+  if confirm_yes "Stop, disable and remove them? (current nodes need no inbound port and no OpenClaw)"; then
     for u in "${OLD[@]}"; do
       as_root systemctl disable --now "$u" 2>/dev/null || true
       as_root rm -f "/etc/systemd/system/$u"; as_root rm -rf "/etc/systemd/system/$u.d"
@@ -226,15 +235,10 @@ if [ ${#OLD[@]} -gt 0 ]; then
 fi
 
 # ------------------------------------------------------------------ executor mode
-# Re-runs keep the executor's mode unless --exec-live / --exec-dry-run says
-# otherwise; a new install is dry-run. Going live is confirmed here.
-OLD_EXEC_MODE=0
-grep -q '^Environment=EXEC_LIVE=1$' "$EXEC_SVC_FILE" 2>/dev/null && OLD_EXEC_MODE=1
-EXEC_MODE="${EXEC_MODE:-$OLD_EXEC_MODE}"
-if [ "$EXEC_MODE" = 1 ] && [ "$OLD_EXEC_MODE" != 1 ]; then
-  warn "LIVE: actions approved on the orchestrator will run (iptables blocks, kill, systemctl disable)."
-  confirm_no "Make the remediation executor live?" || EXEC_MODE=0
-fi
+# Follows the orchestrator unless this host is pinned to dry-run (see
+# node_exec_mode_choice); re-runs keep the host's choice.
+node_exec_mode_choice "$(sed -n 's/^Environment=EXEC_MODE=//p' "$EXEC_SVC_FILE" 2>/dev/null | tail -n1)"
+node_remediation_choice
 
 # ------------------------------------------------------------------ settings
 node_load_settings
@@ -323,7 +327,17 @@ fi
 # orchestrator with this node's key, single use, then a fixed argv. Dry-run
 # unless live. Requests come through a socket only root and the sudo group
 # (administrators) can use.
-log "Remediation executor ($([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run))"
+if [ "$REMEDIATION" = false ]; then
+  # Investigation-only: remove an executor an earlier run installed
+  log "Remediation is off: removing the remediation executor, if installed"
+  node_refuse_if_contained "$FLEET_ROOT/run/agentic-fleet-exec/status.json"
+  if [ "$DRY" != 1 ]; then
+    as_root systemctl disable --now "$EXEC_UNIT.socket" "$EXEC_UNIT.service" >/dev/null 2>&1 || true
+  fi
+  as_root rm -f "$EXEC_SVC_FILE" "$EXEC_SOCK_FILE"
+  [ "$DRY" = 1 ] || as_root systemctl daemon-reload
+else
+log "Remediation executor ($(node_exec_mode_text))"
 [ -f "$CODE_DIR/exec-service.js" ] || die "the bundle has no exec-service.js: unpack the current ubuntu-node.tgz"
 EXEC_GROUP=root
 for g in sudo wheel; do getent group "$g" >/dev/null 2>&1 && { EXEC_GROUP="$g"; break; }; done
@@ -348,7 +362,7 @@ EOF
 as_root install -m 644 "$tmp" "$EXEC_SOCK_FILE"
 cat > "$tmp" <<EOF
 # Agentic Security Fleet remediation executor (deploy/install-node-linux.sh;
-# re-run it with --exec-live or --exec-dry-run to change the mode).
+# re-run it with --exec-dry-run or --exec-follow to change the mode).
 [Unit]
 Description=Agentic Security Fleet remediation executor (governed, root)
 Requires=$EXEC_UNIT.socket
@@ -357,7 +371,7 @@ After=$EXEC_UNIT.socket
 [Service]
 Type=simple
 ExecStart=$NODE_BIN $CODE_DIR/exec-service.js
-Environment=EXEC_LIVE=$EXEC_MODE
+Environment=EXEC_MODE=$EXEC_MODE
 Environment=EXEC_POLICY=$CODE_DIR/policy.json
 Environment=EXEC_DB=/var/lib/agentic-fleet-exec/remediation.db
 # Host containment reads the orchestrator and model endpoints from the node
@@ -373,19 +387,26 @@ RuntimeDirectoryMode=0755
 Restart=always
 RestartSec=5
 UMask=0077
-# Root, but only the capabilities the mapped actions need
-# (iptables: NET_ADMIN and NET_RAW; kill: KILL; systemctl talks to PID 1 over D-Bus).
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL
+# Root, but only the capabilities the catalogue needs: iptables (NET_ADMIN,
+# NET_RAW); kill_process (KILL; SYS_PTRACE to read another user's
+# /proc/<pid>/exe); usermod, chage, gpasswd, the hosts file, authorized_keys,
+# cron files and quarantine moves keep owners and modes (CHOWN, FOWNER,
+# DAC_OVERRIDE, DAC_READ_SEARCH); restore_audit_policy (AUDIT_CONTROL).
+# systemctl and loginctl talk to PID 1 and logind over D-Bus.
+# The actions edit /etc, home directories and cron spools and move files out
+# of /tmp, so /etc and /home stay writable and /tmp is the host's own
+# (ProtectSystem=true keeps /usr and /boot read-only). What the executor may
+# touch is decided by its protected-object rules, not by the sandbox.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL CAP_SYS_PTRACE CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_AUDIT_CONTROL
 NoNewPrivileges=yes
-ProtectSystem=full
-ProtectHome=read-only
-PrivateTmp=yes
+ProtectSystem=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 
 [Install]
 WantedBy=multi-user.target
 EOF
 as_root install -m 644 "$tmp" "$EXEC_SVC_FILE"; rm -f "$tmp"
+node_capture_audit_baseline "$FLEET_ROOT/var/lib/agentic-fleet-exec"
 if [ "$DRY" != 1 ]; then
   as_root systemctl daemon-reload
   as_root systemctl enable --now "$EXEC_UNIT.socket" >/dev/null 2>&1 || warn "could not enable $EXEC_UNIT.socket"
@@ -397,6 +418,7 @@ if [ "$DRY" != 1 ]; then
   if systemctl is-active --quiet "$EXEC_UNIT.socket"; then info "$EXEC_UNIT.socket is listening (group $EXEC_GROUP)"
   else warn "$EXEC_UNIT.socket is not active: journalctl -u $EXEC_UNIT -n 30"; fi
 fi
+fi
 
 node_record_run "$RUN_ACTION" finished
 echo
@@ -406,5 +428,9 @@ info "Reports  : $SPOOL_DIR"
 info "Settings : $ENV_FILE (re-run this installer to change them)"
 info "Model    : sudo node $CODE_DIR/check-model.js"
 info "On the orchestrator, the node appears under $NODE_ID in the AI Fleet tab of the SIEM AI Assistant."
-info "Executor : $([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run), journalctl -u $EXEC_UNIT; send an approved request (as a member of $EXEC_GROUP):"
-info "           node $CODE_DIR/exec-client.js --request <file>"
+if [ "$REMEDIATION" = false ]; then
+  info "Remediation: OFF, investigation-only (re-run with --remediation to install the executor)"
+else
+  info "Executor : $(node_exec_mode_text); journalctl -u $EXEC_UNIT; send an approved request (as a member of $EXEC_GROUP):"
+  info "           node $CODE_DIR/exec-client.js --request <file>"
+fi

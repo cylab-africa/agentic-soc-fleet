@@ -11,6 +11,9 @@ ASSISTANT_DIR=/opt/soc-assistant
 ASSISTANT_ETC=/etc/agentic-fleet/assistant
 RUNS_DIR=/var/lib/agentic-fleet/assistant-runs
 SETTINGS_DIR=/var/lib/agentic-fleet/assistant-settings
+# Two-factor sign-in: analysts' authenticator secrets, readable only by the
+# assistant's account
+TOTP_DIR=/var/lib/agentic-fleet/assistant-2fa
 
 # Sign a server certificate with the fleet CA in a temporary directory, so the
 # CA directory (root-owned on upgraded hosts) is never written to.
@@ -236,7 +239,10 @@ assistant_install() {
   sudo install -d -o root -g root -m 755 "$ASSISTANT_DIR" "$ASSISTANT_DIR/backend" "$ASSISTANT_DIR/web"
   sudo install -o root -g root -m 644 "$src/backend/soc_assistant.py" "$src/backend/pipeline_runner.py" \
     "$src/backend/chat_worker.py" "$src/backend/settings_agent.py" "$src/backend/settings_schema.json" \
+    "$src/backend/totp.py" "$src/backend/qr.py" \
     "$REPO_ROOT/siem-investigator/note_scope.py" "$ASSISTANT_DIR/backend/"
+  if [ -f "$REPO_ROOT/VERSION" ]; then sudo install -o root -g root -m 644 "$REPO_ROOT/VERSION" "$ASSISTANT_DIR/VERSION"
+  else sudo rm -f "$ASSISTANT_DIR/VERSION"; fi
   sudo rm -rf "$ASSISTANT_DIR/web.new" && sudo cp -r "$dist" "$ASSISTANT_DIR/web.new"
   sudo chown -R root:root "$ASSISTANT_DIR/web.new" && sudo chmod -R a+rX,go-w "$ASSISTANT_DIR/web.new"
   sudo rm -rf "$ASSISTANT_DIR/web" && sudo mv "$ASSISTANT_DIR/web.new" "$ASSISTANT_DIR/web"
@@ -334,6 +340,9 @@ REPORT_SPOOL=/var/lib/agentic-fleet/reports
 # Remediate (orchestrators with the fleet): requests for the root minting
 # service; analysts need agentic-fleet:remediate (role agentic-fleet-remediator)
 REMEDIATION_DIR=/var/lib/agentic-fleet/remediation
+# Two-factor sign-in (authenticator app codes): on by default; administrators
+# turn it off or on in the Settings tab, which keeps the choice in this file
+ASSISTANT_TOTP_FILE=$TOTP_DIR/totp.json
 EOF
   sudo mv "$ASSISTANT_ETC/assistant.env.new" "$ASSISTANT_ETC/assistant.env"
 
@@ -353,6 +362,8 @@ EOF
   # ProtectSystem=strict makes the file system read-only; the state directory
   # stays writable only because SQLite needs its -shm file to read a WAL database.
   [ -d /var/lib/agentic-fleet/state ] || sudo install -d -m 750 -o "$USER" -g "$USER" /var/lib/agentic-fleet/state
+  sudo install -d -m 700 -o "$USER" -g "$USER" "$TOTP_DIR"
+  sudo test ! -e "$TOTP_DIR/totp.json" || sudo chmod 600 "$TOTP_DIR/totp.json"
   assistant_run_service
   assistant_settings_service
   assistant_chat
@@ -369,7 +380,7 @@ ExecStart=$(command -v python3) $ASSISTANT_DIR/backend/soc_assistant.py
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/agentic-fleet/state $RUNS_DIR $SETTINGS_DIR -/var/lib/agentic-fleet/remediation
+ReadWritePaths=/var/lib/agentic-fleet/state $RUNS_DIR $SETTINGS_DIR $TOTP_DIR -/var/lib/agentic-fleet/remediation
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes

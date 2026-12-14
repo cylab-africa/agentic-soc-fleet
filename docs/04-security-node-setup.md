@@ -6,13 +6,21 @@ in one run:
 - the poll client, which fetches directives from the orchestrator over mutual
   TLS (no inbound port);
 - the bounded, read-only investigation loop, with this node's model;
-- the remediation executor, dry-run unless you make it live;
+- the remediation executor, dry-run unless you make it live, and left out
+  entirely with `--no-remediation` (Windows: `-NoRemediation`);
 - enrollment with the orchestrator, which needs only the orchestrator's
   address and the enrollment secret, as a Wazuh agent needs only its
   manager's address and password.
 
 Re-running an installer upgrades the node in place and keeps its settings,
 enrollment and secrets unless you choose to change them.
+
+> **Investigation-only nodes.** For a read-only deployment, install every node
+> with `--no-remediation` (Windows: `-NoRemediation`): the node investigates and
+> reports, has no remediation executor, and refuses any remediation it is sent.
+> Organizations that want nothing on their hosts can skip nodes altogether and
+> run the orchestrator only (`--mode investigator`). See
+> [Read-only deployments](../README.md#read-only-deployments).
 
 ## How a node works
 
@@ -38,7 +46,7 @@ so the node does not report its own install as unexplained persistence
 changes; the report's engine line then says so). See
 [What the AI knows about this SOC](07-operations.md#what-the-ai-knows-about-this-soc).
 
-![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
+![Security node investigation loop, level 1 data flow: the poll client (1.0) polls the orchestrator and starts one investigation loop (2.0) per directive; the loop consults the model and runs read-only collection tools (3.0), and the report client (4.0) submits the report. The poll client also passes single-use remediation approvals to the separate remediation executor and reports the results.](figures/Security_Node_Investigation_Loop_Data_Flow.png)
 
 ## Before you start
 
@@ -83,7 +91,7 @@ names the TLS certificate the node sees, so a machine in between cannot pose
 as the orchestrator or capture the secret. A wrong secret stops enrollment
 before the node sends anything.
 
-Copy the bundle for the node's operating system from `dist/v0.2-<commit>/`
+Copy the bundle for the node's operating system from `dist/v0.3-<commit>/`
 with `SHA256SUMS`, and check its hash before unpacking.
 
 ## The installer's questions
@@ -131,7 +139,8 @@ powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
 | Option | Effect |
 |---|---|
 | `-Reenroll` | Enroll again: new key, certificate and remediation key |
-| `-ExecLive` / `-ExecDryRun` | Make the executor live (asks to confirm) or dry-run; re-runs keep the current mode |
+| `-ExecDryRun` / `-ExecFollow` | Pin this host's executor to dry-run, or (the default) follow the orchestrator's live or dry-run setting (SIEM AI Assistant > Settings); re-runs keep the host's choice. `-ExecLive` is an older name for `-ExecFollow` |
+| `-NoRemediation` / `-Remediation` | **Investigation-only node**: no remediation executor is registered (an existing one is removed) and the poll client refuses any remediation. `-Remediation` turns it back on; re-runs keep the choice; default on. See [Read-only deployments](../README.md#read-only-deployments) |
 | `-Uninstall` | Remove the tasks and code; asks before deleting settings, certificates, secrets and the node key |
 
 | Item | Location |
@@ -172,7 +181,8 @@ the `PATH`.
 |---|---|
 | `--reenroll` | Enroll again: new key, certificate and remediation key |
 | `--update-node` | Move the NodeSource repository to the newest LTS major |
-| `--exec-live` / `--exec-dry-run` | Executor mode, as on Windows |
+| `--exec-dry-run` / `--exec-follow` | Executor mode, as on Windows (`--exec-live` is an older name for `--exec-follow`) |
+| `--no-remediation` / `--remediation` | Investigation-only node (no executor; remediations refused), as on Windows |
 | `--uninstall` | Remove the services and code; asks before deleting settings and reports. Node.js and the NodeSource repository stay |
 
 | Item | Location |
@@ -208,7 +218,8 @@ the Mac is left alone and unused.
 |---|---|
 | `--reenroll` | Enroll again: new key, certificate and remediation key |
 | `--update-node` | Install the newest Node.js LTS and remove the old runtime |
-| `--exec-live` / `--exec-dry-run` | Executor mode, as on Windows |
+| `--exec-dry-run` / `--exec-follow` | Executor mode, as on Windows (`--exec-live` is an older name for `--exec-follow`) |
+| `--no-remediation` / `--remediation` | Investigation-only node (no executor; remediations refused), as on Windows |
 | `--uninstall` | Remove the LaunchDaemons and code; asks before deleting settings, reports and logs |
 
 | Item | Location |

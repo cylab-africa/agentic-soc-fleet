@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build per-host v0.2 install bundles from a git ref, so the orchestrator and
+# Build per-host install bundles from a git ref, so the orchestrator and
 # nodes (which have no git) only need scp + tar/Expand-Archive.
 #
 # Usage: deploy/make-bundles.sh [ref] [outdir]
@@ -7,10 +7,10 @@
 #           uncommitted changes included, labelled <HEAD>-dirty (for testing
 #           before a commit; never deploy a dirty bundle to production)
 #   outdir  default: ./dist
-# Produces <outdir>/v0.2-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,
+# Produces <outdir>/<FLEET_LINE, default v0.3>-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,
 #   kali-pentest.tgz,SHA256SUMS}
 # There is no upgrade from v0.1 or from a fleet installed before the rename:
-# install-orchestrator.sh installs v0.2 fresh, and a re-run upgrades v0.2-da3f643
+# install-orchestrator.sh installs fresh, and a re-run upgrades v0.2-da3f643
 # or later.
 set -euo pipefail
 
@@ -42,6 +42,12 @@ else
   git archive "$REF" "${PATHS[@]}" | tar -x -C "$WORK"
 fi
 DEST="$OUT/$LINE-$SHA"
+# Line 2 of every VERSION file: when this bundle was built, so the installers
+# can show which build of a version they install
+BUILT="$(date -u '+%Y-%m-%d %H:%M UTC')"
+# A rebuild replaces the earlier bundles of the same name (the latest test
+# build of a commit is always in <line>-<commit>-dirty)
+rm -rf "$DEST"
 T="$WORK/transport"; W="$WORK/workspace"; DP="$WORK/deploy"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"   # absolute: later steps cd elsewhere
@@ -59,7 +65,7 @@ cp -r "$T" "$I/transport"
 cp -r "$WORK/siem-investigator" "$I/siem-investigator"
 cp -r "$WORK/assistant/backend" "$WORK/assistant/deploy" "$WORK/assistant/README.md" "$I/assistant/"
 cp -r "$WORK/assistant/web/dist" "$I/assistant/web/dist"
-echo "$LINE-$SHA" > "$I/VERSION"
+printf '%s\nbuilt %s\n' "$LINE-$SHA" "$BUILT" > "$I/VERSION"
 find "$I" -name node_modules -prune -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$I/deploy/"*.sh "$I/deploy/agentic-fleet-firewall" "$I/siem-investigator/install.sh"
 mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
@@ -70,13 +76,13 @@ mktgz "$DEST/orchestrator-install.tgz" -C "$WORK" orchestrator-install
 # tools-macos.js is included so the same tree serves macOS nodes.
 U="$WORK/ubuntu"
 mkdir -p "$U/agentic-fleet" "$U/deploy"
-cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client,contain}.js \
+cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client,contain,actions}.js \
    "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$U/agentic-fleet/"
 mkdir -p "$U/deploy/lib"
 cp "$DP/install-node-linux.sh" "$U/deploy/"; cp "$DP/lib/node.sh" "$U/deploy/lib/"
 chmod 755 "$U/deploy/"*.sh
 printf '{ "name": "agentic-fleet-node", "private": true, "type": "module" }\n' > "$U/agentic-fleet/package.json"
-echo "$LINE-$SHA" > "$U/VERSION"
+printf '%s\nbuilt %s\n' "$LINE-$SHA" "$BUILT" > "$U/VERSION"
 mktgz "$DEST/ubuntu-node.tgz" -C "$U" .
 
 # --- macOS node --- (same code; macOS installer instead of the Linux ones)
@@ -95,7 +101,7 @@ mkdir -p "$N/agentic-fleet" "$N/deploy"
 cp "$T/windows/"*.ps1 "$T/windows/"*.psm1 "$N/agentic-fleet/"
 cp "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$N/agentic-fleet/"
 cp "$DP/install-node-windows.ps1" "$N/deploy/"
-echo "$LINE-$SHA" > "$N/VERSION"
+printf '%s\nbuilt %s\n' "$LINE-$SHA" "$BUILT" > "$N/VERSION"
 # Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI
 # code page, so non-ASCII text would be garbled: keep the scripts ASCII.
 if LC_ALL=C grep -l '[^ -~	]' "$N"/agentic-fleet/*.ps1 "$N"/agentic-fleet/*.psm1 "$N"/deploy/*.ps1 2>/dev/null; then
@@ -114,7 +120,7 @@ cp "$DP/install-pentest-agent.sh" "$K/deploy/"; cp "$DP/lib/common.sh" "$K/deplo
 cp -R "$W/pentest-agent" "$K/workspace/pentest-agent"
 find "$K" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$K/deploy/install-pentest-agent.sh" "$K/workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm_scan.py"
-echo "$LINE-$SHA" > "$K/VERSION"
+printf '%s\nbuilt %s\n' "$LINE-$SHA" "$BUILT" > "$K/VERSION"
 mktgz "$DEST/kali-pentest.tgz" -C "$WORK" kali-pentest
 
 ( cd "$DEST" && shasum -a 256 orchestrator-install.tgz ubuntu-node.tgz macos-node.tgz windows-node.zip \

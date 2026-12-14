@@ -1,4 +1,4 @@
-// Shared OpenClaw launcher resolution (v0.2).
+// Shared OpenClaw launcher resolution.
 //
 // Mirrors the v0.1 node-server logic: Node cannot spawn() a Windows .cmd/.bat/
 // .ps1 npm shim directly (spawn EFTYPE/EINVAL since CVE-2024-27980), so when

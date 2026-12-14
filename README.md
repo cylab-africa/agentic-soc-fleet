@@ -9,22 +9,49 @@ artifact for the [04-722 Cybersecurity Operations](https://www.africa.engineerin
 
 This repository contains everything needed to replicate the deployment: the orchestrator and
 node code, the installers, and step-by-step documentation. `main` holds
-the current v0.2 release, in which only the pentest agent uses
-OpenClaw; v0.1, which ran OpenClaw agents on every host, is kept in its tags.
+the current release, in which only the pentest agent uses OpenClaw (since
+v0.2); v0.1, which ran OpenClaw agents on every host, is kept in its tags.
 
 
 ---
 
-## What this is (v0.2)
+## What this is
 
 | Component | Where | Role |
 |---|---|---|
 | **Orchestrator** | Ubuntu 24.04 or 22.04 server | Runs the SIEM AI investigator (correlates Elastic alerts by host every hour and opens a Kibana case for each malicious or inconclusive host), the case dispatcher (queues each case's alerts for the security node it names), enrollment and polling for nodes, the report sink (posts each node's finding to its case), and the SIEM AI Assistant web UI for analysts. |
-| **Security node** | Each monitored Windows, Linux or macOS host | Polls the orchestrator over mutual TLS (no inbound port), runs each directive through a bounded, read-only investigation loop with a per-node model, and submits a report. A remediation executor is installed with it, dry-run by default; every action needs an approval minted on the orchestrator. |
+| **Security node** | Each monitored Windows, Linux or macOS host | Polls the orchestrator over mutual TLS (no inbound port), runs each directive through a bounded, read-only investigation loop with a per-node model, and submits a report. A remediation executor is installed with it, dry-run by default; every action needs an approval minted on the orchestrator. Installed with `--no-remediation`, the node is investigation-only, with no executor (see [Read-only deployments](#read-only-deployments)). |
 | **Pentest agent** | Kali Linux | An OpenClaw agent for scoped, authorized engagements. Its activity, compared with the alerts the defensive side raised, measures detection coverage. |
 
 Only the pentest agent uses OpenClaw. Analysts close cases; the fleet only
 comments on them. See [`docs/01-introduction.md`](docs/01-introduction.md).
+
+## Read-only deployments
+
+**Remediation is optional.** Organizations that want the fleet to look but
+never touch can deploy it read-only, at one of three levels:
+
+| Deployment | How | What runs on monitored hosts |
+|---|---|---|
+| **Full** (default) | `install-orchestrator.sh --mode full` | Nodes investigate, and analysts with the remediator role can contain hosts, block IP addresses, kill processes and disable services from the SIEM AI Assistant |
+| **Read-only fleet** | `install-orchestrator.sh --mode full --no-remediation`, and each node installer with `--no-remediation` (Windows: `-NoRemediation`) | Nodes only investigate and report. No remediation executor is installed, and the orchestrator neither offers, signs nor delivers remediation |
+| **Orchestrator only** | `install-orchestrator.sh --mode investigator` | Nothing. The SIEM AI investigator and assistant work from the SIEM alone; no AI Fleet nodes are installed |
+
+`REMEDIATION_ENABLED` (`true` by default) is the switch behind the read-only
+fleet. Turned off on the orchestrator, the assistant offers no remediation, the
+minting service refuses to sign approvals, and the poll server hands nodes
+none. Turned off on a node, no executor is installed there and the node's
+poll client refuses any remediation it receives. Each side holds on its own, so
+a node set up read-only stays read-only whatever the orchestrator does. Re-run
+an installer with `--remediation` to turn it back on.
+
+Where remediation is installed, administrators can also turn it off and on
+again in the SIEM AI Assistant (**Settings > Remediation**), without
+reinstalling: off, nothing is requested, signed or delivered. The installer's
+`--no-remediation` is the stronger choice for a read-only deployment, because
+the Settings tab cannot turn it back on. Highly cautious
+organizations can start with the orchestrator only, add read-only nodes once
+they trust the reports, and turn on remediation last, if ever.
 
 ## Repository layout
 
@@ -52,7 +79,7 @@ docs/               Setup and operations guide
 
    This writes `orchestrator-install.tgz`, `ubuntu-node.tgz`,
    `macos-node.tgz`, `windows-node.zip`, `kali-pentest.tgz` and `SHA256SUMS`
-   to `dist/v0.2-<commit>/`.
+   to `dist/v0.3-<commit>/`.
 2. **Orchestrator** (as its service account, not with `sudo`; it calls `sudo`
    itself): `./deploy/install-orchestrator.sh --mode full`.
    See [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).
@@ -89,7 +116,7 @@ Then verify ([`docs/06-verification.md`](docs/06-verification.md)) and operate
 ([`docs/07-operations.md`](docs/07-operations.md)). Troubleshooting, security
 considerations and the Kibana report dashboards are in chapters 08 to 10.
 
-There is no upgrade from v0.1. Re-running an installer from a newer v0.2
+There is no upgrade from v0.1. Re-running an installer from a newer
 bundle upgrades in place; earlier test installs are reinstalled and their
 nodes enroll again.
 
@@ -110,11 +137,14 @@ files, real host names or addresses (see [`.gitignore`](.gitignore)).
   step, tool-call and time limits, and a report may cite only queries that ran.
 - Case text and alert data reach a node inside a delimited untrusted-data
   block; only the orchestrator's objective is trusted.
-- Remediation runs only through the node's executor: the action must pass the
-  node's policy, carry an HMAC approval bound to the exact action and minted
-  on the orchestrator with that node's key (which takes the operator's sudo
-  password), and is used once. The executor is dry-run unless an operator
-  makes it live.
+- Remediation is optional (`REMEDIATION_ENABLED`; see
+  [Read-only deployments](#read-only-deployments)). When it is on, only
+  analysts with the remediator role can request it, from the SIEM AI Assistant,
+  which requires two-factor sign-in by default. It runs only through the node's
+  executor: the action must pass the node's policy, carry an HMAC approval
+  bound to the exact action and minted on the orchestrator with that node's key
+  by a root service with no network access, and is used once. The executor is
+  dry-run unless an operator makes it live.
 - The pentest agent ships with no default target and is inert until an
   operator supplies a written scope.
 

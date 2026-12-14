@@ -46,7 +46,7 @@ On the build machine (git, Node.js and npm):
 git clone https://github.com/cylab-africa/agentic-soc-fleet.git
 cd agentic-soc-fleet
 deploy/make-bundles.sh origin/main dist
-scp dist/v0.2-*/orchestrator-install.tgz dist/v0.2-*/SHA256SUMS <ORCH_USER>@<ORCHESTRATOR_IP>:~/
+scp dist/v0.3-*/orchestrator-install.tgz dist/v0.3-*/SHA256SUMS <ORCH_USER>@<ORCHESTRATOR_IP>:~/
 ```
 
 On the orchestrator:
@@ -69,6 +69,13 @@ Run it as the account the services will run under, not with `sudo`:
 |---|---|
 | `--mode investigator` | The SIEM AI investigator only (`correlate.py` hourly, `investigate.py` every 5 minutes). It opens Kibana cases; nothing is dispatched to nodes. |
 | `--mode full` | The investigator plus fleet dispatch: fleet CA and orchestrator certificate, report sink, registration and poll servers, directive queue, case dispatcher, daily audit, and the approval-minting tool for remediation. |
+| `--mode full --no-remediation` | The same, **read-only**: nodes only investigate. The assistant offers no remediation, the minting service refuses to sign and the poll server delivers none (`REMEDIATION_ENABLED=false`). `--remediation` turns it back on. |
+
+> **Read-only options.** Remediation is on by default and can be turned off
+> (`--no-remediation`) on the orchestrator and on each node. Organizations that
+> want nothing installed on their monitored hosts can run the orchestrator only
+> (`--mode investigator`): the SIEM AI investigator and assistant then work from
+> the SIEM alone. See [Read-only deployments](../README.md#read-only-deployments).
 
 Either option installs the SIEM AI Assistant web UI (an upgrade does not add it
 where it was declined; `--ask-all` offers it). Without `--mode`, a new install
@@ -89,7 +96,8 @@ A new install asks for the values marked **asked**. The rest are asked only with
 | Kibana user for the fleet's case comments | Default `svc-fleet-report-sink` |
 | Case reporter | The investigator's Kibana user, default `svc-siem-investigator` |
 | Case dispatch interval | Minutes, default 5 |
-| Containment allowlist | `host:port` endpoints a contained node may still reach besides this orchestrator, its model endpoint, DNS and DHCP. Default: the Elasticsearch host on 9200 and 8220 (Fleet Server), so telemetry keeps flowing; put Fleet Server's own host if it runs elsewhere. Asked on every run; `-` for none. See [07-operations.md](07-operations.md#remediation) |
+| Allow remediation from the SIEM AI Assistant | Default yes. No makes the deployment read-only (`REMEDIATION_ENABLED=false` in `orchestrator.env` and `remediation.env`): nodes only investigate. Asked on a new install, and on an upgrade from a version without it; otherwise kept. `--no-remediation` and `--remediation` set it without asking |
+| Containment allowlist (only with remediation on) | `host:port` endpoints a contained node may still reach besides this orchestrator, its model endpoint, DNS and DHCP. Default: the Elasticsearch host on 9200 and 8220 (Fleet Server), so telemetry keeps flowing; put Fleet Server's own host if it runs elsewhere. Asked on every run; `-` for none. See [07-operations.md](07-operations.md#remediation) |
 | Ship node reports to Kibana dashboards | Default yes: creates the `agentic-soc-reports` index template, a write-only ingest key and the **SIEM AI Reports** dashboard (triage, investigation and node reports), and turns on shipping. See [10-report-dashboards.md](10-report-dashboards.md) |
 | Organization name (**asked**) | Subject of a new fleet CA |
 | Report-ingest token | Generated, or paste one. Nodes receive it at enrollment |

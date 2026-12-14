@@ -1,4 +1,4 @@
-// v0.2 polling server — orchestrator side (mutual TLS).
+// Polling server — orchestrator side (mutual TLS).
 //
 // Steady-state channel: a registered node connects with its issued client
 // certificate, reports its current adapter IP(s)/MAC(s), acknowledges
@@ -19,6 +19,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import { cachedSettings } from '../common/remediation-settings.js';
 import { openState, findBindingByFingerprint, getBindings, touchBinding,
          pendingForNode, ackDirectives, expireStale, ledgerAppend,
          pendingRemediations, recordRemediationResults, setExecStatus }
@@ -28,6 +29,10 @@ const PORT      = Number(process.env.POLL_PORT || 8773);
 const TLS_DIR   = process.env.POLL_TLS_DIR || '/etc/agentic-fleet/mcp-tls';
 const INTERVAL  = Number(process.env.POLL_INTERVAL_HINT || 300);   // advisory, seconds
 const EXPIRE_EVERY_MS = Number(process.env.QUEUE_EXPIRE_CHECK_MS || 60000);
+const REMEDIATION_ON = !/^(false|0|no|off)$/i.test(String(process.env.REMEDIATION_ENABLED ?? 'true').trim());
+// Administrators can also turn remediation off in the SIEM AI Assistant's
+// Settings tab (settings.json, re-read every few seconds)
+const remediationSettings = cachedSettings();
 const db = openState();   // STATE_DB or /var/lib/agentic-fleet/state/fleet.db
 
 // Expire undelivered directives past their TTL on a timer, not only on poll:
@@ -91,7 +96,9 @@ app.post('/poll', (req, res) => {
   // Remediation: record results first, so a finished request is not re-sent
   const recorded = recordRemediationResults(db, uid, req.body?.remediation_results);
   if (req.body?.exec_status) setExecStatus(db, uid, req.body.exec_status);
-  const remediations = pendingRemediations(db, uid);
+  // Read-only deployments (REMEDIATION_ENABLED=false) hand nodes no remediation;
+  // results of earlier ones are still recorded
+  const remediations = REMEDIATION_ON && remediationSettings().enabled ? pendingRemediations(db, uid) : [];
 
   const hostname = (getBindings(db)[uid] || {}).hostname;
   console.log(`poll ${uid} (${hostname}) ack=${ackList.length} slots=${slots ?? 'all'} -> ` +

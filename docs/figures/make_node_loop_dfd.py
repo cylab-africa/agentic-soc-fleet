@@ -31,9 +31,13 @@ def process(x, y, w, h, num, title, sub=""):
     out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="{P_FILL}" stroke="{NAVY}" stroke-width="2.2"/>')
     out.append(f'<line x1="{x}" y1="{y + 22}" x2="{x + w}" y2="{y + 22}" stroke="{NAVY}" stroke-width="1.4"/>')
     t(x + w / 2, y + 16, num, 11.5, "bold", NAVY)
-    t(x + w / 2, y + 22 + (h - 22) / 2 + (0 if sub else 5) - (6 if sub and "\n" in sub else 0), title, 14, "bold")
-    if sub:
-        t(x + w / 2, y + h - (22 if "\n" in sub else 10), sub, 9.5, color=GREY)
+    if not sub:
+        t(x + w / 2, y + 22 + (h - 22) / 2 + 5, title, 14, "bold")
+        return
+    # The subtitle sits above the bottom edge whatever its number of lines
+    first = y + h - 12 - sub.count("\n") * 12.5
+    t(x + w / 2, first - 20, title, 14, "bold")
+    t(x + w / 2, first, sub, 9.5, color=GREY)
 
 
 def store(x, y, w, h, sid, title, sub=""):
@@ -71,11 +75,12 @@ t(W / 2, 30, "Security Node Investigation Loop: Level 1 Data Flow Diagram", 19, 
 
 # ---------------------------------------------------------------- shapes
 entity(50, 58, 230, 66, "Orchestrator poll server", "answers polls on TCP 8773 (mutual TLS);\nnever connects to the node")
-entity(1015, 62, 235, 56, "Orchestrator report sink", "TCP 8770, mutual TLS and bearer token")
+entity(1015, 58, 235, 66, "Orchestrator report sink", "TCP 8770, mutual TLS and bearer token;\nposts each finding to its Kibana case")
 entity(545, 62, 210, 56, "Model endpoint", "per node: Ollama via TLS proxy, local or cloud")
 entity(905, 535, 240, 66, "Host operating system", "processes, connections, event logs, journal,\nfiles, registry, persistence")
 
-process(50, 300, 230, 96, "1.0", "Poll client", "polls every 5 minutes, outbound only;\nstarts one investigation per directive")
+# Taller than the other processes: its third line must clear the box edge
+process(50, 300, 230, 112, "1.0", "Poll client", "polls every 5 minutes, outbound only;\nstarts one investigation per directive;\npasses approvals to the executor")
 process(520, 300, 260, 96, "2.0", "Investigation loop", "one process per directive;\ncase file and query log kept in memory")
 process(1015, 300, 235, 96, "4.0", "Report client", "submits each finished report;\nidempotent on the task ID")
 process(520, 520, 260, 90, "3.0", "Collection tools", "read-only, typed arguments;\n13 Linux, 10 macOS, 13 Windows tools")
@@ -87,9 +92,9 @@ store(50, 720, 330, 64, "D1", "Node settings and secrets", "node certificate and
 # ---------------------------------------------------------------- flows
 # Orchestrator <-> 1.0
 flow([(115, 300), (115, 124)])
-t(108, 150, "(1) poll request,\nnode to orchestrator,\nevery 5 minutes:\naddresses, MACs,\nacks of reported\ndirectives, free slots", 9.5, anchor="end")
+t(108, 150, "(1) poll request,\nnode to orchestrator,\nevery 5 minutes:\naddresses, MACs,\nacks of reported\ndirectives, free slots,\nremediation results,\nexecutor state", 9.5, anchor="end")
 flow([(215, 124), (215, 300)], main=True)
-t(222, 150, "(2) reply: directives\n(task ID, objective,\nuntrusted case\nblock, deadline)", 9.5, anchor="start")
+t(222, 150, "(2) reply: directives\n(task ID, objective,\nuntrusted case\nblock, deadline), and\nsingle-use remediation\napprovals", 9.5, anchor="start")
 
 # 1.0 -> 2.0 and process exit back
 flow([(280, 330), (520, 330)], main=True)
@@ -98,8 +103,8 @@ flow([(520, 368), (280, 368)])
 t(400, 382, "process exit", 9.5)
 
 # 1.0 <-> D2
-flow([(230, 396), (230, 478), (290, 478)], both=True)
-t(226, 425, "write job file,\npoll state;\nread report, status", 9.5, anchor="end")
+flow([(230, 412), (230, 478), (290, 478)], both=True)
+t(226, 432, "write job file,\npoll state;\nread report, status", 9.5, anchor="end")
 
 # D2 <-> 2.0
 flow([(495, 478), (545, 478), (545, 396)], both=True, main=True)
@@ -132,26 +137,24 @@ flow([(1040, 300), (1040, 280), (180, 280), (180, 300)])
 t(905, 293, "submitted: acknowledged on the next poll", 9.5)
 
 # 4.0 <-> report sink
-flow([(1205, 300), (1205, 118)], main=True)
+flow([(1205, 300), (1205, 124)], main=True)
 t(1212, 182, "submit_report:\ntask ID, node ID,\nstatus, findings", 9.5, anchor="start")
-flow([(1130, 118), (1130, 300)])
+flow([(1130, 124), (1130, 300)])
 t(1123, 182, "accepted", 9.5, anchor="end")
 
 # D1 -> 1.0, 2.0, 4.0
-flow([(115, 720), (115, 396)])
+flow([(115, 720), (115, 412)])
 t(108, 560, "node certificate\nand key, fleet CA", 9.5, anchor="end")
 flow([(380, 752), (870, 752), (870, 380), (780, 380)])
 t(863, 500, "model URL, name, API key", 9.5, anchor="end")
 flow([(870, 752), (1272, 752), (1272, 360), (1250, 360)])
 t(1265, 700, "report-ingest token", 9.5, anchor="end")
 
-# Report sink onward (annotation)
-t(1250, 52, "posts the finding to the Kibana case; Node reports in the SIEM AI Assistant", 9.5, color=GREY, anchor="end", italic=True)
 
 # ---------------------------------------------------------------- remediation note
 out.append(f'<rect x="905" y="628" width="345" height="44" fill="none" stroke="{GREY}" stroke-width="1.2" stroke-dasharray="5,4"/>')
 t(1077, 645, "Remediation executor: a separate service. The loop has no path to it;", 9.5, color=GREY)
-t(1077, 660, "it runs only operator-approved, single-use actions (dry-run by default).", 9.5, color=GREY)
+t(1077, 660, "the poll client hands it single-use approvals minted on the orchestrator.", 9.5, color=GREY)
 
 # ---------------------------------------------------------------- bounds box
 bx, by = 420, 630

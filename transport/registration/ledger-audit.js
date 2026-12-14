@@ -1,4 +1,4 @@
-// Independent ledger auditor (v0.2).
+// Independent ledger auditor.
 //
 // Run on a schedule (cron / systemd timer). Verifies the append-only ledger's
 // hash chain and reports a tally of events plus anything queued but not yet

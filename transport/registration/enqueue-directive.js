@@ -1,4 +1,4 @@
-// v0.2 directive enqueue helper — orchestrator side.
+// Directive enqueue helper — orchestrator side.
 //
 // Queues an investigate directive for an enrolled node, delivered on that
 // node's next poll. The case dispatcher (transport/case-dispatch) queues through

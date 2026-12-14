@@ -85,7 +85,7 @@ _REPLAY = {}        # as_of (datetime), label, report_id, notes_file
 
 from siem_common import (
     ALERT_FILTER_FIELDS, ALERT_INDICES, CORRELATION_INDEX, alert_filters,
-    close_alerts, verdict_closes, model_check, security_copies, format_summary, normalize_verdict, summary_part, trim_text, INVESTIGATION_INDEX, KIBANA_URL, LLM_BACKEND,
+    close_alerts, verdict_closes, model_check, security_copies, format_summary, normalize_verdict, summary_part, trim_text, INVESTIGATION_INDEX, KIBANA_URL, LLM_BACKEND, VERDICT_LABELS,
     MODEL, SCRIPT_DIR, add_output_flags, call_with_tools, coalesce,
     configure_logging, elapsed, env_bool, env_int, env_list, es, esql, field_types,
     fmt_ts, KibanaError, kibana, kibana_app_url, load_json, log, waiting,
@@ -2028,12 +2028,13 @@ def finalize(ctx, final, status):
         final["confidence"] = None
     if final.get("severity") not in SEVERITIES:
         final["severity"] = "medium"
-    final["title"] = case_title(final.get("title"), final["verdict"], ctx.host)
     if not final.get("summary"):
         final["summary"] = (ctx.case["summary"] or "No final assessment was produced.")
         if status != "complete":
             final["summary"] += f" (Investigation ended with status {status}.)"
     final["summary"] = format_summary(final["summary"], final["verdict"])
+    check_verdict(final, ctx.host)
+    final["title"] = case_title(final.get("title"), final["verdict"], ctx.host)
     final["memory_note"] = trim_text(final.get("memory_note") or "", 600)
     final["analyst_note_assessment"] = trim_text(final.get("analyst_note_assessment") or "",
                                                  1200)
@@ -2047,6 +2048,61 @@ def finalize(ctx, final, status):
     return final
 
 
+# The verdict field must agree with the report's own written conclusion (the
+# summary's Verdict: part). Seen with one model: "likely_malicious" in the field
+# while the conclusion said "inconclusive, leaning benign".
+_LABELS = [("confirmed malicious", "confirmed_malicious"), ("likely malicious", "likely_malicious"),
+           ("false positive", "false_positive"), ("inconclusive", "inconclusive"),
+           ("benign", "benign"), ("malicious", "malicious")]
+_LABEL_RE = "|".join(re.escape(text) for text, _ in _LABELS)
+_STATED = [
+    # The conclusion opens with the verdict: "Inconclusive at low confidence, ..."
+    re.compile(rf"^\W*({_LABEL_RE})\b"),
+    # "the verdict is inconclusive", "verdict: benign", "verdict remains likely malicious"
+    re.compile(rf"\bverdict\s*(?:is|:|of|remains|stays|stands at|=)\s*(?:an?\s+)?({_LABEL_RE})\b"),
+    # "likely malicious at medium confidence"
+    re.compile(rf"\b({_LABEL_RE})\s+(?:at|with)\s+(?:low|medium|high)\s+confidence"),
+]
+
+
+def stated_verdict(text):
+    """The verdict a written conclusion states, or None when it does not say
+    so plainly. Only clear forms count; a passing "benign" does not."""
+    low = " ".join(str(text or "").lower().replace("_", " ").split())
+    for pattern in _STATED:
+        m = pattern.search(low)
+        if m:
+            return dict(_LABELS)[m.group(1)]
+    return None
+
+
+def check_verdict(final, host):
+    """Holds the verdict field to the written conclusion. A conclusion never
+    turns a verdict into one that closes alerts (benign, false positive): that
+    contradiction is recorded and the field kept. "malicious" alone agrees
+    with either malicious verdict."""
+    stated = stated_verdict(summary_part(final["summary"], "Verdict"))
+    field = final["verdict"]
+    if stated is None or stated == field or (stated == "malicious" and "malicious" in field):
+        return
+    closing = ("benign", "false_positive")
+    if stated == "malicious":
+        stated = "likely_malicious"
+    if stated in closing and field not in closing:
+        final["verdict_check"] = {"field": field, "stated": stated, "kept": field}
+        log.warning("%s: the report's conclusion says %s but its verdict is %s; the verdict is "
+                    "kept, since a written conclusion never closes alerts on its own", host,
+                    stated, field)
+        return
+    final["verdict_check"] = {"field": field, "stated": stated, "kept": stated}
+    final["verdict"] = stated
+    final["summary"] += (f"\n\n(The model's verdict field said "
+                         f"{VERDICT_LABELS.get(field, field).lower()}, which contradicts this "
+                         f"conclusion; the verdict follows the conclusion.)")
+    log.warning("%s: the verdict field said %s but the report concludes %s; the verdict now "
+                "follows the conclusion", host, field, stated)
+
+
 # ---------------------------------------------------------------- Output
 
 def case_title(title, verdict, host):
@@ -2054,8 +2110,14 @@ def case_title(title, verdict, host):
     wrote: the verdict label leads and the host name ends it."""
     label = verdict.replace("_", " ").title()
     title = one_line(title or "", 200).strip(" .")
-    if title.lower().startswith(label.lower()):
-        title = title[len(label):].strip(" :-")
+    # Every verdict word the model led with goes, so a title never names two
+    # verdicts ("Likely Malicious Inconclusive ..."), and so does a trailing
+    # ", Leaning Benign"
+    lead = re.compile(rf"^(?:{_LABEL_RE})\b[\s:-]*", re.I)
+    while lead.match(title):
+        title = lead.sub("", title, count=1)
+    title = re.sub(rf"[,;]?\s*\(?(?:leaning|lean|likely)\s+(?:{_LABEL_RE})\)?\s*$", "",
+                   title, flags=re.I).strip(" ,;:-")
     for word in ("Activity", "Incident", "Investigation"):
         if title.lower() == word.lower():
             title = ""
@@ -2218,6 +2280,8 @@ INDEX_MAPPINGS = {
         "tokens_used": {"type": "long"},
         "citations": {"type": "integer"},
         "citations_removed": {"type": "integer"},
+        "verdict_check": {"properties": {"field": {"type": "keyword"}, "stated": {"type": "keyword"},
+                                         "kept": {"type": "keyword"}}},
         "duration_s": {"type": "float"},
         "window_start": {"type": "date"},
         "window_end": {"type": "date"},
@@ -2619,6 +2683,8 @@ def save_investigation(ctx, final, status, alerts, report=None):
         "analyst_notes_text": ctx.seed.get("analyst_notes"),
         "status": status,
         "verdict": final["verdict"], "confidence": final.get("confidence"),
+        # Set when the verdict field contradicted the written conclusion
+        "verdict_check": final.get("verdict_check"),
         "severity": final["severity"],
         "alerts_closed": len(closed), "closed_alert_ids": closed[:500],
         "close_error": close_error,

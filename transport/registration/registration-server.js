@@ -1,4 +1,4 @@
-// v0.2 registration (enrollment) server — orchestrator side.
+// Registration (enrollment) server — orchestrator side.
 //
 // A node enrolls with only two things from the operator: the orchestrator's
 // address and the enrollment secret (as a Wazuh agent does with its manager).

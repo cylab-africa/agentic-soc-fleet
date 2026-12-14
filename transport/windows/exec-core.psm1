@@ -1,4 +1,4 @@
-# exec-core.psm1 - governed remediation for the Windows node (v0.2, recs #1-#3).
+# exec-core.psm1 - governed remediation for the Windows node (design recs #1-#3).
 #
 # PowerShell port of transport/node/{intent,gate,approvals,exec-core}.js,
 # using the same policy.json. For one {intent, approval} request it:
@@ -8,13 +8,15 @@
 #      intent)), the digest intent.js computes, so a swapped argument fails;
 #   3. consumes the digest exactly once (a file per digest created with
 #      CreateNew, which fails if it exists), so a replay fails;
-#   4. runs the mapped command with typed, validated arguments (no shell), or
-#      dry-runs when the executor is not live or the op has no mapping.
+#   4. hands the intent to actions.psm1, which refuses protected objects,
+#      records the prior state as evidence, runs cmdlets with every value as a
+#      parameter (no shell), and checks the result; dry-run unless live.
 # Every decision is appended to exec-log.jsonl.
 
 Set-StrictMode -Version 2.0
 Import-Module (Join-Path $PSScriptRoot 'AgenticFleet.psm1')
 Import-Module (Join-Path $PSScriptRoot 'contain.psm1')
+Import-Module (Join-Path $PSScriptRoot 'actions.psm1')
 
 $script:Codes = @{ OK = 0; USAGE = 2; DENY = 3; ASK = 4; BAD_APPROVAL = 5; REPLAY = 6; EXEC_ERROR = 7 }
 
@@ -30,14 +32,62 @@ function Read-FleetExecKey([string]$Path) {
   return [System.Text.Encoding]::ASCII.GetBytes($k.ToLowerInvariant())
 }
 
+function Test-FleetAscii($v) { return ($v -is [string]) -and ($v -cmatch '^[\x20-\x7e]*$') }
+
+function Test-FleetIpNet($v) {
+  # As intent.js ipnet(): IPv4 or IPv6, optionally /prefix (>= /8 or /16); no zone ids
+  if (-not ($v -is [string]) -or $v.Length -lt 1 -or $v.Length -gt 64 -or -not (Test-FleetAscii $v)) { return $false }
+  $parts = $v.Split('/')
+  if ($parts.Count -gt 2 -or $parts[0].Contains('%')) { return $false }
+  $ip = $null
+  if (-not [System.Net.IPAddress]::TryParse($parts[0], [ref]$ip)) { return $false }
+  $v4 = $ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
+  if ($v4 -and $parts[0] -notmatch '^(\d{1,3}\.){3}\d{1,3}$') { return $false }
+  if (-not $v4 -and -not $parts[0].Contains(':')) { return $false }
+  if ($parts.Count -eq 1) { return $true }
+  if ($parts[1] -notmatch '^\d{1,3}$') { return $false }
+  $len = [int]$parts[1]
+  if ($v4) { return ($len -ge 8 -and $len -le 32) } else { return ($len -ge 16 -and $len -le 128) }
+}
+
+function Test-FleetIsInt($v) { return ($v -is [int]) -or ($v -is [long]) }
+
 function Test-ArgType([string]$spec, $v) {
+  # Mirrors intent.js TYPES and checkType(); a trailing ? (optional) is ignored here.
+  $spec = $spec -replace '\?$', ''
   if ($spec.StartsWith('enum:')) { return ($v -is [string]) -and (($spec.Substring(5) -split ',') -ccontains $v) }
   switch ($spec) {
-    'ipv4' { return ($v -is [string]) -and ($v -match '^(\d{1,3}\.){3}\d{1,3}$') -and -not (@($v.Split('.') | Where-Object { [int]$_ -gt 255 })) }
-    'int' { return (($v -is [int]) -or ($v -is [long])) -and $v -ge 0 }
-    'token' { return ($v -is [string]) -and ($v -cmatch '^[A-Za-z0-9._-]{1,64}$') }
-    'abspath' { return ($v -is [string]) -and ($v -match '^/[^\x00]{1,4096}$') -and -not (($v -split '/') -contains '..') }
-    'winpath' { return ($v -is [string]) -and ($v -match '^[A-Za-z]:\\[^\x00]{1,4096}$') -and -not ($v -match '(^|\\)\.\.(\\|$)') }
+    'ipv4' { return ($v -is [string]) -and ($v -cmatch '^(\d{1,3}\.){3}\d{1,3}$') -and -not (@($v.Split('.') | Where-Object { [int]$_ -gt 255 })) }
+    'ipnet' { return (Test-FleetIpNet $v) }
+    'int' { return (Test-FleetIsInt $v) -and $v -ge 0 }
+    'pid' { return (Test-FleetIsInt $v) -and $v -gt 1 -and $v -le 4194304 }
+    'bool' { return ($v -is [bool]) }
+    'token' { return ($v -is [string]) -and ($v -cmatch '^[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}$') }
+    'username' { return ($v -is [string]) -and ($v -cmatch '^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$') -and ($v -cnotmatch '^\.+$') }
+    'timestamp' {
+      if (-not ($v -is [string]) -or $v -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$') { return $false }
+      $d = [DateTime]::MinValue
+      return [DateTime]::TryParse(($v -replace '(\.\d{1,7})\d*Z$', '$1Z'), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$d)
+    }
+    'sha256' { return ($v -is [string]) -and ($v -cmatch '^[0-9a-fA-F]{64}$') }
+    'fingerprint' { return ($v -is [string]) -and ($v -cmatch '^SHA256:[A-Za-z0-9+/]{43}$') }
+    'domain' { return ($v -is [string]) -and $v.Length -le 253 -and ($v -cmatch '^(?=[A-Za-z0-9])([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]$') }
+    'label' { return ($v -is [string]) -and ($v -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') }
+    'taskname' {
+      return ($v -is [string]) -and $v.Length -le 256 -and (Test-FleetAscii $v) -and
+             ($v -cmatch '^(\\[A-Za-z0-9 ._()-]{1,128})+$|^[A-Za-z0-9_][A-Za-z0-9._@-]{0,120}\.timer$') -and ($v -cnotmatch '(^|\\)\.\.?(\\|$)')
+    }
+    'entryname' { return ($v -is [string]) -and ($v -cmatch '^[A-Za-z0-9_][A-Za-z0-9 ._()@{}-]{0,254}$') -and -not $v.Contains('..') }
+    'evidence' { return ($v -is [string]) -and ($v -cmatch '^rem-[A-Za-z0-9-]{8,64}$') }
+    'abspath' {
+      if (-not ($v -is [string]) -or $v -cnotmatch '^/[\x20-\x7e]{1,4095}$' -or $v.Contains('//')) { return $false }
+      $segs = $v.Split('/'); return -not (($segs -ccontains '..') -or ($segs -ccontains '.'))
+    }
+    'winpath' {
+      return ($v -is [string]) -and ($v -cmatch '^[A-Za-z]:\\[\x20-\x7e]{1,4093}$') -and ($v -cnotmatch '(^|\\)\.\.?(\\|$)') -and
+             ($v.Substring(2) -cnotmatch '[<>"|?*]') -and -not $v.Contains('\\')
+    }
+    'filepath' { return (Test-ArgType 'abspath' $v) -or (Test-ArgType 'winpath' $v) }
     'endpoints' {
       # As intent.js: "host:port,..." (up to 32; may be empty)
       if (-not ($v -is [string]) -or $v.Length -gt 4096) { return $false }
@@ -57,24 +107,33 @@ function Test-ArgType([string]$spec, $v) {
 
 function Test-FleetIntent($intent, $policy) {
   # Mirrors intent.js validateIntent(): unknown op, missing/extra/ill-typed
-  # argument, missing task_id or short nonce -> not ok.
+  # argument (optional ones, typed "...?", may be left out), a malformed
+  # task_id or a short nonce -> not ok.
   if ($null -eq $intent -or $intent.GetType().FullName -ne 'System.Management.Automation.PSCustomObject') { return @{ ok = $false; error = 'intent not an object' } }
   $op = $intent.PSObject.Properties['op']
   if (-not $op -or -not ($op.Value -is [string]) -or -not $policy.ops.PSObject.Properties[$op.Value]) { return @{ ok = $false; error = "unknown op: $(if ($op) { $op.Value })" } }
   $tid = $intent.PSObject.Properties['task_id']
-  if (-not $tid -or -not ($tid.Value -is [string]) -or -not $tid.Value) { return @{ ok = $false; error = 'missing task_id' } }
+  if (-not $tid -or -not ($tid.Value -is [string]) -or $tid.Value -cnotmatch '^[A-Za-z0-9._:-]{1,128}$') { return @{ ok = $false; error = 'missing task_id' } }
   $nonce = $intent.PSObject.Properties['nonce']
   if (-not $nonce -or -not ($nonce.Value -is [string]) -or $nonce.Value.Length -lt 8) { return @{ ok = $false; error = 'missing/short nonce' } }
+  # The orchestrator's execution mode, signed with the rest of the intent (missing: dry-run)
+  $mode = $intent.PSObject.Properties['mode']
+  if ($mode -and @('live', 'dry-run') -cnotcontains [string]$mode.Value) { return @{ ok = $false; error = 'bad mode' } }
   $schema = $policy.ops.($op.Value).PSObject.Properties['args']
   $schemaProps = if ($schema -and $schema.Value) { @($schema.Value.PSObject.Properties) } else { @() }
   $a = $intent.PSObject.Properties['args']
-  $argProps = if ($a -and $a.Value -and $a.Value.GetType().FullName -eq 'System.Management.Automation.PSCustomObject') { @($a.Value.PSObject.Properties) } else { @() }
+  if ($a -and $null -ne $a.Value -and $a.Value.GetType().FullName -ne 'System.Management.Automation.PSCustomObject') { return @{ ok = $false; error = 'args must be an object' } }
+  $argProps = if ($a -and $a.Value) { @($a.Value.PSObject.Properties) } else { @() }
   $names = @($schemaProps | ForEach-Object { $_.Name })
   foreach ($p in $argProps) { if ($names -cnotcontains $p.Name) { return @{ ok = $false; error = "unexpected arg: $($p.Name)" } } }
   foreach ($s in $schemaProps) {
+    $spec = [string]$s.Value
     $p = @($argProps | Where-Object { $_.Name -ceq $s.Name })
-    if (-not $p.Count) { return @{ ok = $false; error = "missing arg: $($s.Name)" } }
-    if (-not (Test-ArgType ([string]$s.Value) $p[0].Value)) { return @{ ok = $false; error = "bad arg $($s.Name) (expected $($s.Value))" } }
+    if (-not $p.Count) {
+      if ($spec.EndsWith('?')) { continue }
+      return @{ ok = $false; error = "missing arg: $($s.Name)" }
+    }
+    if (-not (Test-ArgType $spec $p[0].Value)) { return @{ ok = $false; error = "bad arg $($s.Name) (expected $($spec -replace '\?$', ''))" } }
   }
   return @{ ok = $true }
 }
@@ -124,17 +183,8 @@ function Write-FleetExecLog([string]$LogFile, $intent, [string]$verdict, [string
 }
 
 function Get-FleetExecCommands([string]$op, $a) {
-  # Command per op, as in exec-core.js commandFor() for win32. An op with no
-  # mapping stays dry-run even when the executor is live.
-  switch ($op) {
-    'block_ip' {
-      $dirs = switch ($a.direction) { 'outbound' { @('out') } 'both' { @('in', 'out') } default { @('in') } }
-      return @($dirs | ForEach-Object { ,@('netsh.exe', 'advfirewall', 'firewall', 'add', 'rule', "name=agentic-fleet-block-$($a.ip)-$_", "dir=$_", 'action=block', "remoteip=$($a.ip)") })
-    }
-    'kill_process' { return @(,@('taskkill.exe', '/PID', [string]$a.pid)) }
-    'disable_service' { return @(@('sc.exe', 'config', $a.name, 'start=', 'disabled'), @('sc.exe', 'stop', $a.name)) }
-  }
-  return $null   # quarantine_file_win: unmapped pending a vetted quarantine directory
+  # Kept for older callers: the cmdlets an op runs (actions.psm1 Get-FleetCommandFor)
+  return (Get-FleetCommandFor $op $a)
 }
 
 function Invoke-FleetExecRequest {
@@ -170,27 +220,18 @@ function Invoke-FleetExecRequest {
     & $log 'ALLOW' 'refused' 'approval already consumed'
     return @{ code = $script:Codes.REPLAY; verdict = 'ALLOW'; outcome = 'refused'; message = 'replay: this approval was already consumed (single-use).' }
   }
-  if ($intent.op -eq 'contain_host' -or $intent.op -eq 'release_host') { return (Invoke-FleetContainment $intent $Ctx $log) }
-  $cmds = Get-FleetExecCommands $intent.op $intent.args
-  $shown = if ($cmds) { ConvertTo-FleetJson $cmds } else { ConvertTo-FleetJson $intent.args }
-  if (-not $Ctx.Live -or -not $cmds) {
-    $outcome = if ($cmds) { 'dry-run' } else { 'dry-run(no-map)' }
-    & $log 'ALLOW' $outcome $shown
-    $why = if ($Ctx.Live) { 'no command map on this platform' } else { 'executor not live' }
-    return @{ code = $script:Codes.OK; verdict = 'ALLOW'; outcome = $outcome; message = "DRY-RUN $($intent.op) (${why}): $shown" }
-  }
-  try {
-    foreach ($c in $cmds) {
-      $exe = $c[0]; $rest = @($c | Select-Object -Skip 1)
-      $out = & $exe @rest 2>&1
-      if ($LASTEXITCODE -ne 0) { throw "$exe exited with $LASTEXITCODE`: $(($out | Out-String).Trim())" }
-    }
-    & $log 'ALLOW' 'executed' $shown
-    return @{ code = $script:Codes.OK; verdict = 'ALLOW'; outcome = 'executed'; message = "executed $($intent.op)" }
-  } catch {
-    & $log 'ALLOW' 'exec-error' $_.Exception.Message
-    return @{ code = $script:Codes.EXEC_ERROR; verdict = 'ALLOW'; outcome = 'exec-error'; message = "execution error: $($_.Exception.Message)" }
-  }
+  # Live or dry-run: the orchestrator decides (the mode it signed into the
+  # intent), unless this host is pinned to dry-run ($Ctx.Live false).
+  $run = $Ctx.Clone()
+  $run.Live = [bool]$Ctx.Live -and [bool]$intent.PSObject.Properties['mode'] -and ([string]$intent.mode -eq 'live')
+  if ($intent.op -eq 'contain_host' -or $intent.op -eq 'release_host') { return (Invoke-FleetContainment $intent $run $log) }
+  # Protected objects, the prior-state record, the evidence copies and the
+  # check afterwards are in actions.psm1.
+  $res = Invoke-FleetAction $intent $run
+  $code = switch ($res.outcome) { 'refused' { $script:Codes.DENY } 'exec-error' { $script:Codes.EXEC_ERROR } 'partial' { $script:Codes.EXEC_ERROR } default { $script:Codes.OK } }
+  $verdict = if ($res.outcome -eq 'refused') { 'DENY' } else { 'ALLOW' }
+  & $log 'ALLOW' $res.outcome $res.message
+  return @{ code = $code; verdict = $verdict; outcome = $res.outcome; message = $res.message }
 }
 
 function Invoke-FleetContainment($intent, [hashtable]$Ctx, [scriptblock]$log) {
@@ -201,7 +242,7 @@ function Invoke-FleetContainment($intent, [hashtable]$Ctx, [scriptblock]$log) {
   try {
     if ($intent.op -eq 'release_host') {
       $was = Read-FleetContainState $stateDir
-      if (-not $Ctx.Live) { return (& $ok 'dry-run' "DRY-RUN release_host (executor not live): $(if ($was.contained) { 'would release containment' } else { 'the host is not contained' })") }
+      if (-not $Ctx.Live) { return (& $ok 'dry-run' "DRY-RUN release_host: $(if ($was.contained) { 'would release containment' } else { 'the host is not contained' })") }
       Invoke-FleetContainRelease $was
       $st = [pscustomobject]@{ contained = $false; released_at = [DateTime]::UtcNow.ToString('o'); task_id = $intent.task_id }
       Write-FleetContainState $stateDir $st; Write-FleetExecStatus $Ctx.StatusFile $true $st
@@ -211,7 +252,7 @@ function Invoke-FleetContainment($intent, [hashtable]$Ctx, [scriptblock]$log) {
     $allowed = (@($plan.endpoints | ForEach-Object { "$($_.ip):$($_.port) ($($_.why))" }) -join ', ')
     $extra = "$allowed; DNS $(if ($plan.resolvers.Count) { $plan.resolvers -join ', ' } else { 'none' })"
     if ($plan.unresolved.Count) { $extra += "; not resolved, so not allowed: $($plan.unresolved -join ', ')" }
-    if (-not $Ctx.Live) { return (& $ok 'dry-run' "DRY-RUN contain_host (executor not live): would allow only $extra") }
+    if (-not $Ctx.Live) { return (& $ok 'dry-run' "DRY-RUN contain_host: would allow only $extra") }
     $profiles = Invoke-FleetContainApply $plan $stateDir
     $st = [pscustomobject]@{ contained = $true; since = [DateTime]::UtcNow.ToString('o'); task_id = $intent.task_id
                              plan = $plan; profiles = $profiles; confirmed = $false }
@@ -225,4 +266,5 @@ function Invoke-FleetContainment($intent, [hashtable]$Ctx, [scriptblock]$log) {
   }
 }
 
-Export-ModuleMember -Function Read-FleetPolicy, Read-FleetExecKey, Get-FleetVerdict, Get-FleetIntentDigest, Test-FleetApproval, Invoke-FleetExecRequest, Get-FleetExecCommands
+Export-ModuleMember -Function Read-FleetPolicy, Read-FleetExecKey, Get-FleetVerdict, Get-FleetIntentDigest, Test-FleetApproval, Invoke-FleetExecRequest,
+  Get-FleetExecCommands, Get-FleetCommandFor, Get-FleetSupportedActions, Test-ArgType, Test-FleetIntent

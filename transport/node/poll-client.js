@@ -1,4 +1,4 @@
-// v0.2 polling client — node side (mutual TLS).
+// Polling client — node side (mutual TLS).
 //
 // Replaces the v0.1 inbound investigate server: the node makes an OUTBOUND
 // mutual-TLS connection to the orchestrator's poll port on a schedule, reports
@@ -8,7 +8,7 @@
 //
 // Each directive runs in its own process: the bounded, read-only
 // investigation loop (transport/node/investigate-node.js), which replaced
-// the OpenClaw agent in v0.2 (docs/design/v0.2-node-loop.md). The loop only
+// the OpenClaw agent since v0.2 (docs/design/v0.2-node-loop.md). The loop only
 // writes its report to <spool>/<task>.txt and a one-word <task>.status; the
 // poll client submits it via report-client and acks the directive ONLY after a
 // confirmed submit, so a report that cannot be sent is retried on the next
@@ -62,6 +62,22 @@ const EXEC_SOCKET = process.env.EXEC_SOCKET || (WIN ? '8774' : MAC ? '/var/run/a
 const EXEC_STATUS = process.env.EXEC_STATUS_FILE ||
   (WIN ? path.join(PROGDATA, 'agentic-fleet', 'exec', 'status.json') : MAC ? '/var/run/agentic-fleet/exec-status.json' : '/run/agentic-fleet-exec/status.json');
 const EXEC_TIMEOUT_MS = Number(process.env.EXEC_REQUEST_TIMEOUT_MS || 90000);
+// REMEDIATION_ENABLED=false (the node installer's --no-remediation): an
+// investigation-only node. No executor is installed, and every remediation the
+// orchestrator might still send is refused here, never passed on.
+export function remediationEnabled(env = process.env, file = process.env.FLEET_NODE_ENV ||
+                                   (WIN ? path.join(PROGDATA, 'agentic-fleet', 'node.env') : '/etc/agentic-fleet/node.env')) {
+  let v = env.REMEDIATION_ENABLED;
+  if (v === undefined) {
+    try {
+      const m = fs.readFileSync(file, 'utf8').match(/^REMEDIATION_ENABLED=(.*)$/m);
+      if (m) v = m[1].trim().replace(/^["']|["']$/g, '');
+    } catch { /* no settings file: the default */ }
+  }
+  return !/^(false|0|no|off)$/i.test(String(v ?? 'true').trim());
+}
+export const REMEDIATION_OFF_MESSAGE =
+  'Remediation is turned off on this node (REMEDIATION_ENABLED=false): it is investigation-only.';
 const DONE_KEEP_MS = 7 * 86400e3;   // remember finished remediation ids for a week
 
 
@@ -204,12 +220,14 @@ function readExecStatus() {
 }
 
 // Run the remediations from a poll response, each id at most once.
-export async function runRemediations(st, list, exec = execRequest, save = saveStateQuiet) {
+export async function runRemediations(st, list, exec = execRequest, save = saveStateQuiet,
+                                      enabled = remediationEnabled()) {
   let ran = 0;
   for (const r of Array.isArray(list) ? list : []) {
     if (!r || typeof r.id !== 'string' || !r.request) continue;
     if (st.remediation[r.id] || st.remediation_done[r.id]) continue;   // already ran; the result is (re)sent
-    const res = await exec(r.request);
+    const res = enabled ? await exec(r.request)
+      : { code: 3, verdict: 'DENY', outcome: 'refused', message: REMEDIATION_OFF_MESSAGE };
     st.remediation[r.id] = { code: Number(res.code), verdict: String(res.verdict || ''), outcome: String(res.outcome || ''),
                              message: String(res.message || '').slice(0, 4000), at: new Date().toISOString() };
     save(st);
@@ -240,7 +258,7 @@ function pollOnce() {
     const acked = reconcile(st);        // submit finished reports, build ack list
     saveState(st);
     const results = Object.entries(st.remediation).map(([id, r]) => ({ id, ...r }));
-    const execStatus = readExecStatus();
+    const execStatus = remediationEnabled() ? readExecStatus() : { disabled: true };
     const { ips, macs } = currentNet();
     const slots = Math.max(0, MAX_CONCURRENT - running(st));
     // hostname and host_id let the orchestrator follow a rename: cases are routed

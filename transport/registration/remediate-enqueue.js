@@ -13,9 +13,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openState, getBindings, enqueueRemediation } from '../common/state.js';
+import { readSettings, settingsFile } from '../common/remediation-settings.js';
 
 const DIR = process.env.REMEDIATION_DIR || '/var/lib/agentic-fleet/remediation';
 const REQUIRE_ROOT_OWNER = process.env.REMEDIATION_SKIP_OWNER_CHECK !== '1';
+const REM_ENV = process.env.REMEDIATION_ENV_FILE || '/etc/agentic-fleet/remediation.env';
+
+// REMEDIATION_ENABLED=false in remediation.env: read-only mode, nothing is queued.
+export function remediationOn(env = process.env, file = REM_ENV) {
+  let v = env.REMEDIATION_ENABLED;
+  if (v === undefined) {
+    try { v = (/^\s*REMEDIATION_ENABLED\s*=\s*(.*?)\s*$/m.exec(fs.readFileSync(file, 'utf8')) || [])[1]; }
+    catch { /* no file: the default */ }
+  }
+  return !/^(false|0|no|off)$/i.test(String(v ?? 'true').replace(/^['"]|['"]$/g, '').trim());
+}
 
 function writeJson(dir, name, obj) {
   const tmp = path.join(dir, `.${name}.tmp`);
@@ -50,7 +62,10 @@ function main() {
       if (REQUIRE_ROOT_OWNER && st.uid !== 0) throw new Error('not written by the minting service (owner is not root)');
       const e = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (e.id !== id) throw new Error('the file name does not match the request id');
-      const r = enqueue(db, e);
+      // Off in the Settings tab: nothing minted before that is queued
+      const r = !remediationOn() ? { error: 'remediation is turned off on this orchestrator (REMEDIATION_ENABLED=false, read-only mode)' }
+        : !readSettings(settingsFile(DIR)).enabled ? { error: 'remediation is turned off in the SIEM AI Assistant\'s Settings tab' }
+        : enqueue(db, e);
       res = r.error ? { id, ok: false, stage: 'enqueue', error: r.error }
           : { id, ok: true, queued_at: new Date().toISOString(), expires_at: r.queued?.expires_at || null };
       console.log(r.error ? `refused ${id}: ${r.error}` : `queued ${id}: ${e.op} for ${e.hostname} (${e.requested_by})`);

@@ -1,4 +1,4 @@
-// Deterministic policy gate (v0.2, rec #1).
+// Deterministic policy gate (design rec #1).
 //
 // Adjudicates a structured intent to ALLOW / ASK / DENY using the policy file,
 // OUTSIDE the model. A prompt cannot talk its way past this: the verdict is a

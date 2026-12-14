@@ -16,7 +16,7 @@ const DEFAULT_TLS_DIR = process.platform === 'win32'
   : '/etc/agentic-fleet/mcp-tls';
 const TLS_DIR = tlsDirArg || process.env.MCP_TLS_DIR || DEFAULT_TLS_DIR;
 const REPORT_INGEST_TOKEN = fs.readFileSync(path.join(TLS_DIR, 'report-ingest.token'), 'utf8').trim();
-// The report sink: REPORT_URL from the node's settings (v0.2 installers set
+// The report sink: REPORT_URL from the node's settings (the installers set
 // it), else the address an older installer substituted into this file.
 const REPORT_URL = new URL(process.env.REPORT_URL || 'https://<ORCHESTRATOR_IP>:8770/mcp');
 

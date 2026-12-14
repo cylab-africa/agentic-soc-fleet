@@ -135,6 +135,15 @@ Analysts remediate nodes from the SIEM AI Assistant. Nobody signs in to the
 compromised host, and nobody needs a shell on the orchestrator. On a new
 install, every node's executor is dry-run.
 
+> **Remediation can be turned off.** Re-run the orchestrator installer with
+> `--no-remediation` for a read-only deployment: the assistant offers no
+> remediation, nothing is signed and nothing is delivered. Install nodes with
+> `--no-remediation` (Windows: `-NoRemediation`) to leave out their executor
+> entirely. `--remediation` turns it back on. See
+> [Read-only deployments](../README.md#read-only-deployments).
+
+![Remediation, level 1 data flow: an analyst with the remediator role requests an action with a reason in the SIEM AI Assistant (1.0), which checks the privilege with the analyst's own key and writes a request file (D1); the root minting service (2.0, no network) checks it against the policy and mints a single-use approval with the node's key (D2); the enqueue service (3.0) queues it in the fleet state (D3); the poll server (4.0) hands it to the node's poll client (5.0) on its next poll; the executor (6.0) checks its policy and the approval again, uses it once, refuses protected objects, records the prior state in its evidence store (D5) and runs fixed commands on the host only if live. Results and the executor's state return on the next poll and show on the AI Fleet tab; Request undo sends the inverse action, which restores what the evidence recorded. A contained host reaches only the orchestrator, the allowlist, its model endpoint, DNS and DHCP, and releases itself if it never reached the orchestrator within 10 minutes.](figures/Remediation_Data_Flow.png)
+
 ### Who can remediate
 
 The orchestrator installer creates the Elastic role
@@ -145,18 +154,88 @@ superusers hold every application privilege, so they need no extra role. The
 assistant checks the privilege with the analyst's own session key on every
 request.
 
+Signing in to the assistant itself takes a code from the analyst's
+authenticator app unless an administrator turned
+[two-factor sign-in](../assistant/README.md#two-factor-sign-in) off.
+
 ### Actions
 
-| Action | Arguments | What it does on the node |
-|---|---|---|
-| **Contain host** | none (the allowlist is set at install) | Blocks all traffic except the orchestrator, the containment allowlist, the node's model endpoint, DNS and DHCP. Existing connections are cut. Survives a reboot. |
-| **Release host** | none | Removes the containment rules and restores the host's firewall settings. |
-| **Block IP address** | `ip` (IPv4), `direction` (`inbound`, `outbound`, `both`) | A host firewall rule dropping that address. It lasts until reboot. |
-| **Kill process** | `pid` | Terminates the process. |
-| **Disable service** | `name` | Stops the service and disables it. |
+Each node runs the actions in its policy (`transport/node/policy.json`,
+version 3) that exist on its platform, and reports them to the orchestrator;
+the assistant offers each node only those. A node still on an older executor
+is offered containment only until its installer is re-run. The catalogue is
+host commands only: accounts, groups, services, tasks and files on the node
+itself, never Active Directory, an identity provider, a database or a cloud
+service.
 
-Quarantining a file stays unavailable (policy `ask`): there is no vetted
-quarantine directory yet.
+Every action that changes state records the state before it, keeps a copy of
+anything it edits, and has an undo that puts back exactly what it recorded.
+**Request undo** in the history pre-fills that undo; it needs its own reason
+and its own single-use approval. Running an action that is already in effect
+changes nothing and reports **no-change**.
+
+| Action | Arguments | Linux | macOS | Windows | Undo |
+|---|---|---|---|---|---|
+| **Contain host** | none (the allowlist is set at install) | ✓ | ✓ | ✓ | Release host |
+| **Block IP address** | `ip` (IPv4, IPv6 or CIDR; at least /8 or /16), `direction` | ✓ | ✓ | ✓ | Unblock IP address |
+| **Block domain** | `domain` | ✓ | ✓ | ✓ | Unblock domain |
+| **Stop process** | `pid`, `start_time` (UTC, as Elastic's `process.start`), optional `exe_sha256`, optional `tree` | ✓ | ✓ | ✓ | none |
+| **Disable service** | `name`; macOS optional `domain` (`system`, `gui`, `user`) and `uid` | ✓ | ✓ | ✓ | Enable service (restores the recorded start type) |
+| **Quarantine file** | `path` | ✓ | ✓ | ✓ | Restore file |
+| **Disable local account** | `user` | ✓ | ✓ | ✓ | Enable local account |
+| **End user sessions** | `user` | ✓ | ✓ | ✓ | none |
+| **Remove administrator rights** | `user`, `group` (`sudo`, `wheel`, `admin`, `Administrators`) | ✓ | ✓ | ✓ | Restore administrator rights |
+| **Require password change** | `user` | ✓ | ✓ | ✓ | Cancel password change |
+| **Revoke SSH key** | `user`, `fingerprint` (`SHA256:…`) | ✓ | ✓ | ✓ (Windows OpenSSH) | Restore SSH key |
+| **Disable scheduled task** | `kind` (`cron`, `systemd_timer`, `windows_task`), `name` or `line_sha256` | ✓ cron, systemd | ✓ cron | ✓ Task Scheduler | Enable scheduled task |
+| **Disable launch item** | `label` | | ✓ | | Enable launch item |
+| **Disable autorun entry** | `location` (Run, RunOnce, their WOW64 keys, the user's keys, the Startup folders), `name`, optional `user` | | | ✓ | Restore autorun entry |
+| **Restore security agent** | `name` (one of the node's `SECURITY_AGENTS`) | ✓ | ✓ | ✓ | none |
+| **Restore audit policy** | none (re-applies the baseline captured at install) | ✓ auditd | | ✓ auditpol | Revert audit policy |
+
+Notes on individual actions:
+
+- **Stop process** checks the start time (within 2 seconds) and, if given, the
+  executable's hash before it signals anything, so a reused process ID is
+  refused. Linux and macOS send TERM, then KILL after 5 seconds; Windows stops
+  the process with `Stop-Process -Force`. `tree` stops the children first.
+- **Block IP address** rules carry a tag (`agentic-fleet-block` comment on
+  iptables, the `agentic_fleet_in`/`_out` pf tables, the `agentic-fleet-block`
+  Windows Firewall group). Linux and macOS executors put them back after a
+  reboot from `blocks.json`; Windows Firewall keeps them itself.
+- **Block domain** adds `0.0.0.0` and `::` lines for the domain inside a marked
+  block of the hosts file. Software that resolves names itself (DNS over HTTPS,
+  a hard-coded resolver) bypasses it: use it with **Block IP address**, not
+  instead of it.
+- **Quarantine file** moves the file into the executor's own quarantine
+  directory (root or SYSTEM only, no execute permission, never under a web
+  root), recording its hash, owner, mode and times. Restore file puts it back
+  with them, and refuses if something new is at that path.
+- **Disable local account** locks the password and expires the account on Linux
+  (`usermod -L`, `chage -E 0`), uses `pwpolicy disableuser` on macOS and
+  `Disable-LocalUser` on Windows.
+- **Require password change** never sees a password: it marks the password
+  expired (`chage -d 0`, `pwpolicy newPasswordRequired=1`, Windows "user must
+  change password at next logon").
+- **Revoke SSH key**, **Disable scheduled task** (cron) and **Block domain**
+  comment out or add lines tagged with the request ID, keeping a copy of the
+  file first. A cron line is chosen by the SHA-256 of the exact line
+  (`printf '%s' "<line>" | sha256sum`).
+- **Disable launch item** and **Disable autorun entry** move the plist or the
+  Startup item aside, or export the registry value before removing it, into
+  the evidence directory.
+
+### Evidence
+
+On Linux and macOS each change is recorded in
+`/var/lib/agentic-fleet-exec/evidence/<request ID>/` (macOS:
+`/var/db/agentic-fleet-exec/evidence/`); on Windows in
+`%ProgramData%\agentic-fleet\exec\evidence\`. Only root or SYSTEM and
+Administrators can read it. `record.json` holds the action, its arguments, the
+prior state, what changed and the undo; copies of edited files sit beside it
+with their SHA-256, owner, mode and times. An undo marks the record as undone,
+so a second undo changes nothing. Quarantined files are in `quarantine/` next
+to it. Nothing is deleted automatically.
 
 The **containment allowlist** is the `host:port` list asked for by the
 orchestrator installer, normally Elasticsearch (9200) and Fleet Server (8220),
@@ -169,22 +248,26 @@ analyst cannot change it per request.
 1. Open **Fleet**, then **Remediate** on the node's row. From a case whose
    host is enrolled, use **Remediate &lt;host&gt;** instead, so the request is
    linked to the case.
-2. Choose the action, fill in its arguments, and give a reason. The ledger
-   records the reason with your name.
-3. **Preview.** It shows the exact action, whether the node's executor is
-   live or dry-run, and any warnings, such as a node that has not reported its
-   executor.
+2. Choose the action, fill in its arguments (each field shows the form it
+   expects), and give a reason. The ledger records the reason with your name.
+3. **Preview.** It shows the exact action, the commands the node runs on its
+   platform, whether the executor is live or dry-run, and any warnings, such as
+   an action that cannot be undone.
 4. **Request.** The orchestrator approves exactly that action, once. The node
    fetches it on its next poll (every 5 minutes by default) and reports the
-   result on the poll after that. The node's row shows **contained** while
-   containment is on, and the history shows each request's result.
+   result on the poll after that. The result lists what changed, what was
+   already in place, what failed, and the state recorded before the change. A
+   dry-run result lists the commands and the current state instead.
+5. **Undo**, if needed: **Request undo** on the finished request in the history
+   opens the undo action with the request ID filled in. Give a reason, preview
+   and request it like any other action.
 
 ### The containment lockout guard
 
 When a host is contained, its executor checks every minute that it can still
 reach the orchestrator's poll port. If the orchestrator was **never** reachable
 within 10 minutes of containment, the node releases itself, so a wrong
-allowlist cannot cut it off for good. The Fleet page then shows
+allowlist cannot cut it off for good. The AI Fleet page then shows
 **auto-released**, and the ledger records `containment-auto-release`. Once the
 orchestrator has been reached, the host stays contained until an analyst
 releases it.
@@ -211,19 +294,63 @@ ledger records each request, delivery and result.
 
 ### Commands each action runs
 
+The executor runs fixed commands with each value as a separate argument (on
+Windows, as a cmdlet parameter), never through a shell. The policy's `preview`
+field lists them per platform, and the assistant shows them before a request
+is sent. The main ones:
+
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Contain host | iptables/ip6tables chains `AGENTIC_FLEET_CONTAIN_{IN,OUT,FWD}` | pf anchor `com.apple/agentic-fleet-contain`, then `pfctl -F states` | Windows Firewall rules `agentic-fleet-contain-in`/`-out`, all profiles on |
-| Block IP | `iptables -I INPUT/OUTPUT ... -j DROP` | pf anchor `com.apple/agentic-fleet` | `netsh advfirewall firewall add rule` |
-| Kill process | `kill -TERM` | `kill -TERM` | `taskkill /PID` |
-| Disable service | `systemctl disable --now` | `launchctl disable` and `bootout` (system domain) | `sc.exe config start= disabled`, `sc.exe stop` |
+| Block IP | `iptables`/`ip6tables -I INPUT/OUTPUT … -m comment --comment agentic-fleet-block -j DROP` | `pfctl -a com.apple/agentic-fleet -t agentic_fleet_in/out -T add` | `New-NetFirewallRule -Group agentic-fleet-block` |
+| Stop process | `kill -TERM`, then `kill -KILL` | `kill -TERM`, then `kill -KILL` | `Stop-Process -Force` |
+| Disable service | `systemctl disable --now` | `launchctl disable` and `bootout` | `Set-Service -StartupType Disabled`, `Stop-Service` |
+| Disable account | `usermod -L`, `chage -E 0` | `pwpolicy disableuser` | `Disable-LocalUser` |
+| End sessions | `loginctl terminate-user` | `launchctl bootout gui/<uid>` and `user/<uid>` | `logoff <session>` |
+| Remove admin rights | `gpasswd -d` | `dseditgroup -o edit -d` | `Remove-LocalGroupMember` |
+| Password change | `chage -d 0` | `pwpolicy -setpolicy newPasswordRequired=1` | `PasswordExpired=1` |
+| Scheduled task | cron line commented out; `systemctl disable --now <timer>` | cron line commented out | `Disable-ScheduledTask` |
+| Audit policy | `auditctl -D`, `auditctl -R <baseline>` | | `auditpol /restore` |
 
 Every decision is logged on the node (`exec_log` on Linux and macOS,
-`exec-log.jsonl` on Windows).
+`exec-log.jsonl` on Windows), refusals included.
 
-**Making an executor live:** re-run the node installer with `--exec-live`
-(`-ExecLive` on Windows) and confirm. `--exec-dry-run` turns it back. On a
-dry-run node, a request's result says what would have run.
+### On or off, live or dry-run
+
+Administrators (Elastic superusers) control remediation for the whole fleet in
+the SIEM AI Assistant, under **Settings > Remediation**:
+
+- **On or off.** Off, analysts cannot request remediation, and the
+  orchestrator neither signs nor delivers any, including requests already
+  approved; nodes keep investigating. A deployment installed with
+  `--no-remediation` shows remediation as not available, and the Settings tab
+  cannot turn it on.
+- **Live or dry-run** (**Execution**), described below.
+
+Whether approved actions change hosts is one setting for the whole fleet, on
+the orchestrator. A new
+orchestrator starts in **dry-run**: approved actions are checked and described
+(the commands and the host's current state), and nothing changes. **Turn
+live** makes approved actions run on every node that follows the
+orchestrator. The assistant logs who changed it and when.
+
+The minting service signs the mode into each approval, so a request keeps the
+mode it was approved with, and nothing between the orchestrator and the node
+can change it. An analyst can also tick **Dry run only** on a single request
+while the fleet is live, for example to see what an action would do first.
+
+Every node follows the orchestrator by default; nothing has to be set on each
+host. A host can opt out:
+
+- `--exec-dry-run` (Windows: `-ExecDryRun`) pins that host to dry-run,
+  whatever the orchestrator says. Use it for hosts you never want changed
+  remotely.
+- `--exec-follow` (`-ExecFollow`) returns it to following the orchestrator.
+  `--exec-live` (`-ExecLive`) is the older name and does the same.
+
+The AI Fleet tab shows each node's effective mode: **live**, **dry-run**, or
+**dry-run (pinned)**. A node still running an older executor keeps its own
+local setting until its installer is re-run.
 
 **Without the assistant:** an administrator can still mint an approval by
 hand and send it on the node:

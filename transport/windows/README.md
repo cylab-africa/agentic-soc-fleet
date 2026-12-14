@@ -1,4 +1,4 @@
-# Windows node (v0.2, PowerShell)
+# Windows node (PowerShell)
 
 Every fleet component on a Windows node runs on **Windows PowerShell 5.1**,
 which ships with Windows and is patched by Windows Update. There is no Node.js,
@@ -35,8 +35,9 @@ powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
 ```
 
 Re-run it to upgrade or change settings; add `-Uninstall` to remove the node.
-The remediation executor is installed with the node, dry-run; `-ExecLive` and
-`-ExecDryRun` switch it (re-runs keep its mode).
+The remediation executor is installed with the node and follows the
+orchestrator's live or dry-run setting; `-ExecDryRun` pins this host to
+dry-run and `-ExecFollow` undoes that (re-runs keep the host's choice).
 Requires .NET Framework 4.7.2 or later (Windows 10 1803+, Windows 11, Server
 2019+).
 

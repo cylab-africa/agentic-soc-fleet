@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Windows node poll client (v0.2), the PowerShell port of
+  Windows node poll client, the PowerShell port of
   transport/node/poll-client.js.
 
 .DESCRIPTION
@@ -113,6 +113,11 @@ function Invoke-ExecRequest($request) {
 
 # Run the remediations from a poll response, each id at most once. Returns the
 # number run.
+# REMEDIATION_ENABLED false (installer -NoRemediation): an investigation-only
+# node. No executor is installed; every remediation is refused here.
+$remediationOn = -not ([string]$cfg.REMEDIATION_ENABLED -match '^(?i)(false|0|no|off)$')
+$remediationOffMessage = 'Remediation is turned off on this node (REMEDIATION_ENABLED=false): it is investigation-only.'
+
 function Invoke-Remediations($dispatched, $list) {
   $ran = 0
   foreach ($r in @($list)) {
@@ -120,7 +125,8 @@ function Invoke-Remediations($dispatched, $list) {
     $id = [string](Get-Prop $r 'id' '')
     if (-not $id -or -not (Get-Prop $r 'request' $null)) { continue }
     if ($script:RemResults.ContainsKey($id) -or $script:RemDone.ContainsKey($id)) { continue }
-    $res = Invoke-ExecRequest $r.request
+    if ($remediationOn) { $res = Invoke-ExecRequest $r.request }
+    else { $res = [pscustomobject]@{ code = 3; verdict = 'DENY'; outcome = 'refused'; message = $remediationOffMessage } }
     $msg = [string](Get-Prop $res 'message' '')
     if ($msg.Length -gt 4000) { $msg = $msg.Substring(0, 4000) }
     $script:RemResults[$id] = [ordered]@{ code = [int](Get-Prop $res 'code' 7); verdict = [string](Get-Prop $res 'verdict' '')
@@ -261,7 +267,7 @@ function Invoke-Poll {
   $fields = [ordered]@{ ips = $net.ips; macs = $net.macs; hostname = (Get-FleetHostName)
                         host_id = (Get-FleetHostId); ack = $acked; slots = $slots; remediation_results = $results
                         installs = (Get-FleetInstallTimes) }
-  $es = Read-ExecStatus
+  if ($remediationOn) { $es = Read-ExecStatus } else { $es = [ordered]@{ disabled = $true } }
   if ($es) { $fields['exec_status'] = $es }
   $body = ConvertTo-FleetJson $fields
   $r = Invoke-FleetHttp -Url $cfg.poll_url -Body $body -TimeoutSec 60 `

@@ -1,7 +1,7 @@
 # Runbook: orchestrator with case dispatch and the SOC assistant
 
 Two stages, both with `install-orchestrator.sh`, the only way to install or
-upgrade a v0.2 orchestrator:
+upgrade an orchestrator:
 
 - **Part A — fresh test orchestrator.** No nodes; the SIEM AI investigator is
   already running. Installs the fleet dispatch components and the SOC
@@ -31,7 +31,7 @@ assistant's web UI):
 ```bash
 deploy/make-bundles.sh worktree dist      # test build from the working copy (labeled -dirty)
 # after the commit, build from the ref instead:   deploy/make-bundles.sh origin/main dist
-scp dist/v0.2-*/orchestrator-install.tgz dist/v0.2-*/SHA256SUMS <ORCH_USER>@<ORCH_IP>:~/
+scp dist/v0.3-*/orchestrator-install.tgz dist/v0.3-*/SHA256SUMS <ORCH_USER>@<ORCH_IP>:~/
 ```
 
 On the orchestrator:

@@ -1,4 +1,4 @@
-// v0.2 case dispatcher — orchestrator side. Deterministic; no agent.
+// Case dispatcher — orchestrator side. Deterministic; no agent.
 //
 // Polls the Kibana Security cases that the SIEM AI investigator opened
 // (tag `ai-investigation`, reporter `svc-siem-investigator`, status open or

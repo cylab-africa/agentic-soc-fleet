@@ -1,41 +1,209 @@
 {
-  "version": 2,
-  "_comment": "Single source of truth for remediation adjudication AND execution: the gate reads the verdict, the executor reads args + the same op set. Verdicts: allow (runs with a single-use approval the orchestrator mints for an authorized analyst in the SIEM AI Assistant), ask (refused: an operator acts by hand), deny (never). An op not listed is refused. Keep this file outside the agent's writable area.",
+  "version": 3,
+  "_comment": "Single source of truth for remediation adjudication AND execution: the gate reads the verdict, the executor reads args + the same op set, the minting service and the SIEM AI Assistant read the catalogue. Verdicts: allow (runs with a single-use approval the orchestrator mints for an authorized analyst in the SIEM AI Assistant), ask (refused: an operator acts by hand), deny (never). An op not listed is refused. Argument types are defined in intent.js; a type ending in ? may be left out. undo names the action that reverses this one, taking the evidence id (the id of the request that made the change); null means the change cannot be reversed (and says why in describe). platforms lists where the action runs; elsewhere it stays dry-run(no-map). preview shows, per platform, what the executor runs (argv, no shell; edits are made by the executor itself), with {arg} for each argument. protect, where listed, is added by the orchestrator (the containment allowlist), never by the analyst. Keep this file outside the agent's writable area.",
   "ops": {
     "contain_host": {
-      "verdict": "allow",
+      "verdict": "allow", "category": "network", "mitre": ["T1071", "T1041"],
       "args": { "allow": "endpoints" },
-      "describe": "Block all network traffic except the orchestrator, the approved endpoints (SIEM telemetry), this node's model endpoint, DNS and DHCP. Survives a reboot; released by release_host, or automatically when the orchestrator is never reachable within 10 minutes."
+      "undo": "release_host", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Block all network traffic except the orchestrator, the approved endpoints (SIEM telemetry), this node's model endpoint, DNS and DHCP. Survives a reboot; released by release_host, or automatically when the orchestrator is never reachable within 10 minutes.",
+      "preview": { "linux": ["iptables/ip6tables chains AGENTIC_FLEET_CONTAIN_{IN,OUT,FWD}"], "darwin": ["pfctl -a com.apple/agentic-fleet-contain -f <rules>", "pfctl -k (flush states)"], "win32": ["New-NetFirewallRule agentic-fleet-contain-in/out", "Set-NetFirewallProfile -Enabled True"] }
     },
     "release_host": {
-      "verdict": "allow",
+      "verdict": "allow", "category": "network", "mitre": [],
       "args": {},
-      "describe": "End host containment and restore normal network access."
+      "undo": "contain_host", "platforms": ["linux", "darwin", "win32"],
+      "describe": "End host containment and restore normal network access.",
+      "preview": { "linux": ["remove the AGENTIC_FLEET_CONTAIN chains"], "darwin": ["pfctl -a com.apple/agentic-fleet-contain -F all"], "win32": ["Remove-NetFirewallRule agentic-fleet-contain-in/out; restore firewall profiles"] }
     },
     "block_ip": {
-      "verdict": "allow",
-      "args": { "ip": "ipv4", "direction": "enum:inbound,outbound,both" },
-      "describe": "Add a host firewall rule dropping traffic to/from an address."
+      "verdict": "allow", "category": "network", "mitre": ["T1071", "T1041"],
+      "args": { "ip": "ipnet", "direction": "enum:inbound,outbound,both", "protect": "endpoints?" },
+      "undo": "unblock_ip", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Drop traffic to or from an IPv4 or IPv6 address or CIDR range with a tagged host firewall rule that survives a reboot. Refused for the orchestrator, the containment allowlist, the node's model endpoint and its DNS servers.",
+      "preview": { "linux": ["iptables|ip6tables -I INPUT -s {ip} -m comment --comment agentic-fleet-block -j DROP", "iptables|ip6tables -I OUTPUT -d {ip} -m comment --comment agentic-fleet-block -j DROP"], "darwin": ["pfctl -a com.apple/agentic-fleet -t agentic_fleet_in|out -T add {ip}", "pfctl -a com.apple/agentic-fleet -f <rules>", "pfctl -E"], "win32": ["New-NetFirewallRule -Group agentic-fleet-block -RemoteAddress {ip} -Action Block"] }
+    },
+    "unblock_ip": {
+      "verdict": "allow", "category": "network", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "block_ip", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Remove the firewall rules a block_ip request added (by its evidence id).",
+      "preview": { "linux": ["iptables|ip6tables -D INPUT|OUTPUT ... --comment agentic-fleet-block"], "darwin": ["pfctl -a com.apple/agentic-fleet -t agentic_fleet_in|out -T delete <ip>"], "win32": ["Remove-NetFirewallRule -Name <rule>"] }
     },
     "kill_process": {
-      "verdict": "allow",
-      "args": { "pid": "int" },
-      "describe": "Terminate a process by PID."
+      "verdict": "allow", "category": "execution", "mitre": ["T1059", "T1204"],
+      "args": { "pid": "pid", "start_time": "timestamp", "exe_sha256": "sha256?", "tree": "bool?" },
+      "undo": null, "platforms": ["linux", "darwin", "win32"],
+      "describe": "Stop a process, and with tree its child processes, only if its start time (and executable hash, if given) still match what the investigation saw, so a reused process ID is never hit. TERM, then KILL after 5 seconds (Windows: Stop-Process -Force). Cannot be undone: a stopped process is not restarted.",
+      "preview": { "linux": ["kill -TERM {pid}", "kill -KILL {pid} (after 5 s if still running)"], "darwin": ["/bin/kill -TERM {pid}", "/bin/kill -KILL {pid} (after 5 s if still running)"], "win32": ["Stop-Process -Id {pid} -Force"] }
     },
     "disable_service": {
-      "verdict": "allow",
+      "verdict": "allow", "category": "persistence", "mitre": ["T1543"],
+      "args": { "name": "token", "domain": "enum:system,gui,user?", "uid": "int?" },
+      "undo": "enable_service", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Stop a service and keep it from starting again, recording its start type first. macOS: a launchd job in the system domain, or with domain gui or user and uid, a user's.",
+      "preview": { "linux": ["systemctl disable --now -- {name}"], "darwin": ["/bin/launchctl disable <domain>/{name}", "/bin/launchctl bootout <domain>/{name}"], "win32": ["Set-Service -Name {name} -StartupType Disabled", "Stop-Service -Name {name} -Force"] }
+    },
+    "enable_service": {
+      "verdict": "allow", "category": "persistence", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "disable_service", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Restore a service a disable_service request stopped: the start type and running state recorded beforehand.",
+      "preview": { "linux": ["systemctl enable -- <name> (if it was enabled)", "systemctl start -- <name> (if it was running)"], "darwin": ["/bin/launchctl enable <domain>/<name>", "/bin/launchctl bootstrap <domain> <plist> (if it was loaded)"], "win32": ["Set-Service -StartupType <recorded>", "Start-Service (if it was running)"] }
+    },
+    "quarantine_file": {
+      "verdict": "allow", "category": "execution", "mitre": ["T1505.003", "T1105"],
+      "args": { "path": "filepath" },
+      "undo": "restore_file", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Move a file (a web shell, a dropped binary) into the executor's quarantine directory (root or SYSTEM only, no execute permission), keeping its sha256, owner, mode and timestamps. Refused for system binary directories and the fleet's own directories.",
+      "preview": { "linux": ["move {path} to <state>/quarantine/<evidence>/ (mode 0400)"], "darwin": ["move {path} to <state>/quarantine/<evidence>/ (mode 0400)"], "win32": ["Move-Item -LiteralPath {path} -Destination <state>\\quarantine\\<evidence>\\"] }
+    },
+    "restore_file": {
+      "verdict": "allow", "category": "execution", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "quarantine_file", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Put a quarantined file back where it was, with its owner, mode and timestamps. Refused if a file now exists there.",
+      "preview": { "linux": ["move the quarantined copy back; restore owner, mode, times"], "darwin": ["move the quarantined copy back; restore owner, mode, times"], "win32": ["Move-Item back; restore owner and times"] }
+    },
+    "disable_local_account": {
+      "verdict": "allow", "category": "accounts", "mitre": ["T1136", "T1098", "T1078"],
+      "args": { "user": "username" },
+      "undo": "enable_local_account", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Lock and expire a local account without deleting it. Refused for root, Administrator, the fleet's service accounts, PROTECTED_ACCOUNTS, and the last enabled administrator.",
+      "preview": { "linux": ["usermod -L -- {user}", "chage -E 0 -- {user}"], "darwin": ["/usr/bin/pwpolicy -u {user} disableuser"], "win32": ["Disable-LocalUser -Name {user}"] }
+    },
+    "enable_local_account": {
+      "verdict": "allow", "category": "accounts", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "disable_local_account", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Restore an account a disable_local_account request locked: unlock it and put back its recorded expiry.",
+      "preview": { "linux": ["usermod -U -- <user> (if it was unlocked)", "chage -E <recorded> -- <user>"], "darwin": ["/usr/bin/pwpolicy -u <user> enableuser"], "win32": ["Enable-LocalUser -Name <user>"] }
+    },
+    "end_user_sessions": {
+      "verdict": "allow", "category": "accounts", "mitre": ["T1078"],
+      "args": { "user": "username" },
+      "undo": null, "platforms": ["linux", "darwin", "win32"],
+      "describe": "Sign out every session of a user and stop their processes. Cannot be undone: the user signs in again. Refused for protected accounts.",
+      "preview": { "linux": ["loginctl terminate-user -- {user}"], "darwin": ["/bin/launchctl bootout gui/<uid>", "/bin/launchctl bootout user/<uid>"], "win32": ["logoff <session> (each of the user's sessions)"] }
+    },
+    "remove_group_member": {
+      "verdict": "allow", "category": "accounts", "mitre": ["T1098"],
+      "args": { "user": "username", "group": "enum:sudo,wheel,admin,Administrators" },
+      "undo": "add_group_member", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Remove a user from a local administrators group (sudo, wheel, admin or Administrators). Refused for protected accounts and if no enabled administrator would remain.",
+      "preview": { "linux": ["gpasswd -d {user} {group}"], "darwin": ["/usr/sbin/dseditgroup -o edit -d {user} -t user {group}"], "win32": ["Remove-LocalGroupMember -Group {group} -Member {user}"] }
+    },
+    "add_group_member": {
+      "verdict": "allow", "category": "accounts", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "remove_group_member", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Put back only the group membership a remove_group_member request removed.",
+      "preview": { "linux": ["gpasswd -a <user> <group>"], "darwin": ["/usr/sbin/dseditgroup -o edit -a <user> -t user <group>"], "win32": ["Add-LocalGroupMember -Group <group> -Member <user>"] }
+    },
+    "require_password_change": {
+      "verdict": "allow", "category": "accounts", "mitre": ["T1098", "T1078"],
+      "args": { "user": "username" },
+      "undo": "cancel_password_change", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Make the user choose a new password at their next sign-in. The executor never handles a password.",
+      "preview": { "linux": ["chage -d 0 -- {user}"], "darwin": ["/usr/bin/pwpolicy -u {user} -setpolicy newPasswordRequired=1"], "win32": ["user must change password at next logon (WinNT ADSI PasswordExpired=1)"] }
+    },
+    "cancel_password_change": {
+      "verdict": "allow", "category": "accounts", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "require_password_change", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Undo require_password_change: put back the recorded password-change state.",
+      "preview": { "linux": ["chage -d <recorded> -- <user>"], "darwin": ["/usr/bin/pwpolicy -u <user> -setpolicy newPasswordRequired=<recorded>"], "win32": ["PasswordExpired=<recorded>"] }
+    },
+    "revoke_ssh_key": {
+      "verdict": "allow", "category": "accounts", "mitre": ["T1098.004"],
+      "args": { "user": "username", "fingerprint": "fingerprint" },
+      "undo": "restore_ssh_key", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Comment out one authorized_keys entry of a user, matched by its SHA256 key fingerprint, keeping a copy of the file. Windows: the user's authorized_keys and, for administrators, administrators_authorized_keys (OpenSSH Server).",
+      "preview": { "linux": ["edit ~{user}/.ssh/authorized_keys: comment out the key {fingerprint}"], "darwin": ["edit ~{user}/.ssh/authorized_keys: comment out the key {fingerprint}"], "win32": ["edit authorized_keys: comment out the key {fingerprint}"] }
+    },
+    "restore_ssh_key": {
+      "verdict": "allow", "category": "accounts", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "revoke_ssh_key", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Uncomment the authorized_keys entry a revoke_ssh_key request commented out.",
+      "preview": { "linux": ["edit authorized_keys: uncomment the revoked line"], "darwin": ["edit authorized_keys: uncomment the revoked line"], "win32": ["edit authorized_keys: uncomment the revoked line"] }
+    },
+    "disable_scheduled_task": {
+      "verdict": "allow", "category": "persistence", "mitre": ["T1053"],
+      "args": { "kind": "enum:cron,systemd_timer,windows_task", "name": "taskname?", "line_sha256": "sha256?" },
+      "undo": "enable_scheduled_task", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Disable scheduled persistence: a cron entry matched by the sha256 of its exact line (commented out; Linux, macOS), a systemd timer (name ending .timer; Linux), or a Task Scheduler task (\\\\Path\\\\Name; Windows).",
+      "preview": { "linux": ["cron: comment out the line with sha256 {line_sha256}", "systemd_timer: systemctl disable --now -- {name}"], "darwin": ["cron: comment out the line with sha256 {line_sha256}"], "win32": ["Disable-ScheduledTask -TaskPath <path> -TaskName <name>"] }
+    },
+    "enable_scheduled_task": {
+      "verdict": "allow", "category": "persistence", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "disable_scheduled_task", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Undo disable_scheduled_task: uncomment the cron line, or put the timer or task back in its recorded state.",
+      "preview": { "linux": ["cron: uncomment the line", "systemd_timer: systemctl enable --now -- <name> (as recorded)"], "darwin": ["cron: uncomment the line"], "win32": ["Enable-ScheduledTask (if it was enabled)"] }
+    },
+    "disable_launch_item": {
+      "verdict": "allow", "category": "persistence", "mitre": ["T1543.001", "T1543.004"],
+      "args": { "label": "label" },
+      "undo": "enable_launch_item", "platforms": ["darwin"],
+      "describe": "macOS only: unload a LaunchAgent or LaunchDaemon by label and move its plist aside (not deleted).",
+      "preview": { "darwin": ["/bin/launchctl bootout system/{label} (or gui/<uid>/{label})", "move <plist> to <state>/evidence/<evidence>/"] }
+    },
+    "enable_launch_item": {
+      "verdict": "allow", "category": "persistence", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "disable_launch_item", "platforms": ["darwin"],
+      "describe": "macOS only: move a disabled launch item's plist back and load it again if it was loaded.",
+      "preview": { "darwin": ["move the plist back; restore owner, mode, times", "/bin/launchctl bootstrap system <plist> (if it was loaded)"] }
+    },
+    "disable_autorun_entry": {
+      "verdict": "allow", "category": "persistence", "mitre": ["T1547.001"],
+      "args": { "location": "enum:hklm_run,hklm_runonce,hklm_run_wow64,hklm_runonce_wow64,user_run,user_runonce,startup_common,startup_user", "name": "entryname", "user": "username?" },
+      "undo": "restore_autorun_entry", "platforms": ["win32"],
+      "describe": "Windows only: remove a Run or RunOnce registry value (exported first) or move a Startup-folder item aside. user_* locations and startup_user need user.",
+      "preview": { "win32": ["export the value", "Remove-ItemProperty -LiteralPath <Run key> -Name {name}", "or: move the Startup item to <state>\\evidence\\<evidence>\\"] }
+    },
+    "restore_autorun_entry": {
+      "verdict": "allow", "category": "persistence", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "disable_autorun_entry", "platforms": ["win32"],
+      "describe": "Windows only: write back the exported Run value, or move the Startup item back.",
+      "preview": { "win32": ["New-ItemProperty -LiteralPath <Run key> -Name <name> -PropertyType <recorded> -Value <recorded>"] }
+    },
+    "restore_security_agent": {
+      "verdict": "allow", "category": "defense-evasion", "mitre": ["T1562.001", "T1562.002"],
       "args": { "name": "token" },
-      "describe": "Stop and disable a named service."
+      "undo": null, "platforms": ["linux", "darwin", "win32"],
+      "describe": "Start and re-enable a security agent or logging service from the node's SECURITY_AGENTS list (for example elastic-agent, auditd, Sysmon, the Windows Event Log, defender-realtime for Defender real-time protection) and report its state. Has no inverse: it only turns protection back on.",
+      "preview": { "linux": ["systemctl unmask -- {name}", "systemctl enable --now -- {name}"], "darwin": ["/bin/launchctl enable system/{name}", "/bin/launchctl kickstart system/{name}"], "win32": ["Set-Service -Name {name} -StartupType Automatic; Start-Service", "defender-realtime: Set-MpPreference -DisableRealtimeMonitoring $false"] }
     },
-    "quarantine_file_unix": {
-      "verdict": "ask",
-      "args": { "path": "abspath" },
-      "describe": "Move a file to the quarantine directory (recoverable). Not available yet: no vetted quarantine directory."
+    "restore_audit_policy": {
+      "verdict": "allow", "category": "defense-evasion", "mitre": ["T1562.002"],
+      "args": {},
+      "undo": "revert_audit_policy", "platforms": ["linux", "win32"],
+      "describe": "Re-apply the baseline audit policy captured at install, saving the current policy first. Linux: auditd rules (auditctl); Windows: auditpol. Not on macOS.",
+      "preview": { "linux": ["auditctl -l (saved as evidence)", "auditctl -D", "auditctl -R <baseline>"], "win32": ["auditpol /backup /file:<evidence>", "auditpol /restore /file:<baseline>"] }
     },
-    "quarantine_file_win": {
-      "verdict": "ask",
-      "args": { "path": "winpath" },
-      "describe": "Move a file to the quarantine directory (recoverable). Not available yet: no vetted quarantine directory."
+    "revert_audit_policy": {
+      "verdict": "allow", "category": "defense-evasion", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "restore_audit_policy", "platforms": ["linux", "win32"],
+      "describe": "Undo restore_audit_policy: re-apply the audit policy saved just before it.",
+      "preview": { "linux": ["auditctl -D", "auditctl -R <saved>"], "win32": ["auditpol /restore /file:<saved>"] }
+    },
+    "block_domain": {
+      "verdict": "allow", "category": "network", "mitre": ["T1071", "T1041"],
+      "args": { "domain": "domain", "protect": "endpoints?" },
+      "undo": "unblock_domain", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Point a name at a sinkhole (0.0.0.0 and ::) in the hosts file, inside a marked block, and flush the DNS cache. DNS over HTTPS and hard-coded addresses bypass the hosts file, so this complements block_ip; it does not replace it.",
+      "preview": { "linux": ["edit /etc/hosts: 0.0.0.0 {domain}, :: {domain}", "resolvectl flush-caches"], "darwin": ["edit /etc/hosts: 0.0.0.0 {domain}, :: {domain}", "/usr/bin/dscacheutil -flushcache", "/usr/bin/killall -HUP mDNSResponder"], "win32": ["edit C:\\Windows\\System32\\drivers\\etc\\hosts", "ipconfig /flushdns"] }
+    },
+    "unblock_domain": {
+      "verdict": "allow", "category": "network", "mitre": [],
+      "args": { "evidence_id": "evidence" },
+      "undo": "block_domain", "platforms": ["linux", "darwin", "win32"],
+      "describe": "Remove the hosts-file lines a block_domain request added.",
+      "preview": { "linux": ["edit /etc/hosts: remove the lines"], "darwin": ["edit /etc/hosts: remove the lines"], "win32": ["edit the hosts file: remove the lines"] }
     }
   }
 }

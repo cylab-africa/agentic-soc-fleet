@@ -21,16 +21,16 @@ f.entity(30, 560, 230, 64, "Reputation services", "AbuseIPDB, VirusTotal\n(optio
 f.process(290, 300, 215, 135, "1.0", "Correlate alerts",
           "correlate.py: one verdict\nper host; closes benign\nand false-positive alerts")
 f.process(775, 300, 235, 135, "2.0", "Investigate incident",
-          "investigate.py: 13 read-only\nquery tools; one at a time from\nthe queue, most urgent first")
+          "investigate.py: 13 read-only\nquery tools; one at a time from\nthe queue, most urgent first;\nverdict checked against its conclusion")
 f.process(1060, 300, 210, 135, "3.0", "Publish case",
-          "Kibana Cases API: open or\ncomment; held back when an\nanalyst closed a case for\nthe same rule or indicator")
+          "Kibana Cases API: open or comment;\ntitle and tag follow the verdict;\nheld back when an analyst closed a\ncase for the same rule or indicator")
 f.process(440, 690, 260, 90, "4.0", "Read, append, rotate memory", "siem_common.py, file lock")
 
 # ---------------------------------------------------------------- data stores
 f.store(30, 320, 205, 80, "D1", "Elastic SIEM indices", "alerts, telemetry, threat intel;\nFleet host context")
 f.store(530, 180, 220, 50, "D2", "Checkpoint, queue", ".correlate_state.json,\n.investigate_queue.db")
 f.store(445, 490, 250, 50, "D3", "Correlation reports", "siem-host-correlations")
-f.store(445, 580, 250, 50, "D4", "Analyst notes", ".standing_notes.json")
+f.store(445, 580, 250, 50, "D4", "Analyst notes", ".standing_notes.json, .note_suggestions.json")
 f.store(1040, 560, 230, 50, "D5", "Investigation reports", "siem-host-investigations")
 f.store(1060, 180, 210, 50, "D6", "Security cases", "Kibana Cases, tag ai-investigation")
 f.store(440, 815, 260, 46, "D7", "Memory", "MEMORY.md, memory/YYYY-MM-DD.md")
@@ -75,7 +75,8 @@ f.t(1000, 470, "report, evidence;\ncooldown check", 9.5, anchor="start")
 # analyst notes
 f.flow([(445, 605), (345, 605), (345, 435)])
 f.flow([(695, 605), (910, 605), (910, 435)])
-f.t(570, 650, "read by both stages", 9.5)
+f.t(570, 650, "read by both stages; matched by host, alert name or traffic address", 9.5)
+f.t(560, 662.5, "2.0 proposes notes from closed cases for analysts to accept", 9.5)
 f.flow([(1270, 110), (1288, 110), (1288, 660), (720, 660), (720, 620), (695, 620)], dashed=True)
 f.t(1280, 652, "analyst notes (the Assistant's settings service)", 9.5, anchor="end")
 # publish
@@ -89,7 +90,7 @@ f.flow([(1165, 180), (1165, 128)], both=True)
 f.t(1173, 152, "cases to review; closes", 9, anchor="start")
 # on demand
 f.flow([(1040, 112), (1000, 112), (1000, 300)], dashed=True)
-f.t(992, 170, "Run analysis:\n--report,\n--open-case", 9, anchor="end")
+f.t(992, 170, "Run analysis:\n--report,\n--now,\n--open-case", 9, anchor="end")
 # memory
 f.flow([(320, 435), (320, 735), (440, 735)], both=True, color="#C55A11")
 # reputation lookups (optional)
@@ -105,6 +106,9 @@ f.legend(1040, 690, w=230, items=("entity", "process", "store", "main", "flow", 
 
 f.t(30, 878, "Both stages add the deployment context (the SOC's own components, from fleet-footprint.json and "
              "SOC_COMPONENTS) and the analyst notes to their prompts.",
+    9, anchor="start", color=GREY, italic=True)
+f.t(30, 890, "Replay mode (investigate.py --replay) reruns a past report with frozen analyst notes and a fixed clock, "
+             "writing only to siem-replay-investigations: no alert closes, cases or memory.",
     9, anchor="start", color=GREY, italic=True)
 
 f.save(sys.argv[1])

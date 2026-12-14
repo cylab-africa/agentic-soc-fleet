@@ -1,4 +1,4 @@
-// Digest-bound, single-use approvals (v0.2, rec #3).
+// Digest-bound, single-use approvals (design rec #3).
 //
 // An approval is an HMAC over the canonical digest of the exact intent, minted
 // by the authoriser (the orchestrator, which holds the shared remediation key).

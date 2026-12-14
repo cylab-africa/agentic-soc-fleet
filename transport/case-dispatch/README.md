@@ -1,4 +1,4 @@
-# Case dispatcher — v0.2
+# Case dispatcher
 
 Deterministic dispatch from the SIEM AI investigator's Kibana cases to the fleet
 queue. It replaces the OpenClaw `soc-alert-poll` job on orchestrators installed

@@ -30,7 +30,13 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
 export const get = <T,>(path: string) => request<T>('GET', path);
 export const post = <T,>(path: string, body?: unknown) => request<T>('POST', path, body ?? {});
 
-export interface Me { username: string; full_name: string; expires: string; idle_minutes: number; kibana_url: string }
+export interface Me { username: string; full_name: string; expires: string; idle_minutes: number; kibana_url: string;
+  // The second sign-in step still owed, or 'ok'
+  mfa: 'ok' | 'verify' | 'enroll'; totp: { enabled: boolean; enrolled: boolean };
+  // The installed build, e.g. "v0.3-4abaaf2 (built 2026-12-14 09:41 UTC)"
+  version?: string | null }
+export interface MfaAdmin { enabled: boolean; changed_by: string | null; changed_at: string | null;
+  users: { username: string; enrolled_at: string | null; last_used: string | null }[] }
 
 export interface FleetNode {
   node_uid: string; hostname: string; ips: string[]; macs: string[];
@@ -70,6 +76,7 @@ export interface CaseDetail {
   alerts: { id: string; index: string; attached_at: string }[] | null;
   fleet_tasks: { task_id: string; node: string; severity: string; rules: string[] }[];
   directive_node: { node_uid: string; name: string } | null;
+  remediation_on?: boolean;     // false: read-only mode, or remediation not set up
   kibana_url: string;
 }
 
@@ -143,12 +150,21 @@ export interface DirectivePreview { ok: true; node: string; node_uid: string; la
 export interface DirectiveResult { ok: true; task_id: string; node: string; expires_at: string; depth: number; case_id: string | null }
 
 export interface ExecStatus { live?: boolean; contained?: boolean; contained_since?: string | null; confirmed?: boolean;
-                              auto_released_at?: string | null; released_at?: string | null; updated_at?: string | null }
-export interface RemediationArg { name: string; type: string; choices: string[] | null; label: string }
-export interface RemediationAction { op: string; describe: string; args: RemediationArg[] }
-export interface RemediationNode { node_uid: string; hostname: string; enrolled_as: string; last_seen: string | null; exec_status: ExecStatus | null }
+                              auto_released_at?: string | null; released_at?: string | null; updated_at?: string | null;
+                              policy_version?: number; platform?: string; actions?: string[];
+                              exec_mode?: 'orchestrator' | 'dry-run' }
+export interface RemediationArg { name: string; type: string; choices: string[] | null; label: string; optional?: boolean }
+export interface RemediationAction { op: string; describe: string; args: RemediationArg[]; category?: string | null; mitre?: string | null;
+                                     undo?: string | null; platforms?: string[]; preview?: Record<string, string[]>; is_undo?: boolean }
+export interface RemediationNode { node_uid: string; hostname: string; enrolled_as: string; last_seen: string | null; exec_status: ExecStatus | null;
+                                   actions?: string[]; platform?: string | null; policy_version?: number | null;
+                                   effective_live?: boolean | null }
+export interface RemediationFleet { enabled?: boolean; live: boolean; changed_by: string | null; changed_at: string | null }
+export interface RemediationSettings extends RemediationFleet {
+  available: boolean; reason: string | null; enabled: boolean; nodes_pinned: number; nodes_older: number;
+}
 export interface RemediationRecord {
-  id: string; node_uid: string; hostname: string; op: string; args: Record<string, string | number>; reason: string;
+  id: string; node_uid: string; hostname: string; op: string; args: Record<string, string | number | boolean>; reason: string;
   case_id: string | null; requested_by: string; requested_at: string;
   state: 'approving' | 'refused' | 'queued' | 'delivered' | 'done' | 'expired' | 'unknown';
   error: string | null; queued_at: string | null; expires_at: string | null; delivered_at: string | null;
@@ -156,11 +172,12 @@ export interface RemediationRecord {
 }
 export interface RemediationView {
   enabled: boolean; reason: string | null; can_remediate: boolean; role: string; contain_allow: string;
-  actions: RemediationAction[]; nodes: RemediationNode[]; history: RemediationRecord[];
+  actions: RemediationAction[]; nodes: RemediationNode[]; history: RemediationRecord[]; fleet: RemediationFleet;
 }
+export interface RemediationUndoes { id: string; op: string; args: Record<string, string | number | boolean>; requested_by: string | null; requested_at: string | null }
 export interface RemediationPreview {
-  node_uid: string; hostname: string; op: string; describe: string; args: Record<string, string | number>; reason: string;
+  node_uid: string; hostname: string; op: string; describe: string; args: Record<string, string | number | boolean>; reason: string;
   case_id: string | null; live: boolean | null; contained: boolean | null; last_seen: string | null; warnings: string[];
-  contain_allow: string | null;
+  contain_allow: string | null; undo?: string | null; dry_run?: boolean; undoes?: RemediationUndoes | null; platform?: string | null; commands?: string[];
 }
 export interface RemediationResult extends RemediationPreview { id: string; state: RemediationRecord['state']; error: string | null; expires_at: string | null }

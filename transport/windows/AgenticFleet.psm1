@@ -1,4 +1,4 @@
-# AgenticFleet.psm1 - shared helpers for the Windows security node (v0.2).
+# AgenticFleet.psm1 - shared helpers for the Windows security node.
 #
 # Windows PowerShell 5.1 (built into Windows) runs every fleet component on a
 # Windows node: no Node.js, no OpenSSL, no OpenClaw. This module holds what
@@ -63,7 +63,9 @@ $script:Defaults = [ordered]@{
   NODE_RECENT_CHARS     = 40000         # recent results carried into a step
   NODE_MAX_ROWS         = 200
   NODE_DEPLOYMENT_CONTEXT = $true       # false: leave this host's fleet software out of the prompt
-  EXEC_LIVE             = $false
+  EXEC_MODE             = 'orchestrator' # or dry-run: pinned on this host (installer -ExecDryRun)
+  EXEC_LIVE             = $false         # older nodes only (EXEC_MODE replaces it)
+  REMEDIATION_ENABLED   = $true         # false: investigation-only, no executor (installer -NoRemediation)
   EXEC_PORT             = 8774
 }
 

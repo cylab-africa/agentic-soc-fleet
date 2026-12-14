@@ -1,4 +1,4 @@
-# Linux and macOS node (v0.2, Node.js)
+# Linux and macOS node (Node.js)
 
 Every fleet component on a Linux or macOS node runs on Node.js (22.5 or later,
 root-owned). The installers copy these files, flat, to `/opt/agentic-fleet/`,
@@ -33,9 +33,10 @@ verifies a **digest-bound, single-use approval**. This is the
 "separation of duties" the governed-execution study argues for; a prompt cannot
 enforce approval, so enforcement lives here, not in Markdown policy.
 
-> Status: installed on every node by its installer, **dry-run** (`EXEC_LIVE=0`)
-> until an operator re-runs the installer with `--exec-live` (`-ExecLive` on
-> Windows). An operator mints a request on the orchestrator and hands it to the
+> Status: installed on every node by its installer. Each request runs live or
+> dry-run as the orchestrator signed it (one fleet-wide setting in the SIEM AI
+> Assistant, dry-run on a new install); `--exec-dry-run` (`-ExecDryRun` on
+> Windows) pins a host to dry-run (`EXEC_MODE=dry-run`). An operator mints a request on the orchestrator and hands it to the
 > node's executor (see Invocation); requests are not delivered over the poll
 > path. The Windows executor is the PowerShell port in `transport/windows/`.
 
@@ -65,9 +66,10 @@ enforce approval, so enforcement lives here, not in Markdown policy.
    - **verifies** the approval is HMAC-bound to this intent's digest — a swapped
      arg changes the digest and fails here;
    - **consumes** the digest once — a replayed approval is rejected;
-   - **executes** the mapped argv, or dry-runs when the executor is not live
-     (`EXEC_LIVE`/`--live`; `--execute` for the CLI) or the op has no command
-     mapping.
+   - **executes** the mapped argv only when the intent's signed `mode` is
+     `live` and the host is not pinned to dry-run (`EXEC_MODE`; `--execute`
+     for the CLI); otherwise, or when the op has no command mapping, it
+     dry-runs.
 3. Every decision is written to the `exec_log` table.
 
 ## Privilege separation (deployment)
@@ -88,7 +90,7 @@ password).
 | Key | `/etc/agentic-fleet/exec/approval.key` (root 0600) → `LoadCredential` | `/etc/agentic-fleet/exec/approval.key` (root 0600) | `%ProgramData%\agentic-fleet\exec\approval.key` (SYSTEM + Administrators) |
 | Approvals DB / `exec_log` | `/var/lib/agentic-fleet-exec/remediation.db` | `/var/db/agentic-fleet-exec/remediation.db` | `%ProgramData%\agentic-fleet\exec\remediation.db` |
 | Confinement | `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL`, `NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome=read-only`, `PrivateTmp` | root-only code, key and Node.js (checked at every start) | Program Files / ProgramData ACLs |
-| Installer | `deploy/install-node-linux.sh` (part of the node install; `--exec-live`, `--exec-dry-run`) | `deploy/install-node-macos.sh` (part of the node install; `--exec-live`, `--exec-dry-run`) | `deploy/install-node-windows.ps1` (part of the node install; `-ExecLive`, `-ExecDryRun`); the Windows executor is the PowerShell port in `transport/windows/` |
+| Installer | `deploy/install-node-linux.sh` (part of the node install; `--exec-dry-run`, `--exec-follow`) | `deploy/install-node-macos.sh` (part of the node install; `--exec-dry-run`, `--exec-follow`) | `deploy/install-node-windows.ps1` (part of the node install; `-ExecDryRun`, `-ExecFollow`); the Windows executor is the PowerShell port in `transport/windows/` |
 
 The endpoint is not the security boundary: every request needs an approval
 HMAC'd with this node's key, which only the service and the orchestrator hold.
@@ -136,22 +138,27 @@ node /opt/agentic-fleet/exec-client.js --request request.json   # [--endpoint /r
 Exit codes: `0` ok/dry-run, `2` usage, `3` DENY, `4` ASK, `5` bad approval,
 `6` replay, `7` execution error, `8` service unreachable (client only).
 
-## Command mappings
+## Actions (policy version 3)
 
-`exec-core.js` maps each op to an `argv` per platform (Linux; macOS; Windows):
-`block_ip` (iptables `INPUT -s` / `OUTPUT -d`; pf; `netsh advfirewall firewall
-add rule`), `kill_process` (`kill -TERM`; `/bin/kill -TERM`; `taskkill /PID`),
-and `disable_service` (`systemctl disable --now`; `launchctl disable` +
-`launchctl bootout` of `system/<label>`, LaunchDaemons only; `sc.exe config …
-start= disabled` + `sc.exe stop`).
+`exec-core.js` checks the policy and the approval, then hands the intent to
+`actions.js` (Windows nodes: `transport/windows/actions.psm1`), which for each
+action refuses protected objects, records the prior state in
+`<state>/evidence/<request ID>/`, succeeds without change when the host is
+already in the target state, runs fixed `argv` (no shell) only when live, and
+checks the result. `commandFor(op, args, platform)` returns the argv for
+previews and tests. The catalogue, its platforms and undos, the protected
+objects and the evidence directory are described in
+[docs/07-operations.md](../../docs/07-operations.md#actions) and
+[docs/09-security-considerations.md](../../docs/09-security-considerations.md#protected-objects).
 
 On macOS, `block_ip` adds the address to table `agentic_fleet_in` or
 `agentic_fleet_out` in anchor `com.apple/agentic-fleet`, loads
 `pf-anchor.conf` (two `block drop quick` rules that reference the tables) into
 that anchor, and enables pf with `pfctl -E` (which takes a reference instead of
 switching pf on and off for everyone). The stock `/etc/pf.conf` evaluates
-`com.apple/*` anchors, so `/etc/pf.conf` is not edited. As with the Linux
-iptables rules, blocks last until reboot; `sudo pfctl -a com.apple/agentic-fleet
--F all` clears them.
-`quarantine_*` stays unmapped pending a vetted quarantine directory. An unmapped op stays dry-run even when live, so
-the module never ships a live destructive command that is not yet reviewed.
+`com.apple/*` anchors, so `/etc/pf.conf` is not edited. Linux iptables rules
+and pf tables do not survive a reboot on their own, so the executor records
+each block in `blocks.json` and re-applies it when it starts.
+
+An action with no implementation on a platform stays `dry-run(no-map)` even
+when the executor is live.

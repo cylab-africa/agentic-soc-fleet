@@ -1,4 +1,4 @@
-// One-time Elastic setup for the case dispatcher and report-sink (v0.2).
+// One-time Elastic setup for the case dispatcher and report-sink.
 //
 // Creates (or updates) the fleet's Kibana role and service user, invalidates
 // that user's old API keys, and grants a new key. The key is printed to stdout

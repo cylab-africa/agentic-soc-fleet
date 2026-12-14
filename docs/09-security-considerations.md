@@ -99,25 +99,152 @@ objective is trusted. A prompt injection in an alert can at worst mislead one
 investigation's report, which an analyst reviews. It cannot make a node change
 the host.
 
+## Read-only deployments
+
+Remediation is the only part of the system that changes a monitored host. For
+organizations that do not want that risk, it is optional
+(`REMEDIATION_ENABLED`, on by default):
+
+- **Read-only fleet.** The orchestrator installer's `--no-remediation` turns
+  remediation off for the whole deployment: the SIEM AI Assistant offers no
+  remediation, `agentic-fleet-remediate-mint` refuses to sign approvals and is
+  not started, and the poll server hands nodes none. A node installed with
+  `--no-remediation` (Windows: `-NoRemediation`) has no remediation executor
+  at all, and its poll client refuses any remediation it is sent, so the node
+  stays investigation-only even if the orchestrator were compromised or
+  misconfigured. Turn it off on both sides for the strongest guarantee.
+- **Turned off in the Settings tab.** Where remediation is installed,
+  administrators can turn it off (and on) in the SIEM AI Assistant
+  (**Settings > Remediation**): the assistant offers none, the minting and
+  queueing services refuse, and the poll server delivers none, including
+  requests approved before. It is convenient, not a guarantee: anyone who can
+  act as an administrator, or as the assistant's service account, can turn it
+  back on. A deployment that must stay read-only uses `--no-remediation`,
+  which the Settings tab cannot undo.
+- **Orchestrator only.** `--mode investigator` installs nothing on monitored
+  hosts: the SIEM AI investigator and assistant work from the SIEM's data
+  alone. This is the most cautious option: no software of ours runs on the
+  hosts, and nothing can act on them.
+
+Nodes still run as root (or SYSTEM) to read the host in either read-only
+fleet mode; see [Nodes run privileged, read-only](#nodes-run-privileged-read-only).
+
 ## Remediation gating
 
 Remediation never comes from a model:
 
 1. An operator writes the action, and mints an approval with the node's key on
    the orchestrator. Minting takes the operator's sudo password.
-2. The node's executor re-checks the action against its policy (`allow`,
-   `ask` or `deny`); `ask` and `deny` never run.
+2. The node's executor re-checks the action and its typed arguments against
+   its policy (`allow`, `ask` or `deny`); `ask` and `deny` never run. An action
+   or argument the node's policy version does not know is refused.
 3. The approval must be an HMAC over exactly this action; any change is
    refused.
 4. Each approval is used once.
-5. The executor runs the command only if it is live. New installs are dry-run;
-   going live takes an installer flag and a confirmation.
+5. The executor runs the command only if the approval says live. Live or
+   dry-run is one fleet-wide setting on the orchestrator, signed into each
+   approval; only administrators change it, and new installs are dry-run. A
+   host pinned to dry-run (`--exec-dry-run`) never changes, whatever the
+   approval says.
+6. Even then, it refuses protected objects (below), records the prior state,
+   and checks the result.
 
 On Linux and macOS only administrators can reach the executor (a socket for
 the `sudo` or `admin` group); on Windows it listens on loopback only. The
 endpoint is not the security boundary: without an approval minted with
 the node's key, nothing runs. Keep this gating; do not remove it to speed up
 response.
+
+### Who can make the fleet live
+
+Because nodes follow the orchestrator, the orchestrator now decides both what
+runs and whether it runs: someone with root on the orchestrator, or with the
+assistant's service account, could turn the fleet live and request actions.
+Before, each host's own installer setting was a second barrier. What still
+holds on every node: only actions in its policy, typed arguments, single-use
+approvals bound to the exact action, and the protected objects below. Protect
+the orchestrator accordingly, and pin hosts that must never be changed
+remotely with `--exec-dry-run`.
+
+### Protected objects
+
+The executor, not the model and not the assistant, refuses these, whatever
+the approval says, and reports each refusal with its reason:
+
+- **Accounts:** root and any account with user ID 0, Administrator, SYSTEM,
+  the other built-in Windows accounts (by SID), the fleet's and Elastic's
+  service accounts, and `PROTECTED_ACCOUNTS`. The installer adds the
+  administrator who ran it. Nothing may leave the host without an enabled
+  administrator; on Windows only local accounts count, so domain
+  administrators do not satisfy the check.
+- **Services and processes:** the poll client, the executor, Elastic Agent,
+  Elastic Defend, init and the core OS services containment and logging need,
+  `PROTECTED_SERVICES` and `SECURITY_AGENTS`. The installer protects sshd on
+  Linux and macOS, and WinRM and Remote Desktop on Windows if they were enabled
+  when it ran, so remediation cannot take away remote administration.
+- **Addresses and names:** the orchestrator, the node's model endpoint, its
+  DNS servers, the containment allowlist (which the orchestrator adds to every
+  `block_ip` and `block_domain` request) and, while contained, the
+  containment plan. A block covering any of them is refused. The containment
+  lockout guard is unchanged.
+- **Files:** system binary and library directories (`/bin`, `/usr`, `/lib*`,
+  `/boot`, `/System`, `C:\Windows`…), the fleet's code, settings and state,
+  Elastic's directories, and `PROTECTED_PATHS`. Symbolic links and
+  directories are refused.
+
+`PROTECTED_ACCOUNTS`, `PROTECTED_SERVICES`, `SECURITY_AGENTS` and
+`PROTECTED_PATHS` are comma-separated settings in the node's `node.env`
+(Linux, macOS) or `node.json` (Windows). The built-in lists cannot be
+shortened from settings.
+
+### Evidence and undo
+
+Every change is recorded before it is made: the prior state, and a copy of any
+file or registry value edited, with its SHA-256, owner, mode and times. The
+records sit in the executor's state directory, readable only by root or SYSTEM
+and Administrators. Nothing is removed permanently: services and accounts are
+disabled, files and plists are moved aside, configuration lines are commented
+out, registry values are exported first. Undo actions name the request whose
+change they reverse and restore what it recorded, with their own approval.
+`kill_process`, `end_user_sessions` and `restore_security_agent` cannot be
+undone; the preview says so.
+
+The evidence directory grows with use. Copy it off the host for an
+investigation before reimaging, and clear old records by hand.
+
+### Limits of the catalogue
+
+- **Block domain** edits the hosts file. Software that resolves names itself,
+  through DNS over HTTPS or a hard-coded resolver, bypasses it, and so does
+  malware that connects by address. It complements **Block IP address**; it
+  does not replace network-level DNS filtering.
+- **Restore audit policy** re-applies the baseline captured when the node was
+  installed. A host already compromised at install has a baseline the
+  attacker chose; re-capture it after the host is rebuilt by deleting the
+  baseline and re-running the installer.
+- Accounts, groups and keys are local. Domain accounts (Active Directory or
+  LDAP), identity providers, databases and cloud services are out of scope:
+  they need their own connectors, not host commands.
+- On Linux, the executor unit runs as root with the capabilities the
+  catalogue needs (network, kill, ptrace for reading other users' processes,
+  file ownership and permission overrides, audit control). It can write to
+  `/etc`, home directories and `/tmp`, because the actions edit them;
+  `/usr` and `/boot` stay read-only. Its protected-object rules, its policy
+  and the single-use approvals are what limit it.
+
+### Two-factor sign-in
+
+Sign-in to the SIEM AI Assistant takes the analyst's Elastic password and a
+code from their authenticator app (on by default; an administrator can turn it
+off in the Settings tab). A stolen password alone therefore cannot open a
+session, and so cannot reach Chat, Run Analysis, analyst writes or, for
+analysts with the remediator role, remediation. An analyst without an app sets
+one up at their next sign-in, so between turning it on and that sign-in, the
+password alone still lets someone set up an app: turn it on before analysts
+first sign in, and reset any app an analyst did not set up themselves. Codes
+are single-use and rate-limited. The secrets sit in a file only the
+assistant's account can read; an attacker with that account on the
+orchestrator could read them, as they could the session keys in its memory.
 
 ## Supply chain
 

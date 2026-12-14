@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import type { Fleet, FleetNetwork, FleetNode, RemediationView } from '../api';
 import { Ago, Badge, ErrorBox, Loading, Section, Time, useApi, usePaged } from '../ui';
 import { ExecBadges, RemediationHistory } from './Remediate';
@@ -6,7 +7,11 @@ const STALE_MIN = 15;   // a node polls every 5 minutes by default
 
 export default function FleetPage() {
   const { data, error, loading, reload } = useApi<Fleet>('/api/fleet');
-  const nodes = usePaged(data?.nodes ?? []);
+  const [desc, setDesc] = useState(false);
+  // Nodes by name, A to Z by default (the Node header reverses it)
+  const sorted = useMemo(() => [...(data?.nodes ?? [])].sort((a, b) =>
+    (desc ? -1 : 1) * a.hostname.localeCompare(b.hostname, undefined, { sensitivity: 'base', numeric: true })), [data, desc]);
+  const nodes = usePaged(sorted);
   const tasks = usePaged(data?.case_tasks ?? []);
   const rem = useApi<RemediationView>('/api/remediation');
   const refresh = <button type="button" className="link" onClick={reload} disabled={loading}>Refresh</button>;
@@ -23,7 +28,9 @@ export default function FleetPage() {
       <Section title="Nodes" actions={refresh}>
         {data.nodes.length === 0 ? <p className="muted">No enrolled nodes.</p> : (
           <table>
-            <thead><tr><th>Node</th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th>Remediation</th><th></th></tr></thead>
+            <thead><tr><th aria-sort={desc ? 'descending' : 'ascending'}>
+              <button type="button" className="link" onClick={() => setDesc(!desc)} title="Sort by node name">
+                Node {desc ? '▼' : '▲'}</button></th><th>IP addresses</th><th>Last poll</th><th>Waiting</th><th>In progress</th><th>Oldest queued</th><th>Remediation</th><th></th></tr></thead>
             <tbody>
               {nodes.shown.map((n) => (
                 <tr key={n.node_uid}>
@@ -36,7 +43,7 @@ export default function FleetPage() {
                   <td>{n.waiting}</td>
                   <td>{n.in_progress}</td>
                   <td><Time value={n.oldest_queued} /></td>
-                  <td><ExecBadges st={n.exec_status} /></td>
+                  <td><ExecBadges st={n.exec_status} live={rem.data?.nodes.find((x) => x.node_uid === n.node_uid)?.effective_live} /></td>
                   <td><a className="button-link secondary-link" href={`#/directive/${encodeURIComponent(n.node_uid)}`}>Send directive</a>
                     {rem.data?.enabled && <> <a className="button-link secondary-link" href={`#/remediate/${encodeURIComponent(n.node_uid)}`}>Remediate</a></>}</td>
                 </tr>
@@ -47,12 +54,18 @@ export default function FleetPage() {
         {nodes.pager}
       </Section>
 
+      {rem.data && !rem.data.enabled && (
+        <Section title="Remediation">
+          <p className="muted small">{rem.data.reason}</p>
+        </Section>
+      )}
       {rem.data?.enabled && (
         <Section title="Remediation">
           <p className="muted small">Analysts with the Elastic role <span className="mono">{rem.data.role}</span> (or superusers) can contain
             or release a host, block an IP address, kill a process or disable a service from a node's Remediate page.
             {!rem.data.can_remediate && ' Your account does not have that role.'}</p>
-          <RemediationHistory rows={rem.data.history} showNode />
+          <RemediationHistory rows={rem.data.history} showNode actions={rem.data.actions}
+                              nodeActions={(uid) => rem.data?.nodes.find((x) => x.node_uid === uid)?.actions || []} />
         </Section>
       )}
 

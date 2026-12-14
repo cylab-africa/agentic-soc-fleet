@@ -1,6 +1,6 @@
-# Registration (enrollment) — v0.2
+# Registration (enrollment)
 
-Enrollment for the v0.2 node-fetch architecture, modeled on Wazuh agent
+Enrollment for the node-fetch architecture (introduced in v0.2), modeled on Wazuh agent
 enrollment: a node needs only the **orchestrator's address** and the operator's
 **enrollment secret**. Everything else it needs comes from the orchestrator.
 Design: [`docs/design/v0.2-node-fetch.md`](../../docs/design/v0.2-node-fetch.md).

@@ -88,26 +88,26 @@ boundary(40, 625, 960, 230, "Security node", 54, 800, "Windows, Linux, macOS:\no
 
 # ---------------------------------------------------------------- external entities
 entity(430, 58, 330, 66, "Elastic Security", "SIEM alerts, Kibana cases, investigation\nand node report indices (free Basic license)")
-entity(1030, 58, 220, 66, "Analyst", "Kibana and the SIEM AI Assistant;\ncloses cases, approves remediation")
+entity(1030, 58, 220, 66, "Analyst", "Kibana and the SIEM AI Assistant;\ncloses cases; requests remediation")
 entity(1040, 565, 210, 56, "Model endpoint", "Ollama (local, TLS proxy) or a cloud API")
 
 # ---------------------------------------------------------------- orchestrator
 process(70, 205, 250, 100, "1.0", "SIEM AI investigator", "correlate alerts by host hourly;\ninvestigate with read-only queries")
 process(390, 205, 240, 100, "2.0", "Case dispatcher", "every few minutes: routes each AI\ncase to its node by host.id")
-process(700, 205, 270, 100, "3.0", "SIEM AI Assistant", "web UI on TCP 8443; acts under\neach analyst's own SIEM key")
+process(700, 205, 270, 100, "3.0", "SIEM AI Assistant", "web UI on TCP 8443, two-factor sign-in;\nacts under each analyst's own SIEM key")
 store(70, 345, 250, 50, "D2", "Fleet CA and secrets", "CA key, enrollment secret, tokens")
-store(390, 345, 300, 50, "D1", "Fleet state (fleet.db)", "node bindings, directive queue, ledger")
+store(390, 345, 300, 50, "D1", "Fleet state (fleet.db)", "node bindings, directive and remediation queues, ledger")
 process(70, 440, 250, 92, "4.0", "Registration server", "TCP 8772: mutual proof of the\nenrollment secret; issues certificates")
-process(390, 440, 240, 92, "5.0", "Poll server", "TCP 8773, mutual TLS;\nhands out queued directives")
+process(390, 440, 240, 92, "5.0", "Poll server", "TCP 8773, mutual TLS;\nhands out directives and remediations")
 process(700, 440, 270, 92, "6.0", "Report sink", "TCP 8770, mutual TLS and bearer\ntoken; stores and posts reports")
 
 # ---------------------------------------------------------------- node
 process(70, 665, 250, 92, "7.0", "Enrollment", "once, at install: reports the\nmachine ID and hostname")
-process(390, 665, 240, 92, "8.0", "Poll client and loop", "bounded, read-only investigation;\nno shell (node loop diagram)")
+process(390, 665, 240, 92, "8.0", "Poll client and loop", "bounded, read-only investigation;\nno shell; approved remediations to the executor")
 process(700, 665, 270, 92, "9.0", "Report client", "submits each finished report;\nidempotent on the task ID")
 out.append(f'<rect x="390" y="790" width="580" height="48" fill="none" stroke="{GREY}" stroke-width="1.2" stroke-dasharray="5,4"/>')
-t(680, 809, "Remediation executor: a separate local service (dry-run by default). The loop has no path to it;", 9.5, color=GREY)
-t(680, 824, "it runs only actions an operator approved on the orchestrator, each approval single-use.", 9.5, color=GREY)
+t(680, 809, "Remediation executor: a separate local service (live or dry-run as the orchestrator signs it). The loop has no path to it; the poll client", 9.5, color=GREY)
+t(680, 824, "hands it approvals minted on the orchestrator for analysts with the remediator role, each single-use (remediation diagram).", 9.5, color=GREY)
 
 # ---------------------------------------------------------------- flows: Elastic and the orchestrator
 flow([(430, 80), (290, 80), (290, 205)])
@@ -115,19 +115,19 @@ t(284, 150, "new alerts", 9.5, anchor="end")
 flow([(310, 205), (310, 106), (430, 106)], main=True)
 t(316, 137, "closes benign and false-positive\nalerts; opens AI cases with reports", 9.5, anchor="start")
 flow([(520, 124), (520, 205)])
-t(527, 152, "open AI cases\nand their alerts", 9.5, anchor="start")
+t(527, 138, "open AI cases\nand their alerts", 9.5, anchor="start")
 flow([(760, 106), (835, 106), (835, 205)], both=True)
 t(828, 176, "queries and case actions\nunder the analyst's key", 9.5, anchor="end")
 flow([(1030, 80), (760, 80)], both=True)
 t(895, 72, "reads and closes cases in Kibana", 9.5)
 flow([(1140, 124), (1140, 255), (970, 255)], both=True)
-t(1147, 190, "HTTPS, from the\nanalyst subnet;\nchat, directives,\nOpen case", 9.5, anchor="start")
+t(1147, 190, "HTTPS, from the\nanalyst subnet;\nchat, directives,\nremediation, Open case", 9.5, anchor="start")
 
 # dispatcher and assistant into the queue
 flow([(500, 305), (500, 345)], main=True)
 t(507, 330, "one directive per case, by node ID", 9.5, anchor="start")
 flow([(835, 305), (835, 370), (690, 370)])
-t(842, 345, "operator directives", 9.5, anchor="start")
+t(842, 345, "directives; remediation approvals\n(minted by a root service)", 9.5, anchor="start")
 
 # registration, poll server, CA
 flow([(195, 440), (195, 395)])
@@ -135,10 +135,10 @@ t(202, 422, "CA, secret", 9.5, anchor="start")
 flow([(320, 470), (355, 470), (355, 385), (390, 385)])
 t(362, 408, "binding:\nmachine ID\npinned", 9.5, anchor="start")
 flow([(510, 395), (510, 440)], main=True, both=True)
-t(517, 422, "queued directives; acks", 9.5, anchor="start")
+t(517, 422, "queued directives and remediations; acks, results", 9.5, anchor="start")
 
 # report sink onward to the case
-flow([(970, 486), (985, 486), (985, 140), (760, 140)], main=True)
+flow([(970, 486), (985, 486), (985, 140), (745, 140), (745, 124)], main=True)
 t(978, 420, "node finding posted\nas a case comment", 9.5, anchor="end")
 
 # ---------------------------------------------------------------- flows: node and orchestrator
@@ -149,7 +149,7 @@ t(247, 580, "certificate, fleet CA,\nreport token, model defaults", 9.5, anchor=
 flow([(470, 665), (470, 532)])
 t(463, 580, "(2) poll every\n5 minutes", 9.5, anchor="end")
 flow([(560, 532), (560, 665)], main=True)
-t(567, 585, "directives", 9.5, anchor="start")
+t(567, 585, "directives,\nremediations", 9.5, anchor="start")
 flow([(890, 665), (890, 532)], main=True)
 t(897, 575, "(3) report: mutual TLS\nand bearer token", 9.5, anchor="start")
 flow([(780, 532), (780, 665)])
@@ -183,7 +183,7 @@ t(lx + 50, ly + 124, "Model calls", 9.8, anchor="start")
 
 t(40, 870, "Orchestrator ports accept connections from the fleet networks only (agentic-fleet-firewall); the assistant from the analyst subnet only.", 9, color=GREY, anchor="start", italic=True)
 t(40, 885, "Not shown: the pentest agent (Kali, OpenClaw), a standalone host whose authorized activity becomes SIEM telemetry. "
-          "Detail: the SIEM AI analyst pipeline (1.0) and node investigation loop (8.0) diagrams.", 9, color=GREY, anchor="start", italic=True)
+          "Detail: the SIEM AI analyst pipeline (1.0), node investigation loop (8.0) and remediation diagrams.", 9, color=GREY, anchor="start", italic=True)
 
 out.append("</svg>")
 open(sys.argv[1], "w").write("\n".join(out))

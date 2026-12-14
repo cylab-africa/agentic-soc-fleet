@@ -183,7 +183,7 @@ function dispatchMeta(taskId) {
   return out;
 }
 
-// --- Case comments (v0.2 case dispatch) -----------------------------------
+// --- Case comments (case dispatch) ---------------------------------------------
 // The case dispatcher writes state/case-tasks.json (task -> Kibana case). When
 // a node's report arrives for such a task, its finding is posted to the case
 // as a comment, under the fleet's own Kibana user (the owner of the API key).

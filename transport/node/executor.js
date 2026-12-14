@@ -1,4 +1,4 @@
-// One-shot remediation executor CLI (v0.2, recs #1–#3).
+// One-shot remediation executor CLI (design recs #1–#3).
 //
 // Same enforcement as the executor service (exec-core.js), for manual and test
 // use by an operator who is already elevated. In a deployment the agent never

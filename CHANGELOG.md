@@ -35,15 +35,137 @@ follow semantic versioning.
   existing connections are cut. It survives a reboot. If the orchestrator was
   never reachable within 10 minutes of containment, the host releases itself
   (ledger event `containment-auto-release`).
+- **Remediation catalogue (node policy version 3).** New host actions, each on
+  Linux, macOS and Windows unless noted, each with an undo that restores the
+  recorded state: block a domain (hosts-file sinkhole) and unblock it, unblock
+  an IP address, quarantine and restore a file, disable and enable a local
+  account, end a user's sessions, remove and restore administrator rights,
+  require and cancel a password change, revoke and restore an SSH key, disable
+  and enable a scheduled task (cron lines by hash, systemd timers, Task
+  Scheduler), disable and enable a launch item (macOS), disable and restore an
+  autorun entry (Windows), enable a service again with its recorded start type,
+  restore a security agent from the node's `SECURITY_AGENTS` list, and restore
+  the audit policy captured at install (Linux auditd, Windows auditpol) and
+  revert it. Database, directory-service, identity-provider and cloud actions
+  are out of scope.
+- **Evidence and undo:** before any change the executor records the prior state
+  and keeps copies of edited files and exported registry values (SHA-256,
+  owner, mode, times) in a root- or SYSTEM-only `evidence/<request ID>/`
+  directory. Nothing is deleted. Results list what changed, what was already in
+  place (`no-change`) and what failed (`partial`). **Request undo** in the
+  remediation history pre-fills the inverse action; it needs its own reason and
+  approval.
+- **Protected objects** enforced by the executor, whatever the approval:
+  built-in and configured accounts (`PROTECTED_ACCOUNTS`, by default the
+  installing administrator) and the host's last enabled administrator; the
+  fleet's and Elastic's services and processes, `PROTECTED_SERVICES` (sshd;
+  WinRM and RDP if enabled at install) and `SECURITY_AGENTS`; the
+  orchestrator, model endpoint, DNS servers and containment allowlist (applied
+  to `block_ip` and `block_domain` too); system and fleet directories. Each
+  refusal is reported with its reason.
+- **Live or dry-run is set on the orchestrator** (SIEM AI Assistant >
+  Settings > Remediation; administrators only; dry-run on a new
+  install). The minting service signs the mode into each approval; executors
+  follow it by default, so no host needs its own setting. `--exec-dry-run`
+  (`-ExecDryRun`) pins a host to dry-run; `--exec-follow` (`-ExecFollow`)
+  undoes it, and `--exec-live` (`-ExecLive`) is now an older name for it.
+  Analysts can ask for a dry run on one request. The AI Fleet tab shows each
+  node's effective mode. Nodes upgraded from an earlier install follow the
+  orchestrator.
+- **Per-node actions:** each executor reports its policy version, platform and
+  actions; the assistant offers each node only those (containment only on an
+  older executor). The Remediate page groups actions by category, gives each
+  argument a labeled field with its expected form, and previews the commands
+  for the node's platform.
+
+- **Read-only mode: `REMEDIATION_ENABLED`** (default `true`). The orchestrator
+  installer asks whether to allow remediation (`--no-remediation` /
+  `--remediation` set it): off, the SIEM AI Assistant offers no remediation,
+  the minting and queueing services refuse and are stopped, and the poll server
+  delivers none. Each node installer has the same switch (Windows:
+  `-NoRemediation` / `-Remediation`): off, no remediation executor is
+  installed (an existing one is removed; a contained host must be released
+  first) and the poll client refuses any remediation. With
+  `--mode investigator`, the orchestrator runs with no nodes at all. The
+  README, setup and security guides describe the three levels.
+- **Two-factor sign-in for the SIEM AI Assistant** (TOTP, RFC 6238, any
+  authenticator app), on by default. After the Elastic password, every sign-in
+  asks for a code; an analyst without an app sets one up at their next
+  sign-in. Administrators turn it off or on, and reset a lost app, in the
+  Settings tab. Codes are single-use, and five wrong codes lock code checks for
+  10 minutes. Secrets live in `/var/lib/agentic-fleet/assistant-2fa` (mode 700).
+  Remediation needs no code of its own: the remediator role decides who may
+  request it.
+- **Login wording:** triage, investigations and nodes call failed logins
+  "brute force" or "password guessing" only for many password attempts on real
+  accounts. A scanner's or penetration tester's few invalid-user or
+  default-account attempts are "SSH login probing" or "invalid-user login
+  attempts".
+- **Verdict check:** an investigation's verdict field must agree with the
+  report's written conclusion (its "Verdict:" part). When they disagree, the
+  verdict follows the conclusion and the report says so (`verdict_check` in the
+  investigation document), except that a written conclusion never turns a
+  verdict into one that closes alerts. Seen with one model: "likely malicious"
+  recorded while the conclusion said "inconclusive, leaning benign".
 
 ### Changed
 - **One branch:** the `v0.2-dev` branch is gone; `main` holds the current
   release and is what the docs clone and `make-bundles.sh` builds by default.
   Releases stay tagged (`v0.2.10` and earlier).
-- **Node policy version 2.** `kill_process` and `disable_service` are now
-  `allow` (they still need a single-use approval and a live executor);
+- **One verdict per title:** a model's title that leads with verdict words
+  ("Likely Malicious Inconclusive ...") or ends with ", Leaning Benign" keeps
+  only the report's verdict.
+- **Analyst Notes:** the **Add a note** button sits on its own line, clear of
+  the pager.
+- **Remediation on or off in the Settings tab** (administrators): off, the
+  assistant offers no remediation and the minting, queueing and poll services
+  refuse or deliver none. The orchestrator installer's `--no-remediation`
+  stays a harder off that the Settings tab cannot undo.
+- **Two-factor setup shows a QR code** to scan, drawn by the assistant
+  (`assistant/backend/qr.py`, no new package); **Can't scan it?** shows the
+  setup key and link instead.
+- **AI Fleet tab:** nodes are listed by name, A to Z (the Node header reverses
+  the order); the list pages past 10 nodes.
+- **Versions on show:** every installer names the version it installs, with
+  its build time (line 2 of each bundle's `VERSION`), and its review shows the
+  version already installed. The SIEM AI Assistant shows its installed version
+  in the top bar.
+- **Two-factor recovery from the console:** `totp.py reset <user>`, `off`, `on`
+  and `status` on the orchestrator, for when no administrator can sign in.
+- **No stale "v0.2" labels:** the node installers no longer call
+  themselves "v0.2", and node reports no longer say "node loop v0.2"; docs
+  and file headers that labeled the current release as v0.2 were updated
+  (bundle paths are `dist/v0.3-<commit>/`).
+- **Node policy version 3** (machine-readable: each action has `undo`,
+  `describe`, `category`, `mitre`, `platforms` and a per-platform `preview`).
   `contain_host` and `release_host` replace `isolate_host`, which could never
-  run. Quarantine stays `ask`.
+  run. Every action is `allow`; each still needs a single-use approval and a
+  live executor. `quarantine_file` replaces `quarantine_file_unix` and
+  `quarantine_file_win`. A version 2 node refuses version 3 actions and
+  arguments; update nodes to use them.
+- **`kill_process`** takes the process's start time (and optionally its
+  executable's SHA-256) and refuses a reused process ID; it can stop the whole
+  tree, and escalates from TERM to KILL after 5 seconds (Windows:
+  `Stop-Process -Force`).
+- **`block_ip`** accepts IPv6 and CIDR ranges, tags its rules
+  (`agentic-fleet-block`), and its blocks survive a reboot.
+- **Windows executor:** actions run as cmdlets with every value as a parameter
+  (`transport/windows/actions.psm1`), replacing `netsh`, `taskkill` and
+  `sc.exe`.
+- **macOS executor start-up check:** it refused to start because
+  `/private/var/run` is writable by the `daemon` group. Directories writable
+  only by `wheel` or (on macOS) `daemon`, groups of root and system accounts,
+  are now accepted; anything other users can write is still refused.
+- **Executor status:** a node that follows the orchestrator reports
+  `live: false` with its `exec_mode`, so an older assistant no longer shows it
+  as live.
+- **Linux executor unit:** more capabilities (ptrace, file ownership and
+  permission overrides, audit control) and no `ProtectHome` or `PrivateTmp`,
+  because the new actions edit `/etc`, home directories and `/tmp`;
+  `ProtectSystem=true` keeps `/usr` and `/boot` read-only.
+- **Node installers** write `PROTECTED_ACCOUNTS`, `PROTECTED_SERVICES` and
+  `SECURITY_AGENTS` defaults (kept on re-runs) and capture the audit-policy
+  baseline once.
 - **Nodes:** the poll client runs approved remediations through the local
   executor and reports results and the executor's state on each poll. On Linux
   the executor service now starts at boot (`systemctl enable
@@ -54,9 +176,14 @@ follow semantic versioning.
   [09-security-considerations.md](docs/09-security-considerations.md)).
 
 ### Documentation
+- **Figures:** a new remediation data flow figure (request, minting, queue, poll, executor, containment guard) in 07; the architecture, SIEM AI Assistant, node investigation loop and SIEM AI analyst pipeline figures redrawn for v0.3.0 (two-factor sign-in, remediation, Investigate now, replay, verdict check, note proposals and traffic scopes).
 - Remediation in [07-operations.md](docs/07-operations.md#remediation)
-  rewritten for the assistant; containment, refusals and manual release in
-  08; the trust change and containment's limits in 09.
+  rewritten for the assistant, with the action catalogue (platforms, undo,
+  commands) and the evidence directory; containment, executor refusals,
+  `no-change` and `partial` results, and manual release in 08; the trust
+  change, protected objects, evidence and undo, and the limits of
+  `block_domain`, the audit baseline and the executor sandbox in 09.
+- Pester tests for the Windows executor (`transport/tests/windows`).
 - The executor check in 06 uses the SIEM AI Assistant first; the node README
   says the root minting service also mints for analysts with the remediator
   role.

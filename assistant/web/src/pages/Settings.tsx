@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ApiError, post, type SettingItem, type SettingsView } from '../api';
 import { ErrorBox, Loading, Section, Time, useApi } from '../ui';
+import { TwoFactorSettings } from './TwoFactor';
+import { RemediationSettingsSection } from './Remediate';
 
 // The SIEM AI investigator's .env, grouped by category, with the defaults of
 // unset settings. Elastic superusers can change settings; everyone else reads
@@ -61,6 +63,8 @@ export default function SettingsPage() {
 
   return (
     <>
+      <TwoFactorSettings />
+      <RemediationSettingsSection />
       <Section title="Investigator Settings" actions={<a className="button-link" href="#/run">Test the configuration</a>}>
         <p className="muted small">
           The SIEM AI investigator's settings{data.env_file ? <> in <span className="mono">{data.env_file}</span></> : null},

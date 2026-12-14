@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# node.sh - shared steps of the v0.2 Linux and macOS node installers
+# node.sh - shared steps of the Linux and macOS node installers
 # (install-node-linux.sh, install-node-macos.sh). Sourced, not executed.
 # Bash 3.2 compatible: macOS ships bash 3.2.
 #
@@ -262,6 +262,8 @@ node_ask_model() {
 node_review() {
   echo
   log "Review"
+  info "Installing     : $(fleet_version_text "${BUNDLE:-.}/VERSION" 'a repository copy')"
+  info "Installed now  : $(fleet_version_text "$CODE_DIR/VERSION")"
   info "Node host name : $NODE_ID"
   info "Orchestrator   : https://$ORCH:8773/poll (poll), https://$ORCH:8770/mcp (reports)"
   if [ "$ASK_MODEL" = 1 ]; then info "Model          : $([ "$DO_ENROLL" = 1 ] && echo "the orchestrator's, unless you choose another after enrollment" || echo "asked after you proceed")"
@@ -271,7 +273,8 @@ node_review() {
   info "Code           : $CODE_DIR (root-owned)"
   info "Settings       : $CONF_DIR (root only)"
   info "Runs as        : root, $1"
-  info "Executor       : $([ "${EXEC_MODE:-0}" = 1 ] && echo 'LIVE (approved actions run)' || echo 'dry-run (approved actions are logged, not run)')"
+  if [ "${REMEDIATION:-true}" = false ]; then info "Remediation    : OFF, investigation-only (no executor; --remediation turns it on)"
+  else info "Remediation    : on; executor $(node_exec_mode_text)"; fi
   confirm_yes "Proceed?" || die "aborted"
 }
 
@@ -296,6 +299,106 @@ node_install_code() {
     as_root chown -R 0:0 "$CODE_DIR"
     as_root chmod -R u=rwX,go=rX "$CODE_DIR"
   fi
+}
+
+# Remediation on this node (REMEDIATION_ENABLED in node.env). true (default)
+# installs the remediation executor; false makes the node investigation-only:
+# no executor, and the poll client refuses any remediation it is sent.
+# --no-remediation / --remediation change it; a re-run keeps the earlier choice.
+REMEDIATION="${REMEDIATION:-}"
+node_remediation_choice() {
+  local old
+  old="$(as_root sed -n 's/^REMEDIATION_ENABLED=//p' "$CONF_DIR/node.env" 2>/dev/null | tail -n1 || true)"
+  case "${REMEDIATION:-${old:-true}}" in
+    false|0|no|off) REMEDIATION=false ;;
+    *) REMEDIATION=true ;;
+  esac
+  if [ "$REMEDIATION" = false ]; then
+    EXEC_MODE=dry-run
+    info "Remediation: OFF. This node is investigation-only: no remediation executor is installed."
+  fi
+}
+
+# The executor's mode (EXEC_MODE in its unit or plist):
+#   orchestrator  (default) each approved request runs live or dry-run as the
+#                 orchestrator signed it; administrators switch the whole fleet
+#                 in the SIEM AI Assistant's Settings tab
+#   dry-run       pinned on this host: nothing ever changes here, whatever the
+#                 orchestrator says (--exec-dry-run)
+# --exec-follow (or the older --exec-live) returns a pinned host to following
+# the orchestrator. A re-run keeps the host's mode; an executor installed by an
+# older installer (no EXEC_MODE) follows the orchestrator from now on.
+node_exec_mode_choice() {
+  local old="$1"
+  case "$old" in orchestrator|dry-run) ;; *) old=orchestrator ;; esac
+  EXEC_MODE="${EXEC_MODE:-$old}"
+  if [ "$EXEC_MODE" = dry-run ] && [ "$old" != dry-run ]; then
+    info "Executor: pinned to dry-run on this host (--exec-follow undoes it)"
+  elif [ "$EXEC_MODE" = orchestrator ] && [ "$old" = dry-run ]; then
+    info "Executor: follows the orchestrator again (live or dry-run as set in the SIEM AI Assistant)"
+  fi
+}
+
+node_exec_mode_text() {
+  if [ "${EXEC_MODE:-orchestrator}" = orchestrator ]; then
+    echo "follows the orchestrator (live or dry-run, set in the SIEM AI Assistant's Settings tab)"
+  else
+    echo "dry-run, pinned on this host (--exec-follow to follow the orchestrator)"
+  fi
+}
+
+# Removing the executor from a contained host would leave its firewall rules
+# with nothing to release them: release the host first.
+node_refuse_if_contained() {
+  local f="$1"
+  if as_root test -f "$f" && as_root grep -q '"contained": *true' "$f" 2>/dev/null; then
+    die "this host is contained. Release it from the SIEM AI Assistant (Remediate > Release host) before turning remediation off."
+  fi
+}
+
+# Protected objects the remediation executor always refuses to touch, on top
+# of its built-in list (root, the fleet's and Elastic's own services, system
+# directories...). Comma-separated; a re-run keeps values already in node.env.
+#   PROTECTED_ACCOUNTS  the administrator who ran this installer, so a
+#                       remediation cannot lock out the person who set it up
+#   PROTECTED_SERVICES  sshd (remote administration)
+#   SECURITY_AGENTS     what restore_security_agent may re-enable
+node_protected_settings() {
+  local k v def_accounts def_services def_agents
+  def_accounts="${SUDO_USER:-}"
+  [ "$def_accounts" = root ] && def_accounts=""
+  if [ "$(uname -s)" = Darwin ]; then
+    def_services="com.openssh.sshd,sshd"; def_agents="co.elastic.elastic-agent,co.elastic.endpoint"
+  else
+    def_services="sshd,ssh"; def_agents="elastic-agent,auditd"
+  fi
+  echo "# Never touched by remediation, whatever the approval (comma-separated; see docs/09)"
+  for k in PROTECTED_ACCOUNTS PROTECTED_SERVICES SECURITY_AGENTS; do
+    v="$(as_root sed -n "s/^$k=//p" "$ENV_FILE" 2>/dev/null | tail -n1 || true)"
+    if [ -z "$v" ] && ! as_root grep -q "^$k=" "$ENV_FILE" 2>/dev/null; then
+      case "$k" in
+        PROTECTED_ACCOUNTS) v="$def_accounts" ;;
+        PROTECTED_SERVICES) v="$def_services" ;;
+        SECURITY_AGENTS) v="$def_agents" ;;
+      esac
+    fi
+    echo "$k=$v"
+  done
+}
+
+# The audit rules in force at install, which restore_audit_policy re-applies
+# after an attacker clears or weakens them. Kept if already captured (a re-run
+# must not adopt rules an attacker left behind); delete the file to re-capture.
+node_capture_audit_baseline() {
+  local dir="$1" tmp
+  command -v auditctl >/dev/null 2>&1 || { info "Audit baseline: auditctl not installed (restore_audit_policy will refuse)"; return 0; }
+  as_root test -s "$dir/baseline/audit.rules" && { info "Audit baseline: kept ($dir/baseline/audit.rules)"; return 0; }
+  [ "$DRY" = 1 ] && return 0
+  tmp="$(mktemp)"
+  as_root auditctl -l 2>/dev/null | grep -v '^No rules' > "$tmp" || true
+  as_root install -d -m 700 "$dir/baseline"
+  as_root install -m 600 "$tmp" "$dir/baseline/audit.rules"; rm -f "$tmp"
+  info "Audit baseline: $(wc -l < "$dir/baseline/audit.rules" 2>/dev/null || echo 0) rules saved for restore_audit_policy"
 }
 
 # The executor's key, root-only. Enrollment generates it here and registers
@@ -331,6 +434,9 @@ node_write_settings() {
     echo "LLM_URL=$LLM_URL"
     echo "LLM_MODEL=$LLM_MODEL"
     echo "LLM_CA_CERT=$LLM_CA_CERT"
+    echo "# false: investigation-only (no remediation executor; remediations are refused)"
+    echo "REMEDIATION_ENABLED=${REMEDIATION:-true}"
+    node_protected_settings
     # Loop limits and other settings already in the file are kept.
     if [ "$HAVE_SETTINGS" = 1 ]; then
       as_root grep -E '^(LLM_TIMEOUT|LLM_MAX_TOKENS|OLLAMA_NUM_CTX|NODE_[A-Z_]+|POLL_MAX_CONCURRENT|POLL_REPORT_DEADLINE_MS|POLL_STALE_NOTICE_MS)=' "$ENV_FILE" \
@@ -364,4 +470,13 @@ node_check_model() {
   log "Checking the model endpoint"
   if as_root env FLEET_NODE_ENV="$ENV_FILE" FLEET_SECRETS_DIR="$SECRETS_DIR" "$NODE_BIN" "$CODE_DIR/check-model.js"; then :
   else warn "Investigations will fail until the model answers; fix the settings and re-run (or: sudo node $CODE_DIR/check-model.js)."; fi
+}
+
+# "v0.3-4abaaf2 (built 2026-12-14 09:41 UTC)" from a bundle's or an install's
+# VERSION file (line 1: the version, line 2: "built ..."), or the fallback.
+fleet_version_text() {
+  local f="$1" none="${2:-none}" v b
+  v="$(head -n1 "$f" 2>/dev/null | tr -cd 'A-Za-z0-9._+-' || true)"
+  b="$(sed -n '2s/^built //p' "$f" 2>/dev/null | tr -cd 'A-Za-z0-9 :.-' || true)"
+  if [ -n "$v" ]; then echo "$v${b:+ (built $b)}"; else echo "$none"; fi
 }

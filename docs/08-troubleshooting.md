@@ -26,7 +26,19 @@ the network path to nodejs.org (a proxy that rewrites downloads) and re-run.
 **Orchestrator: "Node.js ... is too old; v22.5 or later is required".**
 Install Node.js from NodeSource ([03-orchestrator-setup.md](03-orchestrator-setup.md), step 1).
 
-**SIEM AI Assistant: a new button or page is missing after an upgrade.** The
+**SIEM AI Assistant: which version is running?** The top bar shows it under
+the product name, for example `v0.3-4abaaf2-dirty (built 2026-12-14 10:30
+UTC)`. Every installer also shows the version it installs, and the one
+already installed, before it asks to proceed.
+
+**SIEM AI Assistant: locked out of two-factor sign-in** (the only
+administrator lost their phone). On the orchestrator:
+`sudo python3 /opt/soc-assistant/backend/totp.py reset <username>`, then sign
+in and set up a new app; or `... totp.py off` to turn two-factor sign-in off
+for everyone until an administrator turns it back on in the Settings tab.
+
+**SIEM AI Assistant: a new button or page is missing after an upgrade.** First
+check the version in the top bar. If it is the new one, the
 browser tab was opened before the upgrade and still runs the previous web UI:
 it is a single-page app, so moving between its pages never reloads it. Reload
 the tab (F5, or Cmd+R on macOS). The server sends `index.html` with
@@ -118,8 +130,8 @@ codes appear as the result of a request in the assistant's remediation history:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| 0 | Done, or dry-run | Dry-run until you re-run the installer with `--exec-live` (`-ExecLive`) |
-| 3 | Denied by policy | The action is not allowed on nodes, or not in this node's policy (an older node: update it) |
+| 0 | Done, or dry-run | Dry-run while the fleet is dry-run (Settings > Remediation), the request asked for a dry run, or the host is pinned with `--exec-dry-run` (`-ExecDryRun`) |
+| 3 | Denied by policy, or refused | The action is not in this node's policy (an older node: update it), or the executor refused it (see below) |
 | 4 | Needs a human | Policy `ask`: do it by hand on the host |
 | 5 | Bad approval | Minted with another node's key, or the request was edited after minting |
 | 6 | Replay | Each approval works once; mint a new one |
@@ -132,8 +144,34 @@ codes appear as the result of a request in the assistant's remediation history:
 |---|---|
 | `no remediation key for <host>` | The node enrolled before remediation keys; re-run its installer with `--reenroll` (`-Reenroll`) |
 | `the approval was minted for <host>, but node … is enrolled as …` | The node re-enrolled under another name meanwhile; open its Remediate page again |
-| `… is not allowed from the SIEM AI Assistant (policy: ask)` | The action needs a person on the host |
+| `… is not allowed from the SIEM AI Assistant (policy: ask)` | An administrator set this action to `ask` in policy.json; it needs a person on the host |
 | `not written by the minting service` | Something other than `agentic-fleet-remediate-mint` wrote the outbox file; check `journalctl -u agentic-fleet-remediate-mint` |
+
+**A node's result says `REFUSED`.** The node's executor checked the request
+against its protected objects and what is on the host. A valid approval does
+not override these. Common refusals:
+
+| Refusal | Why | What to do |
+|---|---|---|
+| `… is a protected account` / `has user ID 0` / `is a built-in account` | root, Administrator, SYSTEM, the fleet's accounts and `PROTECTED_ACCOUNTS` are never changed | Act on the host by hand if you must |
+| `… is the host's last enabled administrator` | The change would leave no enabled administrator | Enable or add another administrator first |
+| `… is a protected service` / `is part of the AI Fleet` / `is the Elastic Agent or Elastic Defend` | The poll client, the executor, Elastic Agent and Defend, `PROTECTED_SERVICES` (sshd; WinRM and RDP if enabled at install) and `SECURITY_AGENTS` | Change the node's settings (node.env or node.json) and re-run its installer if the protection is wrong |
+| `… covers …, which must stay reachable` | `block_ip` or `block_domain` would cut off the orchestrator, the model endpoint, DNS, the containment allowlist or a contained host's allowlist | Block a narrower range |
+| `… is in a protected directory` | System binaries and the fleet's and Elastic's own directories | Quarantine is for dropped files, not system files |
+| `started at …, not …: the process ID was probably reused` | The process with that PID is not the one in the alert | Check `process.start` in Elastic; the process may have exited |
+| `does not have sha256 …` | The running executable is not the one in the alert | As above |
+| `no evidence record … on this node` / `which … does not undo` | An undo must name a request that changed this node, and be its inverse | Use **Request undo** on the finished request |
+| `… exists now; nothing is overwritten` | Restore file or launch item: something new is at the original path | Move it away first, then undo again |
+| `no audit baseline was captured at install` | `restore_audit_policy` has nothing to restore | Re-run the node installer (with auditd installed on Linux) to capture one |
+| `not available on …` (`dry-run(no-map)`) | The action does not exist on that platform | See the table in [07-operations.md](07-operations.md#actions) |
+
+**A result says `no-change`.** The host was already in the requested state (for
+example, the account was already disabled). Nothing ran, and there is no
+evidence record to undo.
+
+**A result says `partial`.** Some of the change applied and some did not; the
+message lists both. The evidence record covers what changed, so **Request
+undo** still works.
 
 **A request stays "being approved".** The path units are not running:
 `systemctl status agentic-fleet-remediate-mint.path agentic-fleet-remediate-enqueue.path`.
@@ -160,6 +198,12 @@ Windows: `Remove-NetFirewallRule -Name agentic-fleet-contain-in,agentic-fleet-co
 (as administrator), then turn the firewall profiles back to how you had them.
 Then delete `containment.json` in the executor's data directory, or it is
 re-applied when the executor starts.
+
+**Removing blocks whose executor is gone.** Linux: `sudo iptables -S | grep
+agentic-fleet-block` lists them; delete each with `-D` in place of `-A`, and
+the same for `ip6tables`. macOS: `sudo pfctl -a com.apple/agentic-fleet -F
+all`. Windows: `Remove-NetFirewallRule -Group agentic-fleet-block`. Then delete
+`blocks.json` (Linux, macOS) in the executor's data directory.
 
 ## Pentest agent (OpenClaw)
 

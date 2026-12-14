@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install-node-macos.sh - install, upgrade or remove the Agentic Security Fleet
-# v0.2 node on macOS.
+# node on macOS.
 #
 # No OpenClaw: each directive runs through the bounded, read-only
 # investigation loop (transport/node/, macOS tools). The script:
@@ -18,21 +18,28 @@
 #     remediation key generated here;
 #   - installs the LaunchDaemon agentic-fleet.poll-client (root, starts at
 #     boot, restarts if it stops), logging to /Library/Logs/agentic-fleet;
-#   - installs the remediation executor (LaunchDaemon agentic-fleet.exec,
-#     dry-run unless --exec-live): it runs only actions
+#   - installs the remediation executor (LaunchDaemon agentic-fleet.exec;
+#     live or dry-run as the orchestrator says, unless --exec-dry-run pins
+#     this host to dry-run): it runs only actions
 #     approved with this node's key from the orchestrator, through a socket
 #     that only administrators can use. Blocking an address uses pf (anchor
-#     com.apple/agentic-fleet), stopping a service uses launchctl.
+#     com.apple/agentic-fleet), stopping a service uses launchctl. With
+#     --no-remediation it installs no executor: the node is investigation-only.
 #
 # macOS privacy controls (TCC) still apply to root. For full visibility of
 # protected folders, give the Node.js binary Full Disk Access in System
 # Settings > Privacy & Security; the tools work without it but see less.
 #
 # Usage (from the unpacked macos-node.tgz, as an administrator):
-#   ./deploy/install-node-macos.sh [--reenroll] [--update-node] [--exec-live | --exec-dry-run]
+#   ./deploy/install-node-macos.sh [--reenroll] [--update-node] [--exec-follow | --exec-dry-run]
+#                                  [--no-remediation | --remediation]
 #   ./deploy/install-node-macos.sh --uninstall
-# --exec-live / --exec-dry-run switch the executor (re-runs keep its current
-# mode; a new install is dry-run).
+# The executor follows the orchestrator's live or dry-run setting (SIEM AI
+# Assistant > Settings); --exec-dry-run pins this host to dry-run and
+# --exec-follow undoes that (re-runs keep the host's choice; --exec-live is an
+# older name for --exec-follow). --no-remediation makes the node
+# investigation-only (no executor; the poll client refuses remediations);
+# --remediation turns it back on. Re-runs keep the earlier choice; default on.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUNDLE="$(cd "$HERE/.." && pwd)"
@@ -45,9 +52,11 @@ for a in "$@"; do
     --reenroll) REENROLL=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --update-node) UPDATE_NODE=1 ;;
-    --exec-live) EXEC_MODE=1 ;;
-    --exec-dry-run) EXEC_MODE=0 ;;
-    -h|--help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --exec-follow|--exec-live) EXEC_MODE=orchestrator ;;
+    --exec-dry-run) EXEC_MODE=dry-run ;;
+    --no-remediation) REMEDIATION=false ;;
+    --remediation) REMEDIATION=true ;;
+    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $a" ;;
   esac
 done
@@ -84,7 +93,7 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 [ -f "$SRC/tools-macos.js" ] || die "the bundle is incomplete ($SRC/tools-macos.js missing): unpack macos-node.tgz and run from it"
-log "Agentic Security Fleet v0.2 - macOS node installer"
+log "Agentic Security Fleet - macOS node installer, version $(fleet_version_text "$BUNDLE/VERSION" 'from a repository copy (no VERSION file)')"
 
 # ------------------------------------------------------------------ Node.js
 # The installer installs Node.js itself, from nodejs.org (no Homebrew, nvm or
@@ -153,15 +162,10 @@ if [ -z "$FLEET_ROOT" ] && ! node_owner_ok "$NODE_BIN"; then die "$NODE_BIN: $NO
 command -v openssl >/dev/null 2>&1 || die "openssl is required for enrollment (it is part of macOS)"
 
 # ------------------------------------------------------------------ executor mode
-# Re-runs keep the executor's mode unless --exec-live / --exec-dry-run says
-# otherwise; a new install is dry-run. Going live is confirmed here.
-OLD_EXEC_MODE=0
-[ -f "$EXEC_PLIST" ] && [ "$(as_root plutil -extract EnvironmentVariables.EXEC_LIVE raw -o - "$EXEC_PLIST" 2>/dev/null)" = 1 ] && OLD_EXEC_MODE=1
-EXEC_MODE="${EXEC_MODE:-$OLD_EXEC_MODE}"
-if [ "$EXEC_MODE" = 1 ] && [ "$OLD_EXEC_MODE" != 1 ]; then
-  warn "LIVE: actions approved on the orchestrator will run (pf blocks, kill, launchctl disable and bootout)."
-  confirm_no "Make the remediation executor live?" || EXEC_MODE=0
-fi
+# Follows the orchestrator unless this host is pinned to dry-run (see
+# node_exec_mode_choice); re-runs keep the host's choice.
+node_exec_mode_choice "$([ -f "$EXEC_PLIST" ] && as_root plutil -extract EnvironmentVariables.EXEC_MODE raw -o - "$EXEC_PLIST" 2>/dev/null || true)"
+node_remediation_choice
 
 # ------------------------------------------------------------------ settings
 node_load_settings
@@ -237,7 +241,14 @@ fi
 # gate, an HMAC approval bound to the exact intent and minted on the
 # orchestrator with this node's key, single use, then a fixed argv. Dry-run
 # unless live.
-log "Remediation executor ($([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run))"
+if [ "$REMEDIATION" = false ]; then
+  # Investigation-only: remove an executor an earlier run installed
+  log "Remediation is off: removing the remediation executor, if installed"
+  node_refuse_if_contained "$FLEET_ROOT/var/run/agentic-fleet/exec-status.json"
+  [ "$DRY" = 1 ] || as_root launchctl bootout "system/$EXEC_LABEL" 2>/dev/null || true
+  as_root rm -f "$EXEC_PLIST" "$EXEC_SOCK"
+else
+log "Remediation executor ($(node_exec_mode_text))"
 [ -f "$CODE_DIR/exec-service.js" ] && [ -f "$CODE_DIR/pf-anchor.conf" ] || die "the bundle has no exec-service.js or pf-anchor.conf: unpack the current macos-node.tgz"
 grep -q '^anchor "com.apple/\*"' "$FLEET_ROOT/etc/pf.conf" 2>/dev/null || [ -n "$FLEET_ROOT" ] \
   || warn "/etc/pf.conf has no 'anchor \"com.apple/*\"' line: block_ip rules would load but not apply"
@@ -259,7 +270,7 @@ cat > "$tmp" <<EOF
 </array>
 <key>EnvironmentVariables</key>
 <dict>
-  <key>EXEC_LIVE</key><string>$EXEC_MODE</string>
+  <key>EXEC_MODE</key><string>$EXEC_MODE</string>
   <key>EXEC_POLICY</key><string>$(xml "$CODE_DIR/policy.json")</string>
   <key>EXEC_KEY_FILE</key><string>$(xml "$EXEC_KEY_DIR/approval.key")</string>
   <key>EXEC_DB</key><string>$(xml "$EXEC_DB_DIR/remediation.db")</string>
@@ -291,6 +302,7 @@ if [ "$DRY" != 1 ]; then
   else warn "$EXEC_LABEL is not running: see $LOG_DIR/exec.log"; fi
   as_root tail -n 2 "$LOG_DIR/exec.log" 2>/dev/null | sed 's/^/    /' || true
 fi
+fi
 
 node_record_run "$RUN_ACTION" finished
 echo
@@ -301,5 +313,9 @@ info "Settings : $ENV_FILE (re-run this installer to change them)"
 info "Model    : sudo $NODE_BIN $CODE_DIR/check-model.js"
 info "Optional : give $NODE_BIN Full Disk Access (System Settings > Privacy & Security) for protected folders."
 info "On the orchestrator, the node appears under $NODE_ID in the AI Fleet tab of the SIEM AI Assistant."
-info "Executor : $([ "$EXEC_MODE" = 1 ] && echo LIVE || echo dry-run), log $LOG_DIR/exec.log; send an approved request (as an administrator):"
-info "           $NODE_BIN $CODE_DIR/exec-client.js --request <file>"
+if [ "$REMEDIATION" = false ]; then
+  info "Remediation: OFF, investigation-only (re-run with --remediation to install the executor)"
+else
+  info "Executor : $(node_exec_mode_text); log $LOG_DIR/exec.log; send an approved request (as an administrator):"
+  info "           $NODE_BIN $CODE_DIR/exec-client.js --request <file>"
+fi

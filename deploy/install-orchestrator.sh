@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # install-orchestrator.sh — provision the Agentic SOC Fleet orchestrator on
-# Ubuntu 24.04 or 22.04 (v0.2). Two installation options:
+# Ubuntu 24.04 or 22.04. Two installation options:
 #
 #   investigator  The SIEM AI investigator only: correlate.py + investigate.py,
 #                 installed by siem-investigator/install.sh. They correlate and
@@ -40,6 +40,8 @@
 #   ./deploy/install-orchestrator.sh --mode investigator
 #   ./deploy/install-orchestrator.sh --mode full
 #   ./deploy/install-orchestrator.sh --ask-all           # ask every setting
+#   ./deploy/install-orchestrator.sh --no-remediation    # read-only: nodes only investigate
+#   ./deploy/install-orchestrator.sh --remediation       # turn remediation back on
 #   ./deploy/install-orchestrator.sh --update-assistant  # update the web UI only
 #   ./deploy/install-orchestrator.sh --remove-assistant  # remove the web UI only
 #
@@ -65,6 +67,7 @@ REPO_ROOT="$(cd "$HERE/.." && pwd)"
 trap 'fleet_forget_superuser' EXIT
 
 MODE=""; REMOVE_ASSISTANT=0; UPDATE_ASSISTANT=0; ASK_ALL="${ASK_ALL:-0}"
+REMEDIATION_FLAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) MODE="${2:?--mode needs investigator or full}"; shift 2 ;;
@@ -72,12 +75,14 @@ while [ $# -gt 0 ]; do
     --remove-assistant) REMOVE_ASSISTANT=1; shift ;;
     --update-assistant) UPDATE_ASSISTANT=1; shift ;;
     --ask-all) ASK_ALL=1; shift ;;
+    --no-remediation) REMEDIATION_FLAG=false; shift ;;
+    --remediation) REMEDIATION_FLAG=true; shift ;;
     -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
 
-log "Agentic SOC Fleet — orchestrator installer ($(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo 'repository copy'))"
+log "Agentic SOC Fleet — orchestrator installer, version $(fleet_version_text "$REPO_ROOT/VERSION" 'from a repository copy (no VERSION file)')"
 require_ubuntu24
 require_sudo
 if [ "$REMOVE_ASSISTANT" = 1 ]; then
@@ -111,6 +116,8 @@ if [ "$UPDATE_ASSISTANT" = 1 ]; then
   cat <<EOF
 
   Update the SIEM AI Assistant from this bundle:
+    Installing        : $(fleet_version_text "$REPO_ROOT/VERSION" 'a repository copy')
+    Installed now     : $(fleet_version_text "$ASSISTANT_DIR/VERSION")
     Address           : https://$(hostname -I 2>/dev/null | awk '{print $1}'):$ASSISTANT_PORT/ (analysts: ${ANALYST_SUBNET:-asked below})
     Elasticsearch     : $ELASTIC_URL
     Kibana            : ${KIBANA_URL:-none}${KIBANA_SPACE:+ (space $KIBANA_SPACE)}
@@ -258,7 +265,8 @@ EOF
     prompt_default DISPATCH_EVERY_MIN    "Case dispatch interval, minutes" "${DET_EVERY:-5}"
   fi
   fleet_prompt_dashboards
-  fleet_prompt_contain_allow
+  fleet_prompt_remediation
+  [ "$REMEDIATION_ENABLED" = true ] && fleet_prompt_contain_allow
   [[ "$DISPATCH_EVERY_MIN" =~ ^[1-9][0-9]*$ ]] || die "the dispatch interval must be a whole number of minutes"
   FLEET_SUBNET_CIDR="$(fleet_check_subnets "$FLEET_SUBNET_CIDR")"
   ORCHESTRATOR_EXTRA_NAMES="$(printf '%s' "${ORCHESTRATOR_EXTRA_NAMES:-}" | tr ' ' ',' | tr -s ',' | sed 's/^,//; s/,$//')"
@@ -299,6 +307,10 @@ fi
 # ================================================================ review
 echo
 log "Review"
+cat <<EOF
+  Installing        : $(fleet_version_text "$REPO_ROOT/VERSION" 'a repository copy')
+  Installed now     : $(fleet_version_text "$V02_DIR/VERSION" "$(fleet_version_text "$ASSISTANT_DIR/VERSION")")
+EOF
 if [ "$MODE" = full ]; then
   cat <<EOF
   Option            : AI investigator + fleet dispatch
@@ -314,8 +326,9 @@ if [ "$MODE" = full ]; then
   Cases dispatched  : open/in-progress, tag ai-investigation, reporter $CASE_REPORTER
   Dispatch interval : every $DISPATCH_EVERY_MIN min (a new install enables it after a dry run)
   Report dashboards : $([ "$SHIP_DASHBOARDS" = 1 ] && echo "yes (index agentic-soc-reports, Kibana dashboard)" || echo no)
-  Containment allow : ${CONTAIN_ALLOW:-none} (plus this orchestrator, the node's model, DNS, DHCP)
-  Remediator role   : agentic-fleet-remediator (Elastic role; superusers need no role)
+  Remediation       : $([ "$REMEDIATION_ENABLED" = true ] && echo "on (analysts with the remediator role, from the SIEM AI Assistant)" || echo "OFF: read-only, nodes only investigate (--remediation turns it on)")
+  Containment allow : $([ "$REMEDIATION_ENABLED" = true ] && echo "${CONTAIN_ALLOW:-none} (plus this orchestrator, the node's model, DNS, DHCP)" || echo "not used (remediation off)")
+  Remediator role   : $([ "$REMEDIATION_ENABLED" = true ] && echo "agentic-fleet-remediator (Elastic role; superusers need no role)" || echo "not used (remediation off)")
   Node.js           : $(node -v) ($NODE_BIN)
 EOF
 else

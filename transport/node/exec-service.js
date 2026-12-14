@@ -1,4 +1,4 @@
-// Privileged remediation executor service (v0.2, rec #2: privilege split).
+// Privileged remediation executor service (design rec #2: privilege split).
 //
 // The node account (<NODE_USER>) is shared by the operator and the agent: the
 // operator elevates by typing the sudo / Administrator password; the agent
@@ -33,7 +33,8 @@
 //                             (Windows: %ProgramData%\agentic-fleet\exec\remediation.db;
 //                             macOS: /var/db/agentic-fleet-exec/remediation.db)
 //   --listen   EXEC_LISTEN    socket path or loopback port
-//   --live     EXEC_LIVE=1    actually run mapped commands (default: dry-run)
+//   --live     EXEC_MODE=orchestrator  run each request live or dry-run as the
+//                             orchestrator signed it (EXEC_MODE=dry-run pins this host)
 //   EXEC_STATUS_FILE          a world-readable status the poll client reports
 //                             (live or dry-run, contained or not); default
 //                             /run/agentic-fleet-exec/status.json (macOS:
@@ -56,7 +57,8 @@ import { fileURLToPath } from 'node:url';
 import { loadPolicy } from './gate.js';
 import { openApprovals, readKey } from './approvals.js';
 import { handle, CODES, PF_RULES } from './exec-core.js';
-import { applyContainment, checkContainment, readState, writeStatus } from './contain.js';
+import { applyContainment, checkContainment, readState, setStatusExtra, writeStatus } from './contain.js';
+import { realSys, reapplyBlocks, supportedActions } from './actions.js';
 
 const MAX_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10000;
@@ -76,7 +78,14 @@ const DB = arg('db', 'EXEC_DB', WIN ? path.join(process.env.ProgramData || 'C:\\
                                     : MAC ? '/var/db/agentic-fleet-exec/remediation.db'
                                     : '/var/lib/agentic-fleet-exec/remediation.db');
 const LISTEN = arg('listen', 'EXEC_LISTEN', WIN ? '8774' : MAC ? '/var/run/agentic-fleet/exec.sock' : null);
-const LIVE = process.argv.includes('--live') || process.env.EXEC_LIVE === '1';
+// EXEC_MODE=orchestrator (the installer's default): each request runs live or
+// dry-run as the orchestrator signed it. EXEC_MODE=dry-run pins this host to
+// dry-run (the node installer's --exec-dry-run). Without EXEC_MODE (a unit
+// written by an older installer) EXEC_LIVE=1 means orchestrator, else dry-run.
+export const EXEC_MODE = process.argv.includes('--live') ? 'orchestrator'
+  : ['orchestrator', 'dry-run'].includes(process.env.EXEC_MODE) ? process.env.EXEC_MODE
+  : process.env.EXEC_LIVE === '1' ? 'orchestrator' : 'dry-run';
+const LIVE = EXEC_MODE === 'orchestrator';
 const STATE_DIR = path.dirname(DB);
 const STATUS_FILE = process.env.EXEC_STATUS_FILE ||
   (WIN ? null : MAC ? '/var/run/agentic-fleet/exec-status.json' : '/run/agentic-fleet-exec/status.json');
@@ -90,7 +99,11 @@ function assertRootOnly(p) {
   for (;;) {
     const st = fs.statSync(cur);
     if (st.uid !== 0) fatal(`${cur} is not owned by root; refusing to run privileged code an unprivileged user can change`);
-    if ((st.mode & 0o022) && !(st.isDirectory() && (st.mode & 0o1000)))
+    // Group-writable is fine when the group holds only root and system accounts:
+    // wheel (gid 0), and on macOS daemon (gid 1), which owns /private/var/run.
+    const groupOk = st.gid === 0 || (MAC && st.gid === 1);
+    const unsafe = (st.mode & 0o002) || ((st.mode & 0o020) && !groupOk);
+    if (unsafe && !(st.isDirectory() && (st.mode & 0o1000)))
       fatal(`${cur} is group/other-writable; refusing to start`);
     const up = path.dirname(cur);
     if (up === cur) break;
@@ -110,8 +123,20 @@ const policy = loadPolicy(POLICY);
 const key = readKey(KEY_FILE);
 const db = openApprovals(DB);
 
+// The status the poll client reports tells the orchestrator what this node runs
+setStatusExtra({ policy_version: policy.version || 1, platform: process.platform, exec_mode: EXEC_MODE,
+                 actions: supportedActions(policy, process.platform) });
+
 // Containment survives a restart or reboot: re-apply what was contained, then
-// keep checking until the orchestrator is confirmed reachable.
+// keep checking until the orchestrator is confirmed reachable. Blocked
+// addresses (block_ip) are put back too: iptables rules and pf tables do not
+// survive a reboot.
+if (!WIN && LIVE) {
+  try {
+    const n = reapplyBlocks(realSys({ stateDir: STATE_DIR }), { pfRules: PF_RULES });
+    if (n) console.log(`block_ip: ${n} rules re-applied`);
+  } catch (e) { console.error(`could not re-apply blocked addresses: ${e.message}`); }
+}
 if (!WIN) {
   const st = readState(STATE_DIR);
   if (st.contained && st.plan) {
@@ -158,7 +183,7 @@ const server = net.createServer((sock) => {
 server.on('error', (e) => fatal(`listen failed: ${e.message}`));
 
 const activated = !WIN && process.env.LISTEN_FDS && Number(process.env.LISTEN_PID) === process.pid;
-const mode = LIVE ? 'LIVE' : 'dry-run';
+const mode = LIVE ? 'follows the orchestrator (live or dry-run per request)' : 'dry-run (pinned on this host)';
 if (activated) {
   server.listen({ fd: 3 }, () => console.log(`agentic-fleet-exec listening on systemd socket (${mode})`));
 } else if (LISTEN && /^\d+$/.test(LISTEN)) {

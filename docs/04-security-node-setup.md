@@ -91,8 +91,11 @@ names the TLS certificate the node sees, so a machine in between cannot pose
 as the orchestrator or capture the secret. A wrong secret stops enrollment
 before the node sends anything.
 
-Copy the bundle for the node's operating system from `dist/v0.3-<commit>/`
-with `SHA256SUMS`, and check its hash before unpacking.
+Download the package for the node's operating system (`ubuntu-node.tgz`,
+`macos-node.tgz` or `windows-node.zip`) and `SHA256SUMS` from the
+[latest release](https://github.com/cylab-africa/agentic-soc-fleet/releases/latest), or copy them from
+`dist/v0.3-<commit>/` if you built them yourself, and check the hash before
+unpacking.
 
 ## The installer's questions
 

@@ -68,18 +68,14 @@ docs/               Setup and operations guide
 
 ## Quick start
 
-1. **Build the bundles** on a machine with git, Node.js and npm. The
-   orchestrator and nodes need no git:
-
-   ```bash
-   git clone https://github.com/cylab-africa/agentic-soc-fleet.git
-   cd agentic-soc-fleet
-   deploy/make-bundles.sh origin/main dist
-   ```
-
-   This writes `orchestrator-install.tgz`, `ubuntu-node.tgz`,
-   `macos-node.tgz`, `windows-node.zip`, `kali-pentest.tgz` and `SHA256SUMS`
-   to `dist/v0.3-<commit>/`.
+1. **Download the packages** from the
+   [latest release](https://github.com/cylab-africa/agentic-soc-fleet/releases/latest): `orchestrator-install.tgz`,
+   `ubuntu-node.tgz`, `macos-node.tgz`, `windows-node.zip`,
+   `kali-pentest.tgz` and `SHA256SUMS`. Check them with `SHA256SUMS`. The
+   orchestrator and nodes need no git. To build the packages yourself from a
+   checkout instead (git, Node.js and npm), run
+   `deploy/make-bundles.sh origin/main dist`, which writes the same files to
+   `dist/v0.3-<commit>/`.
 2. **Orchestrator** (as its service account, not with `sudo`; it calls `sudo`
    itself): `./deploy/install-orchestrator.sh --mode full`.
    See [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).

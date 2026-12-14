@@ -40,14 +40,18 @@ node -v
 
 ## 2. Get the bundle
 
-On the build machine (git, Node.js and npm):
+Download `orchestrator-install.tgz` and `SHA256SUMS` from the
+[latest release](https://github.com/cylab-africa/agentic-soc-fleet/releases/latest) and copy them to the
+orchestrator's service account (or download them there directly):
 
 ```bash
-git clone https://github.com/cylab-africa/agentic-soc-fleet.git
-cd agentic-soc-fleet
-deploy/make-bundles.sh origin/main dist
-scp dist/v0.3-*/orchestrator-install.tgz dist/v0.3-*/SHA256SUMS <ORCH_USER>@<ORCHESTRATOR_IP>:~/
+scp orchestrator-install.tgz SHA256SUMS <ORCH_USER>@<ORCHESTRATOR_IP>:~/
 ```
+
+To build the packages yourself instead, on a machine with git, Node.js and
+npm: `git clone https://github.com/cylab-africa/agentic-soc-fleet.git`, then
+`deploy/make-bundles.sh origin/main dist` in the checkout; they are written to
+`dist/v0.3-<commit>/`.
 
 On the orchestrator:
 

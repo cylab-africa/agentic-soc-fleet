@@ -10,10 +10,65 @@ follow semantic versioning.
 - **v0.2 line** (tagged `v0.2` 2026-11-30, `v0.2.1` and `v0.2.2` 2026-12-01, `v0.2.3`, `v0.2.4` and `v0.2.5` 2026-12-02, `v0.2.6` 2026-12-04, `v0.2.7` 2026-12-07, `v0.2.8` 2026-12-08, `v0.2.9` 2026-12-10, `v0.2.10` 2026-12-11) — switches to a node-*fetch* (poll) architecture
   with Wazuh-style registration. Design record:
   [`docs/design/v0.2-node-fetch.md`](docs/design/v0.2-node-fetch.md).
-- **v0.3 line** (tagged `v0.3.0` and `v0.3.1` 2026-12-14) — adds governed remediation from
+- **v0.3 line** (tagged `v0.3.0` and `v0.3.1` 2026-12-14, `v0.3.2` 2026-12-15) — adds governed remediation from
   the SIEM AI Assistant: host containment and a catalogue of host actions
   with recorded undo, single-use approvals, and fleet-wide on/off and
   live/dry-run settings; two-factor sign-in for the assistant.
+
+## [v0.3.2] — 2026-12-15
+
+### Changed
+- **Pentest agent token use:** tool output no longer floods the model's
+  conversation. A new `pentest-output` skill runs noisy tools through
+  `scripts/run.py`, which keeps the full output as an evidence file and
+  prints a short digest, and `scripts/summarize.py` summarizes saved nmap,
+  nikto, gobuster, ffuf and sqlmap output. AGENTS.md tells the agent to use it
+  and never to read whole logs. The tool inventory moved from TOOLS.md into a
+  `pentest-tools` skill read on demand, and AGENTS.md no longer repeats each
+  skill's description: the instructions sent with every model call shrink from
+  about 37.7 KB to 21.6 KB.
+  Each phase skill now invokes its noisy tools (nmap, nikto, gobuster, ffuf,
+  sqlmap, hydra, nuclei, trufflehog, the PEASS and Kubernetes scanners, and so
+  on) through `run.py` in its example commands, so using the helper is the
+  default the agent copies, not only a rule in AGENTS.md.
+- **Greenbone scans see hosts that drop ping:** targets now use the
+  `alive_test` in the helper's config, default "Consider Alive". The GVM
+  default pings the host first, so Windows hosts that drop ICMP were marked
+  dead and "scanned" in under a minute with no results, which read like a
+  clean host. Targets made before this change are not reused.
+- **Greenbone scans never guess passwords unless allowed:** the scan profile is
+  now Full and fast without the Brute force attacks, Default Accounts and
+  Denial of Service families (`exclude_families`). The helper checks the copy
+  before every scan and refuses if an excluded family still has NVTs or the
+  copy lost too many. `scan --allow-brute-force` keeps the two password
+  families for engagements that allow brute force.
+
+### Added
+- **Credentialed Greenbone scans:** `gvm_scan.py scan --auth ssh|smb --login
+  <account>` reads the password from stdin (`--password-stdin`) or an
+  environment variable, never from an argument. The operator keeps credentials
+  wherever and however they like and tells the agent in plain language; the
+  agent pipes the one password it needs to the helper, so passwords stay out
+  of the conversation, the evidence and every command line. The password
+  reaches gvm-cli in a private temporary file. The scan's credential, target
+  and task are deleted once the report is saved, and `gvm_scan.py cleanup`
+  removes any a stopped run left. The output reports whether GVM's login
+  worked.
+- **Raw Greenbone reports kept:** every report the helper reads is also saved
+  as the raw GMP XML next to its JSON and Markdown, and the skill tells the
+  agent to use only the helper for GVM and to keep every report it cites in
+  `evidence/scanning/gvm/`.
+
+### Fixed
+- **Windows remediation executors never started.** The executor's start-up
+  check, which refuses to run if anyone but SYSTEM or Administrators can change
+  its files, counted read-only access as write access. The installer gives
+  `BUILTIN\Users` read-only access to `C:\Program Files\agentic-fleet`, so every
+  Windows executor stopped at start-up ("can be changed by an account other
+  than SYSTEM or Administrators") and the SIEM AI Assistant showed it as never
+  reported. The check now looks only at rights that change something (write,
+  append, delete, change permissions, take ownership); the guarantee is
+  unchanged. Reinstall or upgrade Windows nodes with the new package.
 
 ## [v0.3.1] — 2026-12-14
 

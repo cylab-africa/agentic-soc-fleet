@@ -104,8 +104,9 @@ docs/               Setup and operations guide
    `workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm-scan.example.json`
    to `~/.config/agentic-pentest/gvm-scan.json` (the installer does this), list
    the in-scope hosts in `allowed_targets`, and export the GMP password as
-   `GVM_PASSWORD`. Then `gvm_scan.py check` and `gvm_scan.py scan --host <host>
-   --ports "T:22,80,443,U:53,161"`. Details:
+   `GVM_PASSWORD`. For credentialed scans, tell the agent where the host
+   logins are kept and how, in plain language. Then `gvm_scan.py check` and
+   `gvm_scan.py scan --host <host> --ports "T:22,80,443,U:53,161"`. Details:
    [Greenbone scans](docs/05-pentest-agent-setup.md#greenbone-gvm--openvas-scans).
 
 Then verify ([`docs/06-verification.md`](docs/06-verification.md)) and operate

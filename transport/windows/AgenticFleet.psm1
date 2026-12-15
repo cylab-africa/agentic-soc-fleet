@@ -518,11 +518,18 @@ function Test-FleetAdminOnly {
   param([Parameter(Mandatory)][string]$Path)
   if (-not $script:IsWin) { return $true }
   $ok = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-  $writeMask = [System.Security.AccessControl.FileSystemRights]'Write, Delete, ChangePermissions, TakeOwnership, Modify, FullControl, AppendData, CreateFiles, CreateDirectories, WriteData, DeleteSubdirectoriesAndFiles'
+  # Only the bits that change something: WriteData 0x2, AppendData 0x4,
+  # WriteExtendedAttributes 0x10, DeleteSubdirectoriesAndFiles 0x40,
+  # WriteAttributes 0x100, Delete 0x10000, ChangePermissions 0x40000,
+  # TakeOwnership 0x80000, GENERIC_ALL 0x10000000, GENERIC_WRITE 0x40000000.
+  # Composite names (Modify, FullControl, Write) must not be used here:
+  # they carry read bits too, so a read-only ACE (BUILTIN\Users
+  # ReadAndExecute on the code directory) would count as write access.
+  $writeMask = 0x500D0156
   $acl = Get-Acl -LiteralPath $Path
   foreach ($r in $acl.Access) {
     if ($r.AccessControlType -ne 'Allow') { continue }
-    if (($r.FileSystemRights -band $writeMask) -eq 0) { continue }
+    if ((([int]$r.FileSystemRights) -band $writeMask) -eq 0) { continue }
     try { $sid = $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
     catch { return $false }
     if ($sid -eq 'S-1-3-0') { continue }   # CREATOR OWNER: applies to children's creators only

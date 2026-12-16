@@ -6,81 +6,15 @@ Render to PNG at 3x (3900 x 2700), for example with headless Chrome:
   chrome --headless --window-size=1300,900 --force-device-scale-factor=3 \
          --screenshot=Architecture_Data_Flow.png out.svg"""
 import sys
-from xml.sax.saxutils import escape
 
 W, H = 1300, 900
-NAVY, BLUE, GREY, DARK = "#1F3864", "#2E75B6", "#595959", "#262626"
-P_FILL, E_FILL, D_FILL = "#DEE8F4", "#E4E4E4", "#F2F2F2"
-out = []
 
 
-def t(x, y, s, size=10.5, weight="normal", color=DARK, anchor="middle", italic=False):
-    lines = s.split("\n")
-    for i, line in enumerate(lines):
-        out.append(f'<text x="{x}" y="{y + i * (size + 3)}" font-size="{size}" font-weight="{weight}" '
-                   f'fill="{color}" text-anchor="{anchor}"{" font-style=\"italic\"" if italic else ""}>'
-                   f'{escape(line)}</text>')
+from dfd_style import BLUE, DARK, D_FILL, E_FILL, GREY, NAVY, P_FILL, Figure
 
-
-def entity(x, y, w, h, title, sub=""):
-    out.append(f'<rect x="{x + 5}" y="{y + 5}" width="{w}" height="{h}" fill="#BFBFBF"/>')
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{E_FILL}" stroke="{GREY}" stroke-width="1.6"/>')
-    t(x + w / 2, y + (h / 2 - 2 if sub else h / 2 + 5), title, 13, "bold")
-    if sub:
-        t(x + w / 2, y + h / 2 + 15, sub, 9.5, color=GREY)
-
-
-def process(x, y, w, h, num, title, sub=""):
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="{P_FILL}" stroke="{NAVY}" stroke-width="2.2"/>')
-    out.append(f'<line x1="{x}" y1="{y + 22}" x2="{x + w}" y2="{y + 22}" stroke="{NAVY}" stroke-width="1.4"/>')
-    t(x + w / 2, y + 16, num, 11.5, "bold", NAVY)
-    t(x + w / 2, y + 22 + (h - 22) / 2 + (0 if sub else 5) - (6 if sub and "\n" in sub else 0), title, 14, "bold")
-    if sub:
-        t(x + w / 2, y + h - (22 if "\n" in sub else 10), sub, 9.5, color=GREY)
-
-
-def store(x, y, w, h, sid, title, sub=""):
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{D_FILL}" stroke="none"/>')
-    out.append(f'<path d="M{x + w},{y} H{x} V{y + h} H{x + w}" fill="none" stroke="{BLUE}" stroke-width="1.8"/>')
-    out.append(f'<line x1="{x + 34}" y1="{y}" x2="{x + 34}" y2="{y + h}" stroke="{BLUE}" stroke-width="1.2"/>')
-    t(x + 17, y + h / 2 + 4, sid, 11, "bold", BLUE)
-    cx = x + 34 + (w - 34) / 2
-    t(cx, y + (h / 2 - 3 if sub else h / 2 + 5), title, 12.5, "bold")
-    if sub:
-        t(cx, y + h / 2 + 12, sub, 9.5, color=GREY)
-
-
-def flow(points, main=False, both=False, dashed=False, color=None):
-    color = color or (NAVY if main else GREY)
-    width = 2.6 if main else 1.3
-    marker = "m-main" if main else "m-flow"
-    d = "M" + " L".join(f"{x},{y}" for x, y in points)
-    extra = ' stroke-dasharray="5,4"' if dashed else ""
-    start = f' marker-start="url(#{marker}-s)"' if both else ""
-    out.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{width}"{extra}'
-               f' marker-end="url(#{marker})"{start}/>')
-
-
-
-W, H = 1300, 900
-out.append(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-           'font-family="Arial, Helvetica, sans-serif">')
-out.append('<defs>'
-           f'<marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="{NAVY}"/></marker>'
-           f'<marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{NAVY}"/></marker>'
-           f'<marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="{GREY}"/></marker>'
-           f'<marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="{GREY}"/></marker>'
-           '</defs>')
-out.append(f'<rect width="{W}" height="{H}" fill="#FFFFFF"/>')
-t(W / 2, 30, "Agentic Security Fleet: Architecture (Level 0 Data Flow Diagram)", 19, "bold", NAVY)
-
-
-def boundary(x, y, w, h, label, lx, ly, sub=""):
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="#FAFBFD" stroke="{NAVY}" '
-               f'stroke-width="1.4" stroke-dasharray="8,5"/>')
-    t(lx, ly, label, 12, "bold", NAVY, anchor="start")
-    if sub:
-        t(lx, ly + 15, sub, 9.5, color=GREY, anchor="start")
+f = Figure(W, H, "Agentic Security Fleet: Architecture (Level 0 Data Flow Diagram)")
+out = f.out
+t, entity, process, store, flow, boundary = f.t, f.entity, f.process, f.store, f.flow, f.boundary
 
 
 boundary(40, 165, 960, 395, "Orchestrator (Ubuntu 24.04 or 22.04)", 54, 185)
@@ -185,5 +119,4 @@ t(40, 870, "Orchestrator ports accept connections from the fleet networks only (
 t(40, 885, "Not shown: the pentest agent (Kali, OpenClaw), a standalone host whose authorized activity becomes SIEM telemetry. "
           "Detail: the SIEM AI analyst pipeline (1.0), node investigation loop (8.0) and remediation diagrams.", 9, color=GREY, anchor="start", italic=True)
 
-out.append("</svg>")
-open(sys.argv[1], "w").write("\n".join(out))
+f.save(sys.argv[1])

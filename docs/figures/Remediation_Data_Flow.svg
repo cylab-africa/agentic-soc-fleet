@@ -1,194 +1,197 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 915" width="1300" height="915" font-family="Arial, Helvetica, sans-serif">
-<defs><marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker><marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker></defs>
-<rect width="1300" height="915" fill="#FFFFFF"/>
-<text x="650.0" y="30" font-size="19" font-weight="bold" fill="#1F3864" text-anchor="middle">Remediation: From an Analyst's Request to the Host (Level 1 Data Flow Diagram)</text>
-<rect x="320" y="140" width="960" height="365" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
-<text x="334" y="160" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Orchestrator</text>
-<rect x="320" y="545" width="960" height="290" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
-<text x="334" y="565" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Security node (Linux, macOS, Windows)</text>
-<rect x="35" y="180" width="230" height="92" fill="#BFBFBF"/>
-<rect x="30" y="175" width="230" height="92" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="145.0" y="206.25" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Analyst</text>
-<text x="145.0" y="222.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">remediator role (agentic-fleet-remediator;</text>
-<text x="145.0" y="234.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Elastic superusers hold it), signed in</text>
-<text x="145.0" y="247.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">to the SIEM AI Assistant</text>
-<rect x="345" y="57" width="230" height="62" fill="#BFBFBF"/>
-<rect x="340" y="52" width="230" height="62" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="455.0" y="74.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Elastic Security</text>
-<text x="455.0" y="90.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">application privilege</text>
-<text x="455.0" y="103.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">agentic-fleet:remediate</text>
-<rect x="345" y="595" width="250" height="92" fill="#BFBFBF"/>
-<rect x="340" y="590" width="250" height="92" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="465.0" y="621.25" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Host operating system</text>
-<text x="465.0" y="637.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">firewall, hosts file, processes,</text>
-<text x="465.0" y="649.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">services, accounts, keys, tasks,</text>
-<text x="465.0" y="662.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">autoruns, files, audit policy</text>
-<rect x="340" y="175" width="210" height="130" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="340" y1="197" x2="550" y2="197" stroke="#1F3864" stroke-width="1.4"/>
-<text x="445.0" y="191.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">1.0</text>
-<text x="445.0" y="231.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Request</text>
-<text x="445.0" y="248.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">SIEM AI Assistant, Remediate page:</text>
-<text x="445.0" y="260.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">action, arguments and a reason;</text>
-<text x="445.0" y="273.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">previews the commands, then</text>
-<text x="445.0" y="285.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">writes the request file</text>
-<rect x="610" y="175" width="210" height="130" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="610" y1="197" x2="820" y2="197" stroke="#1F3864" stroke-width="1.4"/>
-<text x="715.0" y="191.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">2.0</text>
-<text x="715.0" y="231.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Mint approval</text>
-<text x="715.0" y="248.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">agentic-fleet-remediate-mint: root,</text>
-<text x="715.0" y="260.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">no network; checks policy and</text>
-<text x="715.0" y="273.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">argument types, adds protected</text>
-<text x="715.0" y="285.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">endpoints; signs one approval</text>
-<rect x="880" y="175" width="190" height="130" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="880" y1="197" x2="1070" y2="197" stroke="#1F3864" stroke-width="1.4"/>
-<text x="975.0" y="191.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.0</text>
-<text x="975.0" y="231.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Enqueue</text>
-<text x="975.0" y="248.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">agentic-fleet-remediate-enqueue:</text>
-<text x="975.0" y="260.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">service account; checks the</text>
-<text x="975.0" y="273.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">node is enrolled under that</text>
-<text x="975.0" y="285.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">name; queues the request</text>
-<rect x="1100" y="300" width="165" height="120" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="1100" y1="322" x2="1265" y2="322" stroke="#1F3864" stroke-width="1.4"/>
-<text x="1182.5" y="316.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">4.0</text>
-<text x="1182.5" y="351.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Poll server</text>
-<text x="1182.5" y="368.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">TCP 8773, mutual TLS:</text>
-<text x="1182.5" y="380.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">hands the request to the</text>
-<text x="1182.5" y="393.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">node on its next poll;</text>
-<text x="1182.5" y="405.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">records the result</text>
-<rect x="395" y="360" width="290" height="50" fill="#F2F2F2" stroke="none"/>
-<path d="M685,360 H395 V410 H685" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="429" y1="360" x2="429" y2="410" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="412" y="389.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D1</text>
-<text x="557.0" y="380.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Remediation requests</text>
-<text x="557.0" y="395.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">/var/lib/agentic-fleet/remediation/requests</text>
-<rect x="720" y="360" width="250" height="62" fill="#F2F2F2" stroke="none"/>
-<path d="M970,360 H720 V422 H970" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="754" y1="360" x2="754" y2="422" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="737" y="395.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D2</text>
-<text x="862.0" y="380.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Node keys and policy</text>
-<text x="862.0" y="395.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">exec-keys/ (root only), policy.json,</text>
-<text x="862.0" y="408.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">remediation.env (allowlist)</text>
-<rect x="720" y="440" width="290" height="50" fill="#F2F2F2" stroke="none"/>
-<path d="M1010,440 H720 V490 H1010" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="754" y1="440" x2="754" y2="490" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="737" y="469.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D3</text>
-<text x="882.0" y="460.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Fleet state</text>
-<text x="882.0" y="475.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">fleet.db: remediation queue, results, ledger</text>
-<rect x="1060" y="585" width="205" height="120" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="1060" y1="607" x2="1265" y2="607" stroke="#1F3864" stroke-width="1.4"/>
-<text x="1162.5" y="601.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">5.0</text>
-<text x="1162.5" y="636.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Poll client</text>
-<text x="1162.5" y="653.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">passes the approval to the</text>
-<text x="1162.5" y="665.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">executor; reports the result</text>
-<text x="1162.5" y="678.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">and executor state on the</text>
-<text x="1162.5" y="690.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">next poll</text>
-<rect x="680" y="585" width="270" height="140" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="680" y1="607" x2="950" y2="607" stroke="#1F3864" stroke-width="1.4"/>
-<text x="815.0" y="601.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">6.0</text>
-<text x="815.0" y="639.75" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Remediation executor</text>
-<text x="815.0" y="656.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">root or SYSTEM; checks policy and</text>
-<text x="815.0" y="669.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">approval again, uses it once; refuses</text>
-<text x="815.0" y="681.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">protected objects; records the prior</text>
-<text x="815.0" y="694.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">state first; live only if the</text>
-<text x="815.0" y="706.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">approval says so</text>
-<rect x="640" y="760" width="230" height="50" fill="#F2F2F2" stroke="none"/>
-<path d="M870,760 H640 V810 H870" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="674" y1="760" x2="674" y2="810" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="657" y="789.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D4</text>
-<text x="772.0" y="780.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Node policy and key</text>
-<text x="772.0" y="795.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">policy.json (version 3), key</text>
-<rect x="900" y="760" width="365" height="50" fill="#F2F2F2" stroke="none"/>
-<path d="M1265,760 H900 V810 H1265" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="934" y1="760" x2="934" y2="810" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="917" y="789.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D5</text>
-<text x="1099.5" y="780.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Evidence and quarantine</text>
-<text x="1099.5" y="795.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">evidence/&lt;request ID&gt;: prior state, file copies and hashes</text>
-<rect x="340" y="700" width="280" height="118" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="352" y="718.0" font-size="10.5" font-weight="bold" fill="#262626" text-anchor="start">Containment lockout guard</text>
-<text x="352" y="734" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">A contained host reaches only the orchestrator,</text>
-<text x="352" y="746" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">the allowlist (default Elasticsearch 9200,</text>
-<text x="352" y="758" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">Fleet Server 8220), its model endpoint, DNS</text>
-<text x="352" y="770" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">and DHCP. If it never reached the orchestrator</text>
-<text x="352" y="782" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">in 10 minutes, it releases itself (ledger:</text>
-<text x="352" y="794" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">containment-auto-release).</text>
-<path d="M260,221 L340,221" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)" marker-start="url(#m-main-s)"/>
-<text x="290" y="196" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">(1) request;</text>
-<text x="290" y="208" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">results</text>
-<path d="M455,175 L455,114" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="462" y="130" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">privilege check with the analyst's own key</text>
-<path d="M430,305 L430,360" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="436" y="336" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">(2) request file</text>
-<path d="M650,360 L650,305" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="656" y="336" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">(3) request</text>
-<path d="M790,360 L790,305" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="796" y="336" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">key, policy</text>
-<path d="M820,240 L880,240" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="850" y="222" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">(4) signed</text>
-<text x="850" y="234" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">approval</text>
-<path d="M990,305 L990,440" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="996" y="380" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">(5) queue;</text>
-<text x="996" y="392" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">ledger</text>
-<path d="M1010,465 L1115,465 L1115,420" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="1020" y="485" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">queued requests; results</text>
-<path d="M720,490 L720,500 L372,500 L372,305" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="378" y="470" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">history, results and executor</text>
-<text x="378" y="482" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">state (AI Fleet tab)</text>
-<path d="M1140,420 L1140,585" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="1134" y="521" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">(6) next poll:</text>
-<text x="1134" y="533" font-size="9" font-weight="normal" fill="#262626" text-anchor="end">the approval</text>
-<path d="M1230,585 L1230,420" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="1236" y="521" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">result,</text>
-<text x="1236" y="533" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">executor state</text>
-<path d="M1060,625 L950,625" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="1005" y="607" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">(7) approval,</text>
-<text x="1005" y="619" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">local socket</text>
-<path d="M950,690 L1060,690" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="1005" y="682" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">result</text>
-<path d="M680,636 L590,636" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)" marker-start="url(#m-main-s)"/>
-<text x="635" y="586" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">(8) commands,</text>
-<text x="635" y="598" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">if live; state</text>
-<text x="635" y="610" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">read before</text>
-<text x="635" y="622" font-size="9" font-weight="normal" fill="#262626" text-anchor="middle">and after</text>
-<path d="M755,760 L755,725" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<path d="M900,785 L885,785 L885,725" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="892" y="738" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">prior state; undo reads it</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 995" width="1300" height="995" font-family="Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif" role="img" aria-labelledby="fig-title fig-desc">
+<title id="fig-title">Remediation: From an Analyst's Request to the Host</title>
+<desc id="fig-desc">Remediation: From an Analyst's Request to the Host (Level 1 Data Flow Diagram)</desc>
+<defs><marker id="aBF4520" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#BF4520"/></marker><marker id="a2D3142" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2D3142"/></marker></defs>
+<rect width="1300" height="995" fill="#F5F5F5"/>
+<text x="40" y="44" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="500" letter-spacing="1.5" fill="#4F5D75">LEVEL 1 DATA FLOW DIAGRAM</text>
+<text x="40" y="84" font-family="'Instrument Serif', Georgia, 'Times New Roman', serif" font-size="34" fill="#2D3142">Remediation: From an Analyst's Request to the Host</text>
+<g transform="translate(0,80)">
+<rect x="320" y="140" width="960" height="365" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<rect x="320" y="545" width="960" height="290" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<rect x="30" y="175" width="230" height="92" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="145.0" y="205.5" font-size="13" font-weight="600" fill="#2D3142" text-anchor="middle">Analyst</text>
+<text x="145.0" y="221.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">remediator role (agentic-fleet-remediator;</text>
+<text x="145.0" y="234.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">Elastic superusers hold it), signed in</text>
+<text x="145.0" y="247.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">to the SIEM AI Assistant</text>
+<rect x="340" y="52" width="230" height="62" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="455.0" y="74.0" font-size="13" font-weight="600" fill="#2D3142" text-anchor="middle">Elastic Security</text>
+<text x="455.0" y="90.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">application privilege</text>
+<text x="455.0" y="103.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">agentic-fleet:remediate</text>
+<rect x="340" y="590" width="250" height="92" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="465.0" y="620.5" font-size="13" font-weight="600" fill="#2D3142" text-anchor="middle">Host operating system</text>
+<text x="465.0" y="636.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">firewall, hosts file, processes,</text>
+<text x="465.0" y="649.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">services, accounts, keys, tasks,</text>
+<text x="465.0" y="662.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">autoruns, files, audit policy</text>
+<rect x="340" y="175" width="210" height="130" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="340" y1="197" x2="550" y2="197" stroke="#A7AEBB" stroke-width="1"/>
+<text x="445.0" y="190" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">1.0</text>
+<text x="445.0" y="230.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Request</text>
+<text x="445.0" y="247.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">SIEM AI Assistant, Remediate page:</text>
+<text x="445.0" y="260.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">action, arguments and a reason;</text>
+<text x="445.0" y="273.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">previews the commands, then</text>
+<text x="445.0" y="286.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">writes the request file</text>
+<rect x="610" y="175" width="210" height="130" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="610" y1="197" x2="820" y2="197" stroke="#A7AEBB" stroke-width="1"/>
+<text x="715.0" y="190" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">2.0</text>
+<text x="715.0" y="230.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Mint approval</text>
+<text x="715.0" y="247.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">agentic-fleet-remediate-mint: root,</text>
+<text x="715.0" y="260.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">no network; checks policy and</text>
+<text x="715.0" y="273.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">argument types, adds protected</text>
+<text x="715.0" y="286.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">endpoints; signs one approval</text>
+<rect x="880" y="175" width="190" height="130" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="880" y1="197" x2="1070" y2="197" stroke="#A7AEBB" stroke-width="1"/>
+<text x="975.0" y="190" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">3.0</text>
+<text x="975.0" y="230.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Enqueue</text>
+<text x="975.0" y="247.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">agentic-fleet-remediate-enqueue:</text>
+<text x="975.0" y="260.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">service account; checks the</text>
+<text x="975.0" y="273.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">node is enrolled under that</text>
+<text x="975.0" y="286.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">name; queues the request</text>
+<rect x="1100" y="300" width="165" height="120" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="1100" y1="322" x2="1265" y2="322" stroke="#A7AEBB" stroke-width="1"/>
+<text x="1182.5" y="315" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">4.0</text>
+<text x="1182.5" y="350.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Poll server</text>
+<text x="1182.5" y="367.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">TCP 8773, mutual TLS:</text>
+<text x="1182.5" y="380.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">hands the request to the</text>
+<text x="1182.5" y="393.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">node on its next poll;</text>
+<text x="1182.5" y="406.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">records the result</text>
+<rect x="395" y="360" width="290" height="50" fill="#FFFFFF" stroke="none"/>
+<path d="M685,360 H395 V410 H685" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="429" y1="360" x2="429" y2="410" stroke="#A7AEBB" stroke-width="1"/>
+<text x="412" y="389.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D1</text>
+<text x="557.0" y="380.5" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Remediation requests</text>
+<text x="557.0" y="395.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">/var/lib/agentic-fleet/remediation/requests</text>
+<rect x="720" y="360" width="250" height="62" fill="#FFFFFF" stroke="none"/>
+<path d="M970,360 H720 V422 H970" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="754" y1="360" x2="754" y2="422" stroke="#A7AEBB" stroke-width="1"/>
+<text x="737" y="395.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D2</text>
+<text x="862.0" y="380.0" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Node keys and policy</text>
+<text x="862.0" y="395.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">exec-keys/ (root only), policy.json,</text>
+<text x="862.0" y="408.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">remediation.env (allowlist)</text>
+<rect x="720" y="440" width="290" height="50" fill="#FFFFFF" stroke="none"/>
+<path d="M1010,440 H720 V490 H1010" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="754" y1="440" x2="754" y2="490" stroke="#A7AEBB" stroke-width="1"/>
+<text x="737" y="469.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D3</text>
+<text x="882.0" y="460.5" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Fleet state</text>
+<text x="882.0" y="475.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">fleet.db: remediation queue, results, ledger</text>
+<rect x="1060" y="585" width="205" height="120" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="1060" y1="607" x2="1265" y2="607" stroke="#A7AEBB" stroke-width="1"/>
+<text x="1162.5" y="600" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">5.0</text>
+<text x="1162.5" y="635.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Poll client</text>
+<text x="1162.5" y="652.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">passes the approval to the</text>
+<text x="1162.5" y="665.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">executor; reports the result</text>
+<text x="1162.5" y="678.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">and executor state on the</text>
+<text x="1162.5" y="691.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">next poll</text>
+<rect x="680" y="585" width="270" height="140" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="680" y1="607" x2="950" y2="607" stroke="#A7AEBB" stroke-width="1"/>
+<text x="815.0" y="600" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">6.0</text>
+<text x="815.0" y="638.5" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Remediation executor</text>
+<text x="815.0" y="655.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">root or SYSTEM; checks policy and</text>
+<text x="815.0" y="668.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">approval again, uses it once; refuses</text>
+<text x="815.0" y="681.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">protected objects; records the prior</text>
+<text x="815.0" y="694.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">state first; live only if the</text>
+<text x="815.0" y="707.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">approval says so</text>
+<rect x="640" y="760" width="230" height="50" fill="#FFFFFF" stroke="none"/>
+<path d="M870,760 H640 V810 H870" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="674" y1="760" x2="674" y2="810" stroke="#A7AEBB" stroke-width="1"/>
+<text x="657" y="789.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D4</text>
+<text x="772.0" y="780.5" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Node policy and key</text>
+<text x="772.0" y="795.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">policy.json (version 3), key</text>
+<rect x="900" y="760" width="365" height="50" fill="#FFFFFF" stroke="none"/>
+<path d="M1265,760 H900 V810 H1265" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="934" y1="760" x2="934" y2="810" stroke="#A7AEBB" stroke-width="1"/>
+<text x="917" y="789.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D5</text>
+<text x="1099.5" y="780.5" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Evidence and quarantine</text>
+<text x="1099.5" y="795.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">evidence/&lt;request ID&gt;: prior state, file copies and hashes</text>
+<rect x="340" y="700" width="280" height="118" rx="4" fill="none" stroke="#A7AEBB" stroke-width="1"/>
+<text x="352" y="718.0" font-size="10.5" font-weight="600" fill="#2D3142" text-anchor="start">Containment lockout guard</text>
+<text x="352" y="734.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">A contained host reaches only the orchestrator,</text>
+<text x="352" y="746.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">the allowlist (default Elasticsearch 9200,</text>
+<text x="352" y="759.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">Fleet Server 8220), its model endpoint, DNS</text>
+<text x="352" y="771.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">and DHCP. If it never reached the orchestrator</text>
+<text x="352" y="784.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">in 10 minutes, it releases itself (ledger:</text>
+<text x="352" y="796.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">containment-auto-release).</text>
+<path d="M260,221 L340,221" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)" marker-start="url(#aBF4520)"/>
+<text x="290" y="196.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">(1) request;</text>
+<text x="290" y="208.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">results</text>
+<path d="M455,175 L455,114" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<text x="462" y="130.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">privilege check with the analyst's own key</text>
+<path d="M430,305 L430,360" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="436" y="336.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">(2) request file</text>
+<path d="M650,360 L650,305" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="656" y="336.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">(3) request</text>
+<path d="M790,360 L790,305" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="796" y="336.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">key, policy</text>
+<path d="M820,240 L880,240" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="850" y="222.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">(4) signed</text>
+<text x="850" y="234.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">approval</text>
+<path d="M990,305 L990,440" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="996" y="380.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">(5) queue;</text>
+<text x="996" y="392.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">ledger</text>
+<path d="M1010,465 L1107,465 Q1115,465 1115,457 L1115,420" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<text x="1020" y="485.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">queued requests; results</text>
+<path d="M720,490 L720.0,495.0 Q720,500 715.0,500.0 L380,500 Q372,500 372,492 L372,305" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="378" y="470.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">history, results and executor</text>
+<text x="378" y="482.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">state (AI Fleet tab)</text>
+<path d="M1140,420 L1140,585" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="1134" y="521.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="end">(6) next poll:</text>
+<text x="1134" y="533.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="end">the approval</text>
+<path d="M1230,585 L1230,420" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="1236" y="521.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">result,</text>
+<text x="1236" y="533.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">executor state</text>
+<path d="M1060,625 L950,625" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="1005" y="607.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">(7) approval,</text>
+<text x="1005" y="619.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">local socket</text>
+<path d="M950,690 L1060,690" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="1005" y="682.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">result</text>
+<path d="M680,636 L590,636" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)" marker-start="url(#aBF4520)"/>
+<text x="635" y="586.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">(8) commands,</text>
+<text x="635" y="598.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">if live; state</text>
+<text x="635" y="611.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">read before</text>
+<text x="635" y="623.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="middle">and after</text>
+<path d="M755,760 L755,725" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<path d="M900,785 L892.5,785.0 Q885,785 885.0,777.5 L885,725" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<text x="892" y="738.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">prior state; undo reads it</text>
 <rect x="30" y="300" width="270" height="290" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
-<text x="42" y="320.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Actions (node policy version 3)</text>
-<text x="42" y="340.0" font-size="9.5" font-weight="bold" fill="#262626" text-anchor="start">Network</text>
-<text x="52" y="352.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">contain or release the host; block an IP</text>
-<text x="52" y="364.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">address, range or domain</text>
-<text x="42" y="382.5" font-size="9.5" font-weight="bold" fill="#262626" text-anchor="start">Processes and files</text>
-<text x="52" y="395.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">stop a process (identity checked);</text>
-<text x="52" y="407.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">quarantine a file</text>
-<text x="42" y="425.0" font-size="9.5" font-weight="bold" fill="#262626" text-anchor="start">Accounts and access</text>
-<text x="52" y="437.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">disable an account, end sessions,</text>
-<text x="52" y="449.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">remove admin rights, require a new</text>
-<text x="52" y="461.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">password, revoke an SSH key</text>
-<text x="42" y="479.5" font-size="9.5" font-weight="bold" fill="#262626" text-anchor="start">Persistence</text>
-<text x="52" y="492.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">disable a service, task, launch item</text>
-<text x="52" y="504.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">or autorun entry</text>
-<text x="42" y="522.0" font-size="9.5" font-weight="bold" fill="#262626" text-anchor="start">Security controls</text>
-<text x="52" y="534.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">restore a security agent or the</text>
-<text x="52" y="546.5" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">audit policy</text>
-<text x="42" y="566.5" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">Each needs a reason; each change has an</text>
-<text x="42" y="578.5" font-size="9" font-weight="normal" fill="#262626" text-anchor="start">undo, offered as Request undo.</text>
-<rect x="30" y="615" width="270" height="136" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
-<text x="42" y="633.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Legend</text>
-<rect x="42" y="643" width="30" height="12" fill="#E4E4E4" stroke="#595959" stroke-width="1.2"/>
-<text x="80" y="653.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">External entity</text>
-<rect x="42" y="661" width="30" height="12" rx="5" fill="#DEE8F4" stroke="#1F3864" stroke-width="1.6"/>
-<text x="80" y="671.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Process</text>
-<rect x="42" y="679" width="30" height="12" fill="#F2F2F2"/>
-<path d="M72,679 H42 V691 H72" fill="none" stroke="#2E75B6" stroke-width="1.4"/>
-<text x="80" y="689.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data store</text>
-<path d="M42,703 L72,703" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="80" y="707.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Request flow (numbered)</text>
-<path d="M42,721 L72,721" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="80" y="725.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data flow</text>
-<rect x="42" y="733" width="30" height="12" rx="3" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.2" stroke-dasharray="4,3"/>
-<text x="80" y="743.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Host or network</text>
-<text x="30" y="855" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Nothing runs on a host without an approval minted for that exact action: the assistant never holds a node key, and the node's AI investigation loop has no path to the executor.</text>
-<text x="30" y="870" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">The executor checks its own policy and the approval again, uses each approval once and runs fixed commands, never a shell. It refuses protected accounts, services, addresses</text>
-<text x="30" y="885" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">and files whatever the approval, records the prior state before any change, and reports what changed, what was already in place and what failed. Request undo pre-fills the</text>
-<text x="30" y="900" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">inverse action with the request ID; it needs its own reason and approval. Live or dry-run is one fleet-wide setting on the orchestrator (Settings tab), signed into each approval; dry-run results list the commands and current state.</text>
+<text x="42" y="320.0" font-size="11.5" font-weight="600" fill="#2D3142" text-anchor="start">Actions (node policy version 3)</text>
+<text x="42" y="340.0" font-size="9.5" font-weight="600" fill="#2D3142" text-anchor="start">Network</text>
+<text x="52" y="352.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">contain or release the host; block an IP</text>
+<text x="52" y="365.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">address, range or domain</text>
+<text x="42" y="382.5" font-size="9.5" font-weight="600" fill="#2D3142" text-anchor="start">Processes and files</text>
+<text x="52" y="395.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">stop a process (identity checked);</text>
+<text x="52" y="407.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">quarantine a file</text>
+<text x="42" y="425.0" font-size="9.5" font-weight="600" fill="#2D3142" text-anchor="start">Accounts and access</text>
+<text x="52" y="437.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">disable an account, end sessions,</text>
+<text x="52" y="450.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">remove admin rights, require a new</text>
+<text x="52" y="462.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">password, revoke an SSH key</text>
+<text x="42" y="479.5" font-size="9.5" font-weight="600" fill="#2D3142" text-anchor="start">Persistence</text>
+<text x="52" y="492.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">disable a service, task, launch item</text>
+<text x="52" y="504.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">or autorun entry</text>
+<text x="42" y="522.0" font-size="9.5" font-weight="600" fill="#2D3142" text-anchor="start">Security controls</text>
+<text x="52" y="534.5" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">restore a security agent or the</text>
+<text x="52" y="547.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">audit policy</text>
+<text x="42" y="566.5" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">Each needs a reason; each change has an</text>
+<text x="42" y="579.0" font-size="9" font-weight="normal" fill="#2D3142" text-anchor="start">undo, offered as Request undo.</text>
+<rect x="30" y="615" width="270" height="136" rx="4" fill="#FFFFFF" stroke="#A7AEBB" stroke-width="1"/>
+<text x="42" y="633" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="500" letter-spacing="1.4" fill="#4F5D75">LEGEND</text>
+<rect x="42" y="643" width="30" height="12" rx="1" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="80" y="653.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">External entity</text>
+<rect x="42" y="661" width="30" height="12" rx="3" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="80" y="671.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Process</text>
+<path d="M72,679 H42 V691 H72" fill="none" stroke="#2D3142" stroke-width="1"/>
+<text x="80" y="689.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Data store</text>
+<path d="M42,703 L72,703" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="80" y="707.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Request flow (numbered)</text>
+<path d="M42,721 L72,721" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="80" y="725.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Data flow</text>
+<rect x="42" y="733" width="30" height="12" rx="3" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="80" y="743.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Host or network</text>
+<text x="30" y="855.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">Nothing runs on a host without an approval minted for that exact action: the assistant never holds a node key, and the node's AI investigation loop has no path to the executor.</text>
+<text x="30" y="870.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">The executor checks its own policy and the approval again, uses each approval once and runs fixed commands, never a shell. It refuses protected accounts, services, addresses</text>
+<text x="30" y="885.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">and files whatever the approval, records the prior state before any change, and reports what changed, what was already in place and what failed. Request undo pre-fills the</text>
+<text x="30" y="900.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">inverse action with the request ID; it needs its own reason and approval. Live or dry-run is one fleet-wide setting on the orchestrator (Settings tab), signed into each approval; dry-run results list the commands and current state.</text>
+<rect x="328" y="147" width="106" height="18" fill="#F5F5F5"/>
+<text x="334" y="160" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" letter-spacing="1.4" fill="#4F5D75">ORCHESTRATOR</text>
+<rect x="328" y="552" width="301" height="18" fill="#F5F5F5"/>
+<text x="334" y="565" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" letter-spacing="1.4" fill="#4F5D75">SECURITY NODE (LINUX, MACOS, WINDOWS)</text>
+</g>
 </svg>

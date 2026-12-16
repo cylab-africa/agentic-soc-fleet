@@ -274,6 +274,9 @@ releases it.
 
 ### How a request is approved
 
+
+![Remediation approval sequence. The analyst requests an action with its arguments and a reason in the SIEM AI Assistant, which checks the remediate privilege with the analyst's own key and writes a request file. The minting service, running as root with no network, checks the policy and the argument types, signs the fleet's live or dry-run mode into the request and mints a single-use approval with the node's key. The enqueue service checks that the node is enrolled under that host name and queues the request in the fleet state. On its next poll the node's poll client receives the request and the approval and hands them to the local executor, which checks the policy again, checks that the approval is bound to this exact request and uses it once, refuses protected objects, records the prior state and runs fixed commands only if live. The result returns on the next poll, is recorded in the ledger and shows on the AI Fleet tab. Request undo sends the inverse action along the same path with its own reason and approval.](figures/Remediation_Approval_Sequence.png)
+
 The assistant runs as the service account and never holds a node key. It
 writes the request to `/var/lib/agentic-fleet/remediation/requests/`. Then:
 
@@ -338,6 +341,9 @@ The minting service signs the mode into each approval, so a request keeps the
 mode it was approved with, and nothing between the orchestrator and the node
 can change it. An analyst can also tick **Dry run only** on a single request
 while the fleet is live, for example to see what an action would do first.
+
+
+![Whether an approved remediation runs live or dry-run. On the orchestrator, when the request is approved: if remediation is turned off, the request is refused and nothing is signed or delivered. If the fleet's execution setting is dry-run, or the analyst ticked Dry run only on the request, the minting service signs dry-run into the approval; otherwise it signs live. Nothing between the orchestrator and the node can change the signed mode. On the node: if the host is pinned to dry-run (--exec-dry-run, or -ExecDryRun on Windows), or the approval was signed dry-run, the executor checks and describes the action, the commands and the host's current state, and changes nothing. Only an approval signed live on a host that is not pinned runs the fixed commands, recording the prior state for undo.](figures/Remediation_Live_or_Dry_Run.png)
 
 Every node follows the orchestrator by default; nothing has to be set on each
 host. A host can opt out:

@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 832" width="1280" height="832" role="img" aria-labelledby="fig-title fig-desc">
+<title id="fig-title">Component responsibilities and information flow</title>
+<desc id="fig-desc">Component responsibilities and information flow. Defensive half: the orchestrator reads new alerts from the alert source (1), sends an objective and ID to the security node (2), receives findings (3), and a human operator reviews and authorizes (4); the node's local evidence stays on the host. Offensive half: the pentest node runs scoped activity against an authorized target (5) and logs its actions in the engagement record (6); that activity becomes telemetry in the alert source (7); what actually fired and what was done are compared in the coverage measurement (8).</desc>
+<style>
+.eyebrow { font: 500 11px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .14em; fill: #4F5D75; }
+.title { font: 400 34px 'Instrument Serif', Georgia, 'Times New Roman', serif; fill: #2D3142; }
+.lede { font: 400 14px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.nt { font: 600 15px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #2D3142; }
+.ns { font: 400 12px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.tag { font: 500 9.5px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .1em; fill: #4F5D75; }
+.lbl { font: 500 10px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .08em; fill: #2D3142; }
+.blbl { font: 500 10.5px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .14em; fill: #4F5D75; }
+.foot { font: 400 12px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.num { font: 600 10px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; fill: #F5F5F5; }
+.big { font: 400 30px 'Instrument Serif', Georgia, 'Times New Roman', serif; fill: #2D3142; }
+</style>
+<defs><marker id="a-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2D3142"/></marker><marker id="a-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#4F5D75"/></marker><marker id="a-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#BF4520"/></marker><marker id="a-link" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2E5AA8"/></marker></defs>
+<rect width="1280" height="832" fill="#F5F5F5"/>
+<text x="48" y="52" class="eyebrow" text-anchor="start">RESPONSIBILITIES</text>
+<text x="48" y="92" class="title" text-anchor="start">Component responsibilities and information flow</text>
+<text x="48" y="120" class="lede" text-anchor="start">Boxes are responsibilities, not processes. Arrows are information, not protocols.</text>
+<rect x="64" y="148" width="1152" height="292" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="80" y="172" class="blbl" text-anchor="start">DEFENSIVE HALF</text>
+<rect x="104" y="196" width="272" height="96" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="240.0" y="231.5" class="nt" text-anchor="middle">Alert source</text>
+<text x="240.0" y="250.5" class="ns" text-anchor="middle">produces security alerts</text>
+<text x="240.0" y="266.5" class="ns" text-anchor="middle">(read-only to you)</text>
+<rect x="504" y="196" width="272" height="96" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="640.0" y="231.5" class="nt" text-anchor="middle">Orchestrator</text>
+<text x="640.0" y="250.5" class="ns" text-anchor="middle">decides what to investigate;</text>
+<text x="640.0" y="266.5" class="ns" text-anchor="middle">holds no host credentials</text>
+<rect x="904" y="196" width="272" height="96" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="1040.0" y="231.5" class="nt" text-anchor="middle">Security node</text>
+<text x="1040.0" y="250.5" class="ns" text-anchor="middle">investigates locally</text>
+<text x="1040.0" y="266.5" class="ns" text-anchor="middle">on the monitored host</text>
+<rect x="504" y="340" width="272" height="72" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="640.0" y="371.5" class="nt" text-anchor="middle">Human operator</text>
+<text x="640.0" y="390.5" class="ns" text-anchor="middle">reviews and authorizes</text>
+<rect x="904" y="340" width="272" height="72" fill="#FFFFFF"/>
+<path d="M904,340 H1176 M904,412 H1176" stroke="#2D3142" stroke-width="1"/>
+<text x="1040.0" y="371.5" class="nt" text-anchor="middle">Local evidence</text>
+<text x="1040.0" y="390.5" class="ns" text-anchor="middle">stays on this host</text>
+<path d="M376,244 L504,244" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<circle cx="440" cy="244" r="10" fill="#2D3142"/>
+<text x="440" y="247.5" class="num" text-anchor="middle">1</text>
+<rect x="400.0" y="213" width="80.0" height="16" fill="#F5F5F5"/>
+<text x="440" y="225.5" class="lbl" text-anchor="middle" style="fill:#2D3142">NEW ALERTS</text>
+<path d="M776,228 L904,228" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<circle cx="840" cy="228" r="10" fill="#2D3142"/>
+<text x="840" y="231.5" class="num" text-anchor="middle">2</text>
+<rect x="786.0" y="199" width="108.0" height="16" fill="#F5F5F5"/>
+<text x="840" y="211.5" class="lbl" text-anchor="middle" style="fill:#2D3142">OBJECTIVE + ID</text>
+<path d="M904,264 L776,264" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<circle cx="840" cy="264" r="10" fill="#2D3142"/>
+<text x="840" y="267.5" class="num" text-anchor="middle">3</text>
+<rect x="807.0" y="275" width="66.0" height="16" fill="#F5F5F5"/>
+<text x="840" y="287.5" class="lbl" text-anchor="middle" style="fill:#2D3142">FINDINGS</text>
+<path d="M640,292 L640,340" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<circle cx="664" cy="316" r="10" fill="#2D3142"/>
+<text x="664" y="319.5" class="num" text-anchor="middle">4</text>
+<path d="M1040,292 L1040,340" fill="none" stroke="#4F5D75" stroke-width="1" marker-end="url(#a-muted)"/>
+<rect x="1058.5" y="307" width="115.0" height="16" fill="#F5F5F5"/>
+<text x="1116" y="319.5" class="lbl" text-anchor="middle" style="fill:#4F5D75">KEPT · NOT SENT</text>
+<rect x="64" y="496" width="1152" height="172" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="80" y="520" class="blbl" text-anchor="start">OFFENSIVE HALF</text>
+<rect x="104" y="548" width="272" height="96" rx="6" fill="#FFFFFF" stroke="#BF4520" stroke-width="1"/>
+<text x="240.0" y="583.5" class="nt" text-anchor="middle">Pentest node</text>
+<text x="240.0" y="602.5" class="ns" text-anchor="middle">phased engagement;</text>
+<text x="240.0" y="618.5" class="ns" text-anchor="middle">no default target</text>
+<rect x="504" y="548" width="272" height="96" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="640.0" y="583.5" class="nt" text-anchor="middle">Authorized target</text>
+<text x="640.0" y="602.5" class="ns" text-anchor="middle">named in the written scope</text>
+<text x="640.0" y="618.5" class="ns" text-anchor="middle">and nowhere else</text>
+<rect x="904" y="548" width="272" height="96" fill="#FFFFFF"/>
+<path d="M904,548 H1176 M904,644 H1176" stroke="#2D3142" stroke-width="1"/>
+<text x="1040.0" y="583.5" class="nt" text-anchor="middle">Engagement record</text>
+<text x="1040.0" y="602.5" class="ns" text-anchor="middle">what was done, when,</text>
+<text x="1040.0" y="618.5" class="ns" text-anchor="middle">with what result</text>
+<path d="M376,596 L504,596" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<circle cx="440" cy="596" r="10" fill="#BF4520"/>
+<text x="440" y="599.5" class="num" text-anchor="middle">5</text>
+<rect x="382.5" y="565" width="115.0" height="16" fill="#F5F5F5"/>
+<text x="440" y="577.5" class="lbl" text-anchor="middle" style="fill:#BF4520">SCOPED ACTIVITY</text>
+<path d="M776,596 L904,596" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<circle cx="840" cy="596" r="10" fill="#BF4520"/>
+<text x="840" y="599.5" class="num" text-anchor="middle">6</text>
+<rect x="786.0" y="565" width="108.0" height="16" fill="#F5F5F5"/>
+<text x="840" y="577.5" class="lbl" text-anchor="middle" style="fill:#BF4520">LOGGED ACTIONS</text>
+<path d="M640,548 L640,476 Q640,468 632,468 L248,468 Q240,468 240,460 L240,292" fill="none" stroke="#4F5D75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#a-muted)"/>
+<circle cx="440" cy="468" r="10" fill="#4F5D75"/>
+<text x="440" y="471.5" class="num" text-anchor="middle">7</text>
+<rect x="344.0" y="439" width="192.0" height="16" fill="#F5F5F5"/>
+<text x="440" y="451.5" class="lbl" text-anchor="middle" style="fill:#4F5D75">ACTIVITY BECOMES TELEMETRY</text>
+<rect x="504" y="700" width="272" height="56" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="640.0" y="733.5" class="nt" text-anchor="middle">Coverage measurement</text>
+<path d="M104,244 L48,244 Q40,244 40,252 L40,720 Q40,728 48,728 L504,728" fill="none" stroke="#2E5AA8" stroke-width="1" marker-end="url(#a-link)"/>
+<circle cx="440" cy="728" r="10" fill="#2E5AA8"/>
+<text x="440" y="731.5" class="num" text-anchor="middle">8</text>
+<rect x="200.5" y="719" width="143.0" height="16" fill="#F5F5F5"/>
+<text x="272" y="731.5" class="lbl" text-anchor="middle" style="fill:#2E5AA8">WHAT ACTUALLY FIRED</text>
+<path d="M1176,596 L1232,596 Q1240,596 1240,604 L1240,720 Q1240,728 1232,728 L776,728" fill="none" stroke="#2E5AA8" stroke-width="1" marker-end="url(#a-link)"/>
+<rect x="964.5" y="719" width="87.0" height="16" fill="#F5F5F5"/>
+<text x="1008" y="731.5" class="lbl" text-anchor="middle" style="fill:#2E5AA8">WHAT WE DID</text>
+<path d="M48,800 L72,800" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<text x="80" y="804" class="ns" text-anchor="start">Defensive flow</text>
+<path d="M188.0,800 L212.0,800" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<text x="220.0" y="804" class="ns" text-anchor="start">Offensive flow</text>
+<path d="M328.0,800 L352.0,800" fill="none" stroke="#4F5D75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#a-muted)"/>
+<text x="360.0" y="804" class="ns" text-anchor="start">Telemetry from activity</text>
+<path d="M522.0,800 L546.0,800" fill="none" stroke="#2E5AA8" stroke-width="1" marker-end="url(#a-link)"/>
+<text x="554.0" y="804" class="ns" text-anchor="start">Measurement</text>
+<rect x="644.0" y="794" width="24" height="12" rx="1" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="676.0" y="804" class="ns" text-anchor="start">Outside party</text>
+<path d="M778.0,794 H802.0 M778.0,806 H802.0" stroke="#2D3142" stroke-width="1"/>
+<text x="810.0" y="804" class="ns" text-anchor="start">Record</text>
+</svg>

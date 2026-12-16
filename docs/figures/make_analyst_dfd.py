@@ -6,7 +6,7 @@ Render: chrome --headless --window-size=1300,900 --force-device-scale-factor=3 \
         --screenshot=SIEM_AI_Analyst_Data_Flow.png out.svg"""
 import sys
 
-from dfd_style import GREY, Figure
+from dfd_style import GREY, LINK, Figure
 
 f = Figure(1300, 900, "SIEM AI Analyst Pipeline (Level 1 Data Flow Diagram of 1.0)")
 
@@ -92,14 +92,14 @@ f.t(1173, 152, "cases to review; closes", 9, anchor="start")
 f.flow([(1040, 112), (1000, 112), (1000, 300)], dashed=True)
 f.t(992, 170, "Run analysis:\n--report,\n--now,\n--open-case", 9, anchor="end")
 # memory
-f.flow([(320, 435), (320, 735), (440, 735)], both=True, color="#C55A11")
+f.flow([(320, 435), (320, 735), (440, 735)], both=True, color=LINK)
 # reputation lookups (optional)
 f.flow([(260, 592), (275, 592), (275, 418), (290, 418)], both=True)
 f.t(268, 545, "IP and hash\nlookups", 9, anchor="end")
-f.flow([(950, 435), (950, 735), (700, 735)], both=True, color="#C55A11")
-f.t(328, 725, "read context, write entry", 9, anchor="start", color="#C55A11")
-f.t(942, 725, "read context, write entry", 9, anchor="end", color="#C55A11")
-f.flow([(570, 780), (570, 815)], both=True, color="#C55A11")
+f.flow([(950, 435), (950, 735), (700, 735)], both=True, color=LINK)
+f.t(328, 725, "read context, write entry", 9, anchor="start", color=LINK)
+f.t(942, 725, "read context, write entry", 9, anchor="end", color=LINK)
+f.flow([(570, 780), (570, 815)], both=True, color=LINK)
 
 f.legend(1040, 690, w=230, items=("entity", "process", "store", "main", "flow", "model"),
          main_label="Main incident flow", model_label="On demand (analyst)")

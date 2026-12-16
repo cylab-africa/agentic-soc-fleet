@@ -3,75 +3,16 @@ Style follows the SIEM AI Analyst Pipeline diagram.
 
 Usage: python3 make_node_loop_dfd.py out.svg   (render to PNG with a browser)"""
 import sys
-from xml.sax.saxutils import escape
 
 W, H = 1300, 900
-NAVY, BLUE, GREY, DARK = "#1F3864", "#2E75B6", "#595959", "#262626"
-P_FILL, E_FILL, D_FILL = "#DEE8F4", "#E4E4E4", "#F2F2F2"
-out = []
 
 
-def t(x, y, s, size=10.5, weight="normal", color=DARK, anchor="middle", italic=False):
-    lines = s.split("\n")
-    for i, line in enumerate(lines):
-        out.append(f'<text x="{x}" y="{y + i * (size + 3)}" font-size="{size}" font-weight="{weight}" '
-                   f'fill="{color}" text-anchor="{anchor}"{" font-style=\"italic\"" if italic else ""}>'
-                   f'{escape(line)}</text>')
+from dfd_style import BLUE, DARK, D_FILL, E_FILL, GREY, NAVY, P_FILL, Figure
 
+f = Figure(W, H, "Security Node Investigation Loop: Level 1 Data Flow Diagram")
+out = f.out
+t, entity, process, store, flow = f.t, f.entity, f.process, f.store, f.flow
 
-def entity(x, y, w, h, title, sub=""):
-    out.append(f'<rect x="{x + 5}" y="{y + 5}" width="{w}" height="{h}" fill="#BFBFBF"/>')
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{E_FILL}" stroke="{GREY}" stroke-width="1.6"/>')
-    t(x + w / 2, y + (h / 2 - 2 if sub else h / 2 + 5), title, 13, "bold")
-    if sub:
-        t(x + w / 2, y + h / 2 + 15, sub, 9.5, color=GREY)
-
-
-def process(x, y, w, h, num, title, sub=""):
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="{P_FILL}" stroke="{NAVY}" stroke-width="2.2"/>')
-    out.append(f'<line x1="{x}" y1="{y + 22}" x2="{x + w}" y2="{y + 22}" stroke="{NAVY}" stroke-width="1.4"/>')
-    t(x + w / 2, y + 16, num, 11.5, "bold", NAVY)
-    if not sub:
-        t(x + w / 2, y + 22 + (h - 22) / 2 + 5, title, 14, "bold")
-        return
-    # The subtitle sits above the bottom edge whatever its number of lines
-    first = y + h - 12 - sub.count("\n") * 12.5
-    t(x + w / 2, first - 20, title, 14, "bold")
-    t(x + w / 2, first, sub, 9.5, color=GREY)
-
-
-def store(x, y, w, h, sid, title, sub=""):
-    out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{D_FILL}" stroke="none"/>')
-    out.append(f'<path d="M{x + w},{y} H{x} V{y + h} H{x + w}" fill="none" stroke="{BLUE}" stroke-width="1.8"/>')
-    out.append(f'<line x1="{x + 34}" y1="{y}" x2="{x + 34}" y2="{y + h}" stroke="{BLUE}" stroke-width="1.2"/>')
-    t(x + 17, y + h / 2 + 4, sid, 11, "bold", BLUE)
-    cx = x + 34 + (w - 34) / 2
-    t(cx, y + (h / 2 - 3 if sub else h / 2 + 5), title, 12.5, "bold")
-    if sub:
-        t(cx, y + h / 2 + 12, sub, 9.5, color=GREY)
-
-
-def flow(points, main=False, both=False, dashed=False, color=None):
-    color = color or (NAVY if main else GREY)
-    width = 2.6 if main else 1.3
-    marker = "m-main" if main else "m-flow"
-    d = "M" + " L".join(f"{x},{y}" for x, y in points)
-    extra = ' stroke-dasharray="5,4"' if dashed else ""
-    start = f' marker-start="url(#{marker}-s)"' if both else ""
-    out.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{width}"{extra}'
-               f' marker-end="url(#{marker})"{start}/>')
-
-
-out.append(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-           'font-family="Arial, Helvetica, sans-serif">')
-out.append('<defs>'
-           f'<marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="{NAVY}"/></marker>'
-           f'<marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{NAVY}"/></marker>'
-           f'<marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="{GREY}"/></marker>'
-           f'<marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="{GREY}"/></marker>'
-           '</defs>')
-out.append(f'<rect width="{W}" height="{H}" fill="#FFFFFF"/>')
-t(W / 2, 30, "Security Node Investigation Loop: Level 1 Data Flow Diagram", 19, "bold", NAVY)
 
 # ---------------------------------------------------------------- shapes
 entity(50, 58, 230, 66, "Orchestrator poll server", "answers polls on TCP 8773 (mutual TLS);\nnever connects to the node")
@@ -217,5 +158,4 @@ for c in cols[1:]:
     out.append(f'<line x1="{c}" y1="{ty}" x2="{c}" y2="{ty + 86}" stroke="#D9D9D9" stroke-width="1"/>')
 t(tx + tw, ty - 6, "Same processes, same file names on every node: one copy in Node.js, one in Windows PowerShell; prompts and control tools come from the shared loop-spec.json", 9, color=GREY, anchor="end", italic=True)
 
-out.append("</svg>")
-open(sys.argv[1], "w").write("\n".join(out))
+f.save(sys.argv[1])

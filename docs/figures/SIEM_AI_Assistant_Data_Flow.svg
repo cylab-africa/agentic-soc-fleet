@@ -1,147 +1,149 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 870" width="1300" height="870" font-family="Arial, Helvetica, sans-serif">
-<defs><marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker><marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker></defs>
-<rect width="1300" height="870" fill="#FFFFFF"/>
-<text x="650.0" y="30" font-size="19" font-weight="bold" fill="#1F3864" text-anchor="middle">SIEM AI Assistant (Level 1 Data Flow Diagram of 3.0)</text>
-<rect x="290" y="140" width="810" height="650" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
-<text x="304" y="772" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Orchestrator: SIEM AI Assistant (3.0)</text>
-<rect x="335" y="55" width="640" height="64" fill="#BFBFBF"/>
-<rect x="330" y="50" width="640" height="64" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="650.0" y="79.75" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Elastic Security</text>
-<text x="650.0" y="95.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Elasticsearch and Kibana: alerts, triage and investigation reports, AI cases</text>
-<rect x="1125" y="210" width="160" height="80" fill="#BFBFBF"/>
-<rect x="1120" y="205" width="160" height="80" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="1200.0" y="236.5" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Model endpoint</text>
-<text x="1200.0" y="252.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">the investigator's</text>
-<text x="1200.0" y="265.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">model</text>
-<rect x="45" y="220" width="210" height="80" fill="#BFBFBF"/>
-<rect x="40" y="215" width="210" height="80" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="145.0" y="240.25" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Analyst</text>
-<text x="145.0" y="256.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">browser, from the analyst subnet;</text>
-<text x="145.0" y="268.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">signs in with an Elastic password</text>
-<text x="145.0" y="281.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">and an authenticator app code</text>
-<rect x="330" y="190" width="230" height="170" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="330" y1="212" x2="560" y2="212" stroke="#1F3864" stroke-width="1.4"/>
-<text x="445.0" y="206.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.1</text>
-<text x="445.0" y="253.5" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Web backend</text>
-<text x="445.0" y="270.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">soc_assistant.py, TCP 8443:</text>
-<text x="445.0" y="283.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">checks the two-factor code;</text>
-<text x="445.0" y="295.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">grants an API key on the</text>
-<text x="445.0" y="308.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">analyst's behalf, held in</text>
-<text x="445.0" y="320.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">memory only; every SIEM</text>
-<text x="445.0" y="333.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">call uses it</text>
-<rect x="660" y="190" width="260" height="110" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="660" y1="212" x2="920" y2="212" stroke="#1F3864" stroke-width="1.4"/>
-<text x="790.0" y="206.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.2</text>
-<text x="790.0" y="242.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Chat worker</text>
-<text x="790.0" y="259.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">chat_worker.py, one process per</text>
-<text x="790.0" y="271.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">question; the analyst's key on</text>
-<text x="790.0" y="284.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">stdin; read-only query tools</text>
-<rect x="660" y="335" width="260" height="120" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="660" y1="357" x2="920" y2="357" stroke="#1F3864" stroke-width="1.4"/>
-<text x="790.0" y="351.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.3</text>
-<text x="790.0" y="386.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Run service</text>
-<text x="790.0" y="403.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">siem-ai-run, the investigator's</text>
-<text x="790.0" y="415.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">account: correlate.py, investigate.py</text>
-<text x="790.0" y="428.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">(Run analysis, Investigate this report,</text>
-<text x="790.0" y="440.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Investigate now, Open case)</text>
-<rect x="660" y="480" width="260" height="110" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="660" y1="502" x2="920" y2="502" stroke="#1F3864" stroke-width="1.4"/>
-<text x="790.0" y="496.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.4</text>
-<text x="790.0" y="532.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Settings service</text>
-<text x="790.0" y="549.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">siem-ai-settings, the investigator's</text>
-<text x="790.0" y="561.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">account: reads and changes its</text>
-<text x="790.0" y="574.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">.env and the analyst notes</text>
-<rect x="660" y="620" width="260" height="110" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<line x1="660" y1="642" x2="920" y2="642" stroke="#1F3864" stroke-width="1.4"/>
-<text x="790.0" y="636.0" font-size="11.5" font-weight="bold" fill="#1F3864" text-anchor="middle">3.5</text>
-<text x="790.0" y="672.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Directive and remediation</text>
-<text x="790.0" y="689.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">operator-directive.js queues directives;</text>
-<text x="790.0" y="701.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">remediate-mint.js (root, no network) mints</text>
-<text x="790.0" y="714.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">single-use remediation approvals; ledger</text>
-<rect x="330" y="410" width="230" height="56" fill="#F2F2F2" stroke="none"/>
-<path d="M560,410 H330 V466 H560" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="364" y1="410" x2="364" y2="466" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="347" y="442.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D3</text>
-<text x="462.0" y="433.75" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Report spool</text>
-<text x="462.0" y="448.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">node reports (read-only)</text>
-<rect x="330" y="490" width="230" height="62" fill="#F2F2F2" stroke="none"/>
-<path d="M560,490 H330 V552 H560" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="364" y1="490" x2="364" y2="552" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="347" y="525.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D6</text>
-<text x="462.0" y="510.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Investigator memory</text>
-<text x="462.0" y="525.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">memory files, analyst</text>
-<text x="462.0" y="538.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">decisions (read-only)</text>
-<rect x="330" y="575" width="230" height="62" fill="#F2F2F2" stroke="none"/>
-<path d="M560,575 H330 V637 H560" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="364" y1="575" x2="364" y2="637" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="347" y="610.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D8</text>
-<text x="462.0" y="595.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Two-factor store</text>
-<text x="462.0" y="610.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">totp.json: app secrets, on/off</text>
-<text x="462.0" y="623.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">(the assistant's account only)</text>
-<rect x="330" y="660" width="230" height="62" fill="#F2F2F2" stroke="none"/>
-<path d="M560,660 H330 V722 H560" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="364" y1="660" x2="364" y2="722" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="347" y="695.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D1</text>
-<text x="462.0" y="680.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">Fleet state</text>
-<text x="462.0" y="695.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">fleet.db: bindings, queue,</text>
-<text x="462.0" y="708.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">remediation, ledger</text>
-<rect x="940" y="505" width="150" height="62" fill="#F2F2F2" stroke="none"/>
-<path d="M1090,505 H940 V567 H1090" fill="none" stroke="#2E75B6" stroke-width="1.8"/>
-<line x1="974" y1="505" x2="974" y2="567" stroke="#2E75B6" stroke-width="1.2"/>
-<text x="957" y="540.0" font-size="11" font-weight="bold" fill="#2E75B6" text-anchor="middle">D7</text>
-<text x="1032.0" y="525.5" font-size="12.5" font-weight="bold" fill="#262626" text-anchor="middle">.env and notes</text>
-<text x="1032.0" y="540.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">the investigator's</text>
-<text x="1032.0" y="553.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">settings</text>
-<path d="M250,255 L330,255" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)" marker-start="url(#m-main-s)"/>
-<text x="270" y="278.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">HTTPS</text>
-<path d="M395,190 L395,114" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)" marker-start="url(#m-main-s)"/>
-<text x="402" y="162.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">SIEM queries, case</text>
-<text x="402" y="174.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">comments and closes</text>
-<path d="M560,240 L660,240" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="610" y="220.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">question and</text>
-<text x="610" y="232.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">the analyst's key</text>
-<path d="M735,190 L735,114" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)" marker-start="url(#m-main-s)"/>
-<text x="742" y="162.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">read-only</text>
-<text x="742" y="174.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">queries</text>
-<path d="M920,245 L1120,245" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="1020" y="237.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">chat</text>
-<path d="M560,280 L615,280 L615,390 L660,390" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="638" y="370.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">run</text>
-<text x="638" y="382.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">request</text>
-<path d="M560,300 L595,300 L595,535 L660,535" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="628" y="514.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">settings,</text>
-<text x="628" y="526.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">notes</text>
-<path d="M560,320 L575,320 L575,675 L660,675" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="618" y="655.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">directive,</text>
-<text x="618" y="667.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">remediation</text>
-<path d="M920,360 L950,360 L950,114" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="957" y="300.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">the investigator's</text>
-<text x="957" y="312.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">key: alerts,</text>
-<text x="957" y="325.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="start">reports, cases</text>
-<path d="M920,420 L1200,420 L1200,285" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="1150" y="412.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">investigations</text>
-<path d="M920,535 L940,535" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<path d="M660,700 L560,700" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<path d="M330,438 L312,438 L312,335 L330,335" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<path d="M330,521 L312,521 L312,335 L330,335" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<path d="M330,606 L312,606 L312,335 L330,335" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<path d="M330,691 L312,691 L312,335 L330,335" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<rect x="40" y="335" width="210" height="136" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
-<text x="52" y="353.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Legend</text>
-<rect x="52" y="363" width="30" height="12" fill="#E4E4E4" stroke="#595959" stroke-width="1.2"/>
-<text x="90" y="373.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">External entity</text>
-<rect x="52" y="381" width="30" height="12" rx="5" fill="#DEE8F4" stroke="#1F3864" stroke-width="1.6"/>
-<text x="90" y="391.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Process</text>
-<rect x="52" y="399" width="30" height="12" fill="#F2F2F2"/>
-<path d="M82,399 H52 V411 H82" fill="none" stroke="#2E75B6" stroke-width="1.4"/>
-<text x="90" y="409.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data store</text>
-<path d="M52,423 L82,423" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="90" y="427.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Analyst's session or key</text>
-<path d="M52,441 L82,441" fill="none" stroke="#595959" stroke-width="1.3" marker-end="url(#m-flow)"/>
-<text x="90" y="445.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Data flow</text>
-<path d="M52,459 L82,459" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="90" y="463.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Model calls</text>
-<text x="40" y="815" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Sign-in takes the Elastic password and, unless an administrator turned two-factor sign-in off (Settings tab), a code from an authenticator app; analysts without one set it up at sign-in.</text>
-<text x="40" y="830" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Every analyst write is previewed first. Case comments and closes use the analyst's own Elastic key; runs, settings, analyst notes, directives and remediation requests go through request files or tools.</text>
-<text x="40" y="845" font-size="9" font-weight="normal" fill="#595959" text-anchor="start" font-style="italic">Remediation needs the remediator role (superusers hold it); see the remediation diagram. The backend's own credential can only grant API keys and reads no data.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 950" width="1300" height="950" font-family="Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif" role="img" aria-labelledby="fig-title fig-desc">
+<title id="fig-title">SIEM AI Assistant</title>
+<desc id="fig-desc">SIEM AI Assistant (Level 1 Data Flow Diagram of 3.0)</desc>
+<defs><marker id="aBF4520" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#BF4520"/></marker><marker id="a2D3142" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2D3142"/></marker></defs>
+<rect width="1300" height="950" fill="#F5F5F5"/>
+<text x="40" y="44" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="500" letter-spacing="1.5" fill="#4F5D75">LEVEL 1 DATA FLOW DIAGRAM OF 3.0</text>
+<text x="40" y="84" font-family="'Instrument Serif', Georgia, 'Times New Roman', serif" font-size="34" fill="#2D3142">SIEM AI Assistant</text>
+<g transform="translate(0,80)">
+<rect x="290" y="140" width="810" height="650" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<rect x="330" y="50" width="640" height="64" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="650.0" y="79.5" font-size="13" font-weight="600" fill="#2D3142" text-anchor="middle">Elastic Security</text>
+<text x="650.0" y="95.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">Elasticsearch and Kibana: alerts, triage and investigation reports, AI cases</text>
+<rect x="1120" y="205" width="160" height="80" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="1200.0" y="236.0" font-size="13" font-weight="600" fill="#2D3142" text-anchor="middle">Model endpoint</text>
+<text x="1200.0" y="252.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">the investigator's</text>
+<text x="1200.0" y="265.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">model</text>
+<rect x="40" y="215" width="210" height="80" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="145.0" y="239.5" font-size="13" font-weight="600" fill="#2D3142" text-anchor="middle">Analyst</text>
+<text x="145.0" y="255.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">browser, from the analyst subnet;</text>
+<text x="145.0" y="268.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">signs in with an Elastic password</text>
+<text x="145.0" y="281.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">and an authenticator app code</text>
+<rect x="330" y="190" width="230" height="170" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="330" y1="212" x2="560" y2="212" stroke="#A7AEBB" stroke-width="1"/>
+<text x="445.0" y="205" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">3.1</text>
+<text x="445.0" y="252.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Web backend</text>
+<text x="445.0" y="269.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">soc_assistant.py, TCP 8443:</text>
+<text x="445.0" y="282.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">checks the two-factor code;</text>
+<text x="445.0" y="295.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">grants an API key on the</text>
+<text x="445.0" y="308.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">analyst's behalf, held in</text>
+<text x="445.0" y="321.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">memory only; every SIEM</text>
+<text x="445.0" y="334.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">call uses it</text>
+<rect x="660" y="190" width="260" height="110" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="660" y1="212" x2="920" y2="212" stroke="#A7AEBB" stroke-width="1"/>
+<text x="790.0" y="205" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">3.2</text>
+<text x="790.0" y="241.5" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Chat worker</text>
+<text x="790.0" y="258.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">chat_worker.py, one process per</text>
+<text x="790.0" y="271.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">question; the analyst's key on</text>
+<text x="790.0" y="284.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">stdin; read-only query tools</text>
+<rect x="660" y="335" width="260" height="120" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="660" y1="357" x2="920" y2="357" stroke="#A7AEBB" stroke-width="1"/>
+<text x="790.0" y="350" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">3.3</text>
+<text x="790.0" y="385.0" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Run service</text>
+<text x="790.0" y="402.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">siem-ai-run, the investigator's</text>
+<text x="790.0" y="415.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">account: correlate.py, investigate.py</text>
+<text x="790.0" y="428.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">(Run analysis, Investigate this report,</text>
+<text x="790.0" y="441.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">Investigate now, Open case)</text>
+<rect x="660" y="480" width="260" height="110" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="660" y1="502" x2="920" y2="502" stroke="#A7AEBB" stroke-width="1"/>
+<text x="790.0" y="495" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">3.4</text>
+<text x="790.0" y="531.5" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Settings service</text>
+<text x="790.0" y="548.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">siem-ai-settings, the investigator's</text>
+<text x="790.0" y="561.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">account: reads and changes its</text>
+<text x="790.0" y="574.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">.env and the analyst notes</text>
+<rect x="660" y="620" width="260" height="110" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<line x1="660" y1="642" x2="920" y2="642" stroke="#A7AEBB" stroke-width="1"/>
+<text x="790.0" y="635" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">3.5</text>
+<text x="790.0" y="671.5" font-size="14" font-weight="600" fill="#2D3142" text-anchor="middle">Directive and remediation</text>
+<text x="790.0" y="688.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">operator-directive.js queues directives;</text>
+<text x="790.0" y="701.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">remediate-mint.js (root, no network) mints</text>
+<text x="790.0" y="714.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">single-use remediation approvals; ledger</text>
+<rect x="330" y="410" width="230" height="56" fill="#FFFFFF" stroke="none"/>
+<path d="M560,410 H330 V466 H560" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="364" y1="410" x2="364" y2="466" stroke="#A7AEBB" stroke-width="1"/>
+<text x="347" y="442.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D3</text>
+<text x="462.0" y="433.5" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Report spool</text>
+<text x="462.0" y="448.5" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">node reports (read-only)</text>
+<rect x="330" y="490" width="230" height="62" fill="#FFFFFF" stroke="none"/>
+<path d="M560,490 H330 V552 H560" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="364" y1="490" x2="364" y2="552" stroke="#A7AEBB" stroke-width="1"/>
+<text x="347" y="525.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D6</text>
+<text x="462.0" y="510.0" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Investigator memory</text>
+<text x="462.0" y="525.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">memory files, analyst</text>
+<text x="462.0" y="538.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">decisions (read-only)</text>
+<rect x="330" y="575" width="230" height="62" fill="#FFFFFF" stroke="none"/>
+<path d="M560,575 H330 V637 H560" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="364" y1="575" x2="364" y2="637" stroke="#A7AEBB" stroke-width="1"/>
+<text x="347" y="610.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D8</text>
+<text x="462.0" y="595.0" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Two-factor store</text>
+<text x="462.0" y="610.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">totp.json: app secrets, on/off</text>
+<text x="462.0" y="623.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">(the assistant's account only)</text>
+<rect x="330" y="660" width="230" height="62" fill="#FFFFFF" stroke="none"/>
+<path d="M560,660 H330 V722 H560" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="364" y1="660" x2="364" y2="722" stroke="#A7AEBB" stroke-width="1"/>
+<text x="347" y="695.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D1</text>
+<text x="462.0" y="680.0" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">Fleet state</text>
+<text x="462.0" y="695.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">fleet.db: bindings, queue,</text>
+<text x="462.0" y="708.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">remediation, ledger</text>
+<rect x="940" y="505" width="150" height="62" fill="#FFFFFF" stroke="none"/>
+<path d="M1090,505 H940 V567 H1090" fill="none" stroke="#2D3142" stroke-width="1"/>
+<line x1="974" y1="505" x2="974" y2="567" stroke="#A7AEBB" stroke-width="1"/>
+<text x="957" y="540.0" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" fill="#4F5D75" text-anchor="middle">D7</text>
+<text x="1032.0" y="525.0" font-size="12.5" font-weight="600" fill="#2D3142" text-anchor="middle">.env and notes</text>
+<text x="1032.0" y="540.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">the investigator's</text>
+<text x="1032.0" y="553.0" font-size="9.5" font-weight="normal" fill="#4F5D75" text-anchor="middle">settings</text>
+<path d="M250,255 L330,255" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)" marker-start="url(#aBF4520)"/>
+<text x="270" y="278.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">HTTPS</text>
+<path d="M395,190 L395,114" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)" marker-start="url(#aBF4520)"/>
+<text x="402" y="162.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">SIEM queries, case</text>
+<text x="402" y="175.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">comments and closes</text>
+<path d="M560,240 L660,240" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="610" y="220.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">question and</text>
+<text x="610" y="233.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">the analyst's key</text>
+<path d="M735,190 L735,114" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)" marker-start="url(#aBF4520)"/>
+<text x="742" y="162.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">read-only</text>
+<text x="742" y="175.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">queries</text>
+<path d="M920,245 L1120,245" fill="none" stroke="#2D3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<text x="1020" y="237.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">chat</text>
+<path d="M560,280 L607,280 Q615,280 615,288 L615,382 Q615,390 623,390 L660,390" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="638" y="370.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">run</text>
+<text x="638" y="383.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">request</text>
+<path d="M560,300 L587,300 Q595,300 595,308 L595,527 Q595,535 603,535 L660,535" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="628" y="514.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">settings,</text>
+<text x="628" y="527.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">notes</text>
+<path d="M560,320 L567.5,320.0 Q575,320 575.0,327.5 L575,667 Q575,675 583,675 L660,675" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="618" y="655.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">directive,</text>
+<text x="618" y="668.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">remediation</text>
+<path d="M920,360 L942,360 Q950,360 950,352 L950,114" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<text x="957" y="300.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">the investigator's</text>
+<text x="957" y="313.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">key: alerts,</text>
+<text x="957" y="326.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="start">reports, cases</text>
+<path d="M920,420 L1192,420 Q1200,420 1200,412 L1200,285" fill="none" stroke="#2D3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<text x="1150" y="412.0" font-size="9.5" font-weight="normal" fill="#2D3142" text-anchor="middle">investigations</text>
+<path d="M920,535 L940,535" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)" marker-start="url(#a2D3142)"/>
+<path d="M660,700 L560,700" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<path d="M330,438 L320,438 Q312,438 312,430 L312,343 Q312,335 320,335 L330,335" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<path d="M330,521 L320,521 Q312,521 312,513 L312,343 Q312,335 320,335 L330,335" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<path d="M330,606 L320,606 Q312,606 312,598 L312,343 Q312,335 320,335 L330,335" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<path d="M330,691 L320,691 Q312,691 312,683 L312,343 Q312,335 320,335 L330,335" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<rect x="40" y="335" width="210" height="136" rx="4" fill="#FFFFFF" stroke="#A7AEBB" stroke-width="1"/>
+<text x="52" y="353" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="500" letter-spacing="1.4" fill="#4F5D75">LEGEND</text>
+<rect x="52" y="363" width="30" height="12" rx="1" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="90" y="373.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">External entity</text>
+<rect x="52" y="381" width="30" height="12" rx="3" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="90" y="391.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Process</text>
+<path d="M82,399 H52 V411 H82" fill="none" stroke="#2D3142" stroke-width="1"/>
+<text x="90" y="409.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Data store</text>
+<path d="M52,423 L82,423" fill="none" stroke="#BF4520" stroke-width="1.6" marker-end="url(#aBF4520)"/>
+<text x="90" y="427.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Analyst's session or key</text>
+<path d="M52,441 L82,441" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a2D3142)"/>
+<text x="90" y="445.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Data flow</text>
+<path d="M52,459 L82,459" fill="none" stroke="#4F5D75" stroke-width="1" stroke-dasharray="5,4"/>
+<text x="90" y="463.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Model calls</text>
+<text x="40" y="815.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">Sign-in takes the Elastic password and, unless an administrator turned two-factor sign-in off (Settings tab), a code from an authenticator app; analysts without one set it up at sign-in.</text>
+<text x="40" y="830.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">Every analyst write is previewed first. Case comments and closes use the analyst's own Elastic key; runs, settings, analyst notes, directives and remediation requests go through request files or tools.</text>
+<text x="40" y="845.0" font-size="9" font-weight="normal" fill="#595959" text-anchor="start">Remediation needs the remediator role (superusers hold it); see the remediation diagram. The backend's own credential can only grant API keys and reads no data.</text>
+<rect x="298" y="759" width="301" height="18" fill="#F5F5F5"/>
+<text x="304" y="772" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" letter-spacing="1.4" fill="#4F5D75">ORCHESTRATOR: SIEM AI ASSISTANT (3.0)</text>
+</g>
 </svg>

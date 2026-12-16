@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1016" width="1280" height="1016" role="img" aria-labelledby="fig-title fig-desc">
+<title id="fig-title">Live or dry-run?</title>
+<desc id="fig-desc">Whether an approved remediation runs live or dry-run. On the orchestrator, when the request is approved: if remediation is turned off, the request is refused and nothing is signed or delivered. If the fleet's execution setting is dry-run, or the analyst ticked Dry run only on the request, the minting service signs dry-run into the approval; otherwise it signs live. Nothing between the orchestrator and the node can change the signed mode. On the node: if the host is pinned to dry-run (--exec-dry-run, or -ExecDryRun on Windows), or the approval was signed dry-run, the executor checks and describes the action, the commands and the host's current state, and changes nothing. Only an approval signed live on a host that is not pinned runs the fixed commands, recording the prior state for undo.</desc>
+<style>
+.eyebrow { font: 500 11px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .14em; fill: #4F5D75; }
+.title { font: 400 34px 'Instrument Serif', Georgia, 'Times New Roman', serif; fill: #2D3142; }
+.lede { font: 400 14px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.nt { font: 600 15px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #2D3142; }
+.ns { font: 400 12px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.tag { font: 500 9.5px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .1em; fill: #4F5D75; }
+.lbl { font: 500 10px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .08em; fill: #2D3142; }
+.blbl { font: 500 10.5px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .14em; fill: #4F5D75; }
+.foot { font: 400 12px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.num { font: 600 10px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; fill: #F5F5F5; }
+.big { font: 400 30px 'Instrument Serif', Georgia, 'Times New Roman', serif; fill: #2D3142; }
+</style>
+<defs><marker id="a-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2D3142"/></marker><marker id="a-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#4F5D75"/></marker><marker id="a-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#BF4520"/></marker><marker id="a-link" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2E5AA8"/></marker></defs>
+<rect width="1280" height="1016" fill="#F5F5F5"/>
+<text x="48" y="52" class="eyebrow" text-anchor="start">REMEDIATION</text>
+<text x="48" y="92" class="title" text-anchor="start">Live or dry-run?</text>
+<text x="48" y="120" class="lede" text-anchor="start">Two places can say dry-run: the orchestrator, when it signs the approval, and the host itself.</text>
+<rect x="64" y="148" width="1152" height="480" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="80" y="172" class="blbl" text-anchor="start">ORCHESTRATOR · AT APPROVAL</text>
+<rect x="64" y="652" width="1152" height="284" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="80" y="676" class="blbl" text-anchor="start">SECURITY NODE · AT EXECUTION</text>
+<path d="M400,168 L400,200" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="411.0" y="175" width="129.0" height="16" fill="#F5F5F5"/>
+<text x="416" y="187.5" class="lbl" text-anchor="start" style="fill:#2D3142">ANALYST'S REQUEST</text>
+<rect x="256" y="200" width="288" height="64" rx="32.0" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="400.0" y="227.5" class="nt" text-anchor="middle">Remediation turned on?</text>
+<text x="400.0" y="246.5" class="ns" text-anchor="middle">Settings &gt; Remediation</text>
+<rect x="752" y="200" width="288" height="64" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="896.0" y="227.5" class="nt" text-anchor="middle">Refused</text>
+<text x="896.0" y="246.5" class="ns" text-anchor="middle">nothing is signed or delivered</text>
+<rect x="256" y="304" width="288" height="64" rx="32.0" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="400.0" y="331.5" class="nt" text-anchor="middle">Fleet execution live?</text>
+<text x="400.0" y="350.5" class="ns" text-anchor="middle">Settings &gt; Remediation &gt; Execution</text>
+<rect x="256" y="408" width="288" height="64" rx="32.0" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="400.0" y="435.5" class="nt" text-anchor="middle">“Dry run only” ticked?</text>
+<text x="400.0" y="454.5" class="ns" text-anchor="middle">on this request</text>
+<rect x="256" y="512" width="288" height="80" rx="6" fill="#FFFFFF" stroke="#BF4520" stroke-width="1"/>
+<text x="400.0" y="539.5" class="nt" text-anchor="middle">Approval signed live</text>
+<text x="400.0" y="558.5" class="ns" text-anchor="middle">the mode is inside the signature;</text>
+<text x="400.0" y="574.5" class="ns" text-anchor="middle">nothing on the way can change it</text>
+<rect x="752" y="512" width="288" height="80" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="896.0" y="547.5" class="nt" text-anchor="middle">Approval signed dry-run</text>
+<text x="896.0" y="566.5" class="ns" text-anchor="middle">the mode is inside the signature</text>
+<rect x="256" y="700" width="288" height="64" rx="32.0" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="400.0" y="727.5" class="nt" text-anchor="middle">Host pinned to dry-run?</text>
+<text x="400.0" y="746.5" class="ns" text-anchor="middle">--exec-dry-run · -ExecDryRun</text>
+<rect x="256" y="812" width="288" height="96" rx="6" fill="#FFFFFF" stroke="#BF4520" stroke-width="1"/>
+<text x="400.0" y="837.0" class="tag" text-anchor="middle" style="fill:#BF4520">CHANGES THE HOST</text>
+<text x="400.0" y="854.0" class="nt" text-anchor="middle">Runs live</text>
+<text x="400.0" y="873.0" class="ns" text-anchor="middle">fixed commands; prior state</text>
+<text x="400.0" y="889.0" class="ns" text-anchor="middle">recorded for undo</text>
+<rect x="752" y="812" width="288" height="96" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="896.0" y="837.0" class="tag" text-anchor="middle">CHANGES NOTHING</text>
+<text x="896.0" y="854.0" class="nt" text-anchor="middle">Dry run</text>
+<text x="896.0" y="873.0" class="ns" text-anchor="middle">commands and the host's current</text>
+<text x="896.0" y="889.0" class="ns" text-anchor="middle">state reported; nothing changes</text>
+<path d="M544,232 L752,232" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="636.0" y="223" width="24.0" height="16" fill="#F5F5F5"/>
+<text x="648.0" y="235.5" class="lbl" text-anchor="middle" style="fill:#2D3142">NO</text>
+<path d="M400,264 L400,304" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="419.0" y="275" width="31.0" height="16" fill="#F5F5F5"/>
+<text x="424" y="287.5" class="lbl" text-anchor="start" style="fill:#2D3142">YES</text>
+<path d="M544,336 L920,336 Q928,336 928,344 L928,512" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="612.0" y="327" width="24.0" height="16" fill="#F5F5F5"/>
+<text x="624" y="339.5" class="lbl" text-anchor="middle" style="fill:#2D3142">NO</text>
+<path d="M400,368 L400,408" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="419.0" y="379" width="31.0" height="16" fill="#F5F5F5"/>
+<text x="424" y="391.5" class="lbl" text-anchor="start" style="fill:#2D3142">YES</text>
+<path d="M544,440 L856,440 Q864,440 864,448 L864,512" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="608.5" y="431" width="31.0" height="16" fill="#F5F5F5"/>
+<text x="624" y="443.5" class="lbl" text-anchor="middle" style="fill:#2D3142">YES</text>
+<path d="M400,472 L400,512" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<rect x="419.0" y="483" width="24.0" height="16" fill="#F5F5F5"/>
+<text x="424" y="495.5" class="lbl" text-anchor="start" style="fill:#BF4520">NO</text>
+<path d="M400,592 L400,700" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<path d="M544,732 L824,732 Q832,732 832,740 L832,812" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="608.5" y="723" width="31.0" height="16" fill="#F5F5F5"/>
+<text x="624" y="735.5" class="lbl" text-anchor="middle" style="fill:#2D3142">YES</text>
+<path d="M400,764 L400,812" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<rect x="419.0" y="779" width="24.0" height="16" fill="#F5F5F5"/>
+<text x="424" y="791.5" class="lbl" text-anchor="start" style="fill:#BF4520">NO</text>
+<path d="M960,592 L960,812" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="48" y="958" width="24" height="12" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="80" y="968" class="ns" text-anchor="start">Question</text>
+<rect x="152.0" y="958" width="24" height="12" rx="3" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="184.0" y="968" class="ns" text-anchor="start">Result</text>
+<rect x="244.0" y="958" width="24" height="12" rx="1" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="276.0" y="968" class="ns" text-anchor="start">Refusal</text>
+<path d="M342.0,964 L366.0,964" fill="none" stroke="#BF4520" stroke-width="1" marker-end="url(#a-accent)"/>
+<text x="374.0" y="968" class="ns" text-anchor="start">The only path that changes the host</text>
+<text x="48" y="996" class="foot" text-anchor="start">An approval without a mode counts as dry-run. A new orchestrator starts in dry-run. A node still on an older executor keeps its own local setting until its installer is re-run.</text>
+</svg>

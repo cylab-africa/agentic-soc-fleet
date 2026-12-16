@@ -1,69 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 650" width="1300" height="650" font-family="Arial, Helvetica, sans-serif">
-<defs><marker id="m-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-main-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F3864"/></marker><marker id="m-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker><marker id="m-flow-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#595959"/></marker></defs>
-<rect width="1300" height="650" fill="#FFFFFF"/>
-<text x="650.0" y="30" font-size="19" font-weight="bold" fill="#1F3864" text-anchor="middle">Remote Nodes through a Proxy and a VPN (Network Path)</text>
-<rect x="300" y="125" width="340" height="180" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
-<text x="314" y="145" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Cloud (any provider)</text>
-<rect x="690" y="125" width="570" height="410" rx="10" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.4" stroke-dasharray="8,5"/>
-<text x="704" y="145" font-size="12" font-weight="bold" fill="#1F3864" text-anchor="start">Your network</text>
-<rect x="45" y="173" width="220" height="80" fill="#BFBFBF"/>
-<rect x="40" y="168" width="220" height="80" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="150.0" y="193.25" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Remote node</text>
-<text x="150.0" y="209.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">anywhere with internet access;</text>
-<text x="150.0" y="221.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">connects out to the proxy's</text>
-<text x="150.0" y="234.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">DNS name</text>
-<rect x="45" y="445" width="220" height="80" fill="#BFBFBF"/>
-<rect x="40" y="440" width="220" height="80" fill="#E4E4E4" stroke="#595959" stroke-width="1.6"/>
-<text x="150.0" y="465.25" font-size="13" font-weight="bold" fill="#262626" text-anchor="middle">Local node</text>
-<text x="150.0" y="481.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">on a fleet network; connects</text>
-<text x="150.0" y="493.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">to the orchestrator's</text>
-<text x="150.0" y="506.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">internal IP</text>
-<rect x="330" y="165" width="280" height="116" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<text x="470.0" y="203.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Fleet proxy</text>
-<text x="470.0" y="220.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">fleet-proxy.example.org:</text>
-<text x="470.0" y="232.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">nginx stream on a public IP;</text>
-<text x="470.0" y="245.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">relays bytes only and holds</text>
-<text x="470.0" y="257.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">no fleet key</text>
-<rect x="720" y="165" width="200" height="116" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<text x="820.0" y="209.25" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">VPN gateway</text>
-<text x="820.0" y="226.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">site-to-site VPN or</text>
-<text x="820.0" y="238.75" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">WireGuard to the</text>
-<text x="820.0" y="251.25" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">cloud network</text>
-<rect x="975" y="225" width="260" height="210" rx="14" fill="#DEE8F4" stroke="#1F3864" stroke-width="2.2"/>
-<text x="1105.0" y="285.0" font-size="14" font-weight="bold" fill="#262626" text-anchor="middle">Orchestrator</text>
-<text x="1105.0" y="302.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">internal IP only; TCP 8772</text>
-<text x="1105.0" y="314.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">registration, 8773 poll,</text>
-<text x="1105.0" y="327.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">8770 report</text>
-<text x="1105.0" y="339.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle"></text>
-<text x="1105.0" y="352.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">agentic-fleet-firewall (ufw):</text>
-<text x="1105.0" y="364.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">allows the proxy's tunnel</text>
-<text x="1105.0" y="377.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">address (/32) and the</text>
-<text x="1105.0" y="389.5" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">local node subnets</text>
-<path d="M260,205 L330,205" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="280" y="197.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">TCP</text>
-<path d="M610,205 L720,205" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="665" y="184.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">VPN</text>
-<text x="665" y="196.5" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">tunnel</text>
-<path d="M920,205 L1105,205 L1105,225" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="1012" y="197.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">to the internal IP</text>
-<path d="M260,480 L1105,480 L1105,435" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="475" y="472.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">TCP to the internal IP (no proxy)</text>
-<path d="M150,168 L150,100 L1210,100 L1210,225" fill="none" stroke="#595959" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#m-flow)" marker-start="url(#m-flow-s)"/>
-<text x="680" y="92.0" font-size="9.5" font-weight="normal" fill="#262626" text-anchor="middle">TLS end to end, through the proxy: the node checks the orchestrator's certificate and the orchestrator the node's client certificate</text>
-<rect x="40" y="290" width="220" height="118" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
-<text x="52" y="308.0" font-size="11.5" font-weight="bold" fill="#262626" text-anchor="start">Legend</text>
-<rect x="52" y="318" width="30" height="12" fill="#E4E4E4" stroke="#595959" stroke-width="1.2"/>
-<text x="90" y="328.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">External entity</text>
-<rect x="52" y="336" width="30" height="12" rx="5" fill="#DEE8F4" stroke="#1F3864" stroke-width="1.6"/>
-<text x="90" y="346.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Process</text>
-<rect x="52" y="354" width="30" height="12" rx="3" fill="#FAFBFD" stroke="#1F3864" stroke-width="1.2" stroke-dasharray="4,3"/>
-<text x="90" y="364.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Host or network</text>
-<path d="M52,378 L82,378" fill="none" stroke="#1F3864" stroke-width="2.6" marker-end="url(#m-main)"/>
-<text x="90" y="382.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">Connection</text>
-<path d="M52,396 L82,396" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="90" y="400.0" font-size="9.8" font-weight="normal" fill="#262626" text-anchor="start">TLS session</text>
-<rect x="40" y="555" width="1220" height="66" fill="none" stroke="#595959" stroke-width="1.2" stroke-dasharray="5,4"/>
-<text x="650.0" y="574.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">The orchestrator's certificate lists its internal IP and the proxy's DNS name (installer prompt "Other names"). Remote nodes use that DNS name, never the proxy's public IP.</text>
-<text x="650.0" y="589.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">Fleet networks: the proxy's tunnel address as /32 (the VPN gateway's address if it translates addresses), plus the subnets of local nodes. Not the proxy's public IP:</text>
-<text x="650.0" y="604.0" font-size="9.5" font-weight="normal" fill="#595959" text-anchor="middle">remote nodes' own addresses never reach the orchestrator.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="fig-title fig-desc">
+<title id="fig-title">Remote nodes through a proxy and a VPN</title>
+<desc id="fig-desc">Remote nodes through a proxy and a VPN: a remote node connects out to the proxy's DNS name (fleet-proxy.example.org, nginx stream on a public IP in any cloud), which relays bytes only, over a VPN to a gateway on your network and on to the orchestrator's internal IP on TCP 8770, 8772 and 8773; a local node connects to the internal IP directly. TLS runs end to end through the proxy, so the node checks the orchestrator's certificate and the orchestrator the node's client certificate. The orchestrator's firewall allows the proxy's tunnel address (/32) and the local node subnets.</desc>
+<style>
+.eyebrow { font: 500 11px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .14em; fill: #4F5D75; }
+.title { font: 400 34px 'Instrument Serif', Georgia, 'Times New Roman', serif; fill: #2D3142; }
+.lede { font: 400 14px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.nt { font: 600 15px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #2D3142; }
+.ns { font: 400 12px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.tag { font: 500 9.5px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .1em; fill: #4F5D75; }
+.lbl { font: 500 10px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .08em; fill: #2D3142; }
+.blbl { font: 500 10.5px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: .14em; fill: #4F5D75; }
+.foot { font: 400 12px Geist, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #4F5D75; }
+.num { font: 600 10px 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; fill: #F5F5F5; }
+.big { font: 400 30px 'Instrument Serif', Georgia, 'Times New Roman', serif; fill: #2D3142; }
+</style>
+<defs><marker id="a-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2D3142"/></marker><marker id="a-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#4F5D75"/></marker><marker id="a-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#BF4520"/></marker><marker id="a-link" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2E5AA8"/></marker></defs>
+<rect width="1280" height="640" fill="#F5F5F5"/>
+<text x="48" y="52" class="eyebrow" text-anchor="start">NETWORK PATH</text>
+<text x="48" y="92" class="title" text-anchor="start">Remote nodes through a proxy and a VPN</text>
+<text x="48" y="120" class="lede" text-anchor="start">The proxy relays bytes only. TLS runs end to end, so the proxy never sees a key or a report.</text>
+<rect x="320" y="196" width="320" height="200" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="336" y="220" class="blbl" text-anchor="start">CLOUD · ANY PROVIDER</text>
+<rect x="680" y="196" width="552" height="336" rx="6" fill="none" stroke="#A7AEBB" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="696" y="220" class="blbl" text-anchor="start">YOUR NETWORK</text>
+<rect x="48" y="244" width="224" height="88" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="160.0" y="275.5" class="nt" text-anchor="middle">Remote node</text>
+<text x="160.0" y="294.5" class="ns" text-anchor="middle">anywhere with internet access;</text>
+<text x="160.0" y="310.5" class="ns" text-anchor="middle">connects to the proxy's DNS name</text>
+<rect x="48" y="420" width="224" height="88" rx="2" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="160.0" y="451.5" class="nt" text-anchor="middle">Local node</text>
+<text x="160.0" y="470.5" class="ns" text-anchor="middle">on a fleet network; connects</text>
+<text x="160.0" y="486.5" class="ns" text-anchor="middle">to the internal IP directly</text>
+<rect x="352" y="244" width="256" height="104" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="480.0" y="265.0" class="tag" text-anchor="middle">RELAY ONLY</text>
+<text x="480.0" y="282.0" class="nt" text-anchor="middle">Fleet proxy</text>
+<text x="480.0" y="301.0" class="ns" text-anchor="middle">fleet-proxy.example.org</text>
+<text x="480.0" y="317.0" class="ns" text-anchor="middle">nginx stream on a public IP;</text>
+<text x="480.0" y="333.0" class="ns" text-anchor="middle">holds no fleet key</text>
+<rect x="712" y="244" width="192" height="88" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="808.0" y="275.5" class="nt" text-anchor="middle">VPN gateway</text>
+<text x="808.0" y="294.5" class="ns" text-anchor="middle">site-to-site VPN</text>
+<text x="808.0" y="310.5" class="ns" text-anchor="middle">or WireGuard</text>
+<rect x="960" y="264" width="240" height="232" rx="6" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="1080.0" y="317.0" class="tag" text-anchor="middle">TCP 8770–8773</text>
+<text x="1080.0" y="334.0" class="nt" text-anchor="middle">Orchestrator</text>
+<text x="1080.0" y="353.0" class="ns" text-anchor="middle">internal IP only</text>
+<text x="1080.0" y="369.0" class="ns" text-anchor="middle">8772 registration · 8773 poll</text>
+<text x="1080.0" y="385.0" class="ns" text-anchor="middle">8770 report</text>
+<text x="1080.0" y="401.0" class="ns" text-anchor="middle"></text>
+<text x="1080.0" y="417.0" class="ns" text-anchor="middle">agentic-fleet-firewall allows</text>
+<text x="1080.0" y="433.0" class="ns" text-anchor="middle">the proxy's tunnel address /32</text>
+<text x="1080.0" y="449.0" class="ns" text-anchor="middle">and the local node subnets</text>
+<path d="M272,288 L352,288" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="296.5" y="279" width="31.0" height="16" fill="#F5F5F5"/>
+<text x="312" y="291.5" class="lbl" text-anchor="middle" style="fill:#2D3142">TCP</text>
+<path d="M608,288 L712,288" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="620.0" y="279" width="80.0" height="16" fill="#F5F5F5"/>
+<text x="660" y="291.5" class="lbl" text-anchor="middle" style="fill:#2D3142">VPN TUNNEL</text>
+<path d="M904,288 L960,288" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<path d="M272,464 L960,464" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<rect x="562.0" y="455" width="108.0" height="16" fill="#F5F5F5"/>
+<text x="616" y="467.5" class="lbl" text-anchor="middle" style="fill:#2D3142">TCP · NO PROXY</text>
+<path d="M160,244 L160,172 Q160,164 168,164 L1152,164 Q1160,164 1160,172 L1160,264" fill="none" stroke="#BF4520" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#a-accent)" marker-start="url(#a-accent)"/>
+<rect x="529.0" y="155" width="262.0" height="16" fill="#F5F5F5"/>
+<text x="660" y="167.5" class="lbl" text-anchor="middle" style="fill:#BF4520">TLS END TO END · MUTUAL CERTIFICATES</text>
+<rect x="48" y="562" width="24" height="12" rx="1" fill="#EBEBEB" stroke="#4F5D75" stroke-width="1"/>
+<text x="80" y="572" class="ns" text-anchor="start">Node</text>
+<rect x="128.0" y="562" width="24" height="12" rx="3" fill="#FFFFFF" stroke="#2D3142" stroke-width="1"/>
+<text x="160.0" y="572" class="ns" text-anchor="start">Hop or service</text>
+<rect x="268.0" y="562" width="24" height="12" rx="3" fill="none" stroke="#A7AEBB" stroke-dasharray="4,4"/>
+<text x="300.0" y="572" class="ns" text-anchor="start">Network</text>
+<path d="M366.0,568 L390.0,568" fill="none" stroke="#2D3142" stroke-width="1" marker-end="url(#a-ink)"/>
+<text x="398.0" y="572" class="ns" text-anchor="start">Connection</text>
+<path d="M482.0,568 L506.0,568" fill="none" stroke="#BF4520" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#a-accent)"/>
+<text x="514.0" y="572" class="ns" text-anchor="start">TLS session</text>
+<text x="48" y="600" class="foot" text-anchor="start">The orchestrator's certificate lists its internal IP and the proxy's DNS name (installer prompt "Other names"); remote nodes use that name, never the proxy's public IP.</text>
+<text x="48" y="617" class="foot" text-anchor="start">Remote nodes' own addresses never reach the orchestrator: its fleet networks hold the proxy's tunnel address (or the VPN gateway's, if it translates addresses) and the local node subnets.</text>
 </svg>

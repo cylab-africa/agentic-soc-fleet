@@ -379,9 +379,10 @@ what you need. It keeps the enrollment unless you choose to enroll again.
 The pentest agent progresses through reconnaissance, vulnerability scanning,
 exploitation and reporting, using the skills in
 [`workspace/pentest-agent/`](../workspace/pentest-agent/). The operator
-confirms the target profile (hosts, ports, application, authentication,
-excluded areas) at the start of each engagement; the agent has no default
-target and refuses any host not in the confirmed scope. See
+describes the job in the chat and approves the scope the agent drafts (hosts,
+ports, exclusions, what may be exploited). The agent then works without asking
+at each step, but stops for approval before a destructive action. It has no
+default target, and the scope firewall blocks any host outside the scope. See
 [05-pentest-agent-setup.md](05-pentest-agent-setup.md).
 
 ## Red/blue feedback loop
@@ -389,7 +390,7 @@ target and refuses any host not in the confirmed scope. See
 When a pentest runs against hosts the SIEM monitors:
 
 1. The pentest agent logs its attack timeline
-   (`evidence/report/attack-timeline.txt`).
+   (`evidence/current/report/attack-timeline.txt`).
 2. The SIEM raises alerts; the investigator opens cases; nodes investigate.
 3. The operator asks the pentest agent to compare its timeline with the
    alerts and cases: what was detected, what was missed, what was a false

@@ -51,7 +51,7 @@ scp orchestrator-install.tgz SHA256SUMS <ORCH_USER>@<ORCHESTRATOR_IP>:~/
 To build the packages yourself instead, on a machine with git, Node.js and
 npm: `git clone https://github.com/cylab-africa/agentic-soc-fleet.git`, then
 `deploy/make-bundles.sh origin/main dist` in the checkout; they are written to
-`dist/v0.3-<commit>/`.
+`dist/v0.4-<commit>/`.
 
 On the orchestrator:
 
@@ -196,6 +196,50 @@ orchestrator's provider and model by default. An Ollama that answers only on the
 orchestrator is of no use to nodes: their installer then asks for a URL. To offer
 another endpoint, write the file by hand without the installers' first comment
 line (`LLM_BACKEND`, `LLM_URL`, `LLM_MODEL`, `LLM_CA_CERT`; never an API key).
+
+### Model relay: no provider key on nodes
+
+With the model relay on, nodes hold no model provider key. A node whose
+`LLM_BACKEND` is `fleet` sends each model step to the poll server's `/model`
+route (TCP 8773) over the mutual-TLS channel it polls on, identified by its
+client certificate. The orchestrator calls the investigator's model with the
+investigator's key and returns only the result: tool calls, text and token
+counts. A node never sees the key or the provider's URL, and a node removed
+from the fleet can no longer use the model. One provider key to rotate, on
+one host, instead of one on every node; an Ollama that answers only on the
+orchestrator serves every node too, without `setup-ollama-tls.sh`.
+
+`install-orchestrator.sh` asks whether to turn it on (Enter means yes) and
+keeps the answer on later runs; `--model-relay` and `--no-model-relay` set it
+without asking. On, it writes `/etc/agentic-fleet/model-relay.env` (the
+investigator's backend, URL, model and limits; no secrets) and
+`/etc/agentic-fleet/secrets/model-relay.key` (the key; root and the service
+account only), and enrollment then offers nodes `LLM_BACKEND=fleet`. Each node's
+installer offers the relay, asks for no key, and removes a key the node had.
+The poll server reads both files on every call, so a changed model or key
+applies without a restart.
+
+The relay accepts at most two calls at a time from each node, and checks each
+request's size and shape before calling the model. Each node also has limits per
+minute (`RELAY_CALLS_PER_MIN`, 30; `RELAY_PROMPT_CHARS_PER_MIN`, 4,000,000) and
+per UTC day (`RELAY_TOKENS_PER_DAY`, 5,000,000); over them it gets HTTP 429. The
+daily count is kept in `fleet.db`, so a restart does not reset it. Each call first
+takes what it may cost from the budget (its prompt and a reply of `LLM_MAX_TOKENS`),
+then returns what it did not use, so a node is refused slightly before the limit.
+While the count cannot be saved, the node's next calls are refused (HTTP 503). To change a
+limit, run `sudo systemctl edit agentic-fleet-poll` and add, for example,
+`[Service]` and `Environment=RELAY_TOKENS_PER_DAY=10000000`. Each call is logged in the
+poll server's journal with the node, tokens and cache use
+(`journalctl -u agentic-fleet-poll`). Model traffic from nodes now leaves from
+the orchestrator: allow it in any egress firewall, and size the provider's rate
+limits for the whole fleet.
+
+**Privacy:** by default (`LLM_PLACEHOLDERS`), the relay replaces internal IP
+addresses and the fleet's host names with placeholders before each call, and
+puts the real values back in the reply. Triage and investigations do the same,
+and hide user names too. Set `INTERNAL_IP_RANGES` and `INTERNAL_DOMAIN_SUFFIXES`
+so that your values are recognized. See
+[What the model provider sees](09-security-considerations.md#what-the-model-provider-sees).
 
 ## 7. Upgrade, update and remove
 

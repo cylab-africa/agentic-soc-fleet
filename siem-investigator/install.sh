@@ -255,7 +255,7 @@ if [ -d "$INSTALL_DIR" ] && ! is_installation "$INSTALL_DIR"; then
   # (an earlier run that stopped before writing .env).
   foreign="$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name 'backup-*' \
     ! -name certs ! -name memory ! -name __pycache__ ! -name MEMORY.md \
-    ! -name .correlate_state.json ! -name .investigate_state.json ! -name .analyst_notes.json ! -name .standing_notes.json ! -name .ti_cache.json ! -name '*.lock' \
+    ! -name .correlate_state.json ! -name .investigate_state.json ! -name .analyst_notes.json ! -name .standing_notes.json ! -name .ti_cache.json ! -name .known_users.json ! -name '*.lock' \
     ! -name siem_common.py ! -name work_queue.py ! -name note_scope.py ! -name note_suggest.py ! -name '.note_suggestions.json' ! -name '.standing_notes.json.lock' ! -name '.investigate_queue.*' ! -name correlate.py ! -name investigate.py ! -name replay.py \
     ! -name "$DASHBOARD" -printf '%f\n' 2>/dev/null | head -5)" \
     || die "Cannot read $INSTALL_DIR."
@@ -891,7 +891,7 @@ if [ "$REINSTALL" = 1 ]; then
   info "previous scripts and .env saved in $BACKUP"
   if [ "$RESET_STATE" = 1 ]; then
     for f in .correlate_state.json .investigate_state.json .investigate_queue.db .investigate_queue.db-wal \
-             .investigate_queue.db-shm .investigate_queue.json MEMORY.md; do
+             .investigate_queue.db-shm .investigate_queue.json MEMORY.md .known_users.json; do
       [ -f "$INSTALL_DIR/$f" ] && mv "$INSTALL_DIR/$f" "$BACKUP/"
     done
     [ -d "$INSTALL_DIR/memory" ] && mv "$INSTALL_DIR/memory" "$BACKUP/"

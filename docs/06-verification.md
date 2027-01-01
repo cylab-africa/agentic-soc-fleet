@@ -91,9 +91,15 @@ Without the assistant, test the executor by hand:
 
 ## Pentest agent
 
-```bash
-openclaw agent --agent main -m "Confirm you are running and list the pentest phases you will follow."
-```
+1. Check the sandbox on the Kali host. Every test should pass, with none
+   skipped:
 
-The answer should describe the engagement phases and ask for a written scope
-before touching any host. See [05-pentest-agent-setup.md](05-pentest-agent-setup.md).
+   ```bash
+   sudo node --test /opt/agentic-pentest/pentest-harness/tests/linux-sandbox.test.mjs
+   ```
+
+2. Run `sudo /usr/local/bin/pentest`, open `http://127.0.0.1:8080/` and answer its first
+   question, whether you will use bare host names.
+3. Ask which phases it will follow. It should describe them and ask for a scope
+   before touching any host. The page shows whether the firewall and the sandbox
+   are available. See [05-pentest-agent-setup.md](05-pentest-agent-setup.md).

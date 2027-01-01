@@ -86,7 +86,8 @@ _REPLAY = {}        # as_of (datetime), label, report_id, notes_file
 from siem_common import (
     ALERT_FILTER_FIELDS, ALERT_INDICES, CORRELATION_INDEX, alert_filters,
     close_alerts, verdict_closes, model_check, security_copies, format_summary, normalize_verdict, summary_part, trim_text, INVESTIGATION_INDEX, KIBANA_URL, LLM_BACKEND, VERDICT_LABELS,
-    MODEL, SCRIPT_DIR, add_output_flags, call_with_tools, coalesce,
+    MODEL, SCRIPT_DIR, add_output_flags, call_with_tools, coalesce, prompt_text, LLM_USAGE,
+    Placeholders, use_placeholders, current_placeholders,
     configure_logging, elapsed, env_bool, env_int, env_list, es, esql, field_types,
     fmt_ts, KibanaError, kibana, kibana_app_url, load_json, log, waiting,
     INTEGRATION_IGNORE_RULES, ignored_name, detection_name, promotion_rule,
@@ -98,7 +99,7 @@ from siem_common import (
     render_ti, ti_block_ips, ti_block_names, ti_enabled, ti_log, ti_log_position, ti_lookup,
     ti_providers,
     ANALYST_IGNORE_USERS, ANALYST_NOTE_DAYS, ANALYST_NOTES_FILE, analyst_notes_for, load_analyst_notes,
-    memory_append, memory_context, one_line, parse_ts, save_json, set_api_key,
+    memory_append, memory_context, memory_users, known_users, remember_users, one_line, parse_ts, save_json, set_api_key,
     setup_stream, single_instance, try_lock, utcnow, with_retries, write_doc,
 )
 from work_queue import Queue, stamp, unstamp
@@ -137,6 +138,13 @@ MAX_TOOL_CALLS = env_int("INVESTIGATION_MAX_TOOL_CALLS", 60)
 TOKEN_BUDGET = env_int("INVESTIGATION_TOKEN_BUDGET", 300000)
 MAX_MINUTES = env_int("INVESTIGATION_MAX_MINUTES", 30)
 CALLS_PER_STEP = env_int("TOOL_CALLS_PER_STEP", 6)
+# The first evidence round: the queries almost every investigation starts
+# with (the host's alerts, its logons, its rare external connections and the
+# alerting processes' trees) run in code before the first model call, so the
+# model starts from results instead of spending its first step asking for
+# them. off: the model asks for everything itself.
+FIRST_ROUND = env_bool("INVESTIGATION_FIRST_ROUND", True)
+FIRST_ROUND_TREES = 2       # process trees of the first alerting processes
 TOOL_MAX_ROWS = env_int("TOOL_MAX_ROWS", 100)
 TOOL_MAX_CHARS = env_int("TOOL_MAX_CHARS", 24000, minimum=2000)
 RECENT_RESULTS_CHARS = env_int("RECENT_RESULTS_CHARS", 60000, minimum=TOOL_MAX_CHARS)
@@ -203,6 +211,56 @@ def memory_limited(exc):
     """Elasticsearch refused the query because it would exceed its memory
     (circuit breaker), which a smaller time range usually avoids."""
     return "circuit_breaking_exception" in str(exc)
+
+
+def timed_out(exc):
+    """Elasticsearch did not answer within ES_TIMEOUT, which a smaller time
+    range usually avoids too."""
+    return "did not answer within" in str(exc)
+
+
+# Field names models often ask for that event_search offers under another name
+FIELD_ALIASES = {
+    "process.user.name": "user.name", "process.user.id": "user.name",
+    "process.parent.executable": "process.parent.name",
+    "process.parent.pid": "process.parent.entity_id", "process.ppid": "process.parent.entity_id",
+    "process.args": "process.command_line", "process.title": "process.command_line",
+    "user.target.name": "user.name", "related.user": "user.name",
+    "source.address": "source.ip", "destination.address": "destination.ip",
+    "client.ip": "source.ip", "server.ip": "destination.ip",
+    "file.directory": "file.path", "dns.question.registered_domain": "dns.question.name",
+    "host.hostname": "host.name", "agent.name": "host.name",
+}
+
+
+def field_hint(name, allowed):
+    """'Did you mean ...' for a field event_search does not offer."""
+    import difflib
+    if name in FIELD_ALIASES and FIELD_ALIASES[name] in allowed:
+        return f" Use {FIELD_ALIASES[name]!r} instead."
+    close = difflib.get_close_matches(str(name), allowed, n=3, cutoff=0.6)
+    if close:
+        return " Did you mean " + " or ".join(repr(c) for c in close) + "?"
+    prefix = str(name).split(".")[0] + "."
+    same = [f for f in allowed if f.startswith(prefix)]
+    return (" Fields starting with " + repr(prefix) + ": " + ", ".join(same) + ".") if same else ""
+
+
+def entity_id_problem(entity, host_names=()):
+    """Why a value cannot be a process.entity_id, or None. Elastic Defend
+    entity IDs are long base64 strings; models sometimes pass a host name, a
+    user name, a PID or a word from the case instead."""
+    e = str(entity).strip()
+    if e.isdigit():
+        return (f"{e!r} looks like a PID, not a process.entity_id. Find the entity ID with "
+                f"event_search (dataset process, filter process.pid eq {e}, group_by "
+                "process.entity_id, process.name), then call process_tree with it.")
+    if e.lower() in {h.lower() for h in host_names if h} or len(e) < 16 or " " in e:
+        return (f"{e!r} is not a process.entity_id (a long base64 string such as "
+                "'MDk4YzE4ZjQtM2Q5Mi00...'). Take it from an alert or from event_search "
+                "(dataset process, group_by process.entity_id, process.name, filtered by "
+                "process.name or process.pid), then call process_tree with it.")
+    return None
 
 
 def failure_reason(exc):
@@ -327,7 +385,10 @@ def declarations(names):
        "depth": {"type": "integer", "description": "Levels to walk, 1 to 6. Default 4."}},
       ["entity_id"])
 def t_process_tree(ctx, a):
-    entity = str(a["entity_id"])
+    entity = str(a["entity_id"]).strip()
+    problem = entity_id_problem(entity, [getattr(ctx, "host", None)])
+    if problem:
+        raise ToolError(problem)
     depth = max(1, min(6, int(a.get("depth") or 4)))
     direction = a.get("direction") or "both"
     fields = ["process.entity_id", "process.parent.entity_id", "process.name",
@@ -357,7 +418,9 @@ def t_process_tree(ctx, a):
 
     target = lookup([entity], "process.entity_id").get(entity)
     if not target:
-        raise ToolError(f"No process events for entity_id {entity} in retained data.")
+        raise ToolError(f"No process events for entity_id {entity} in retained data. If it came "
+                        "from an alert, its process events may be older than the retention or "
+                        "missing (endpoint agent degraded); use event_search on process.name instead.")
     out = [dict(target, relation="target")]
     if direction in ("ancestors", "both"):
         current, chain = target, []
@@ -1066,7 +1129,7 @@ def _event_search(ctx, a):
     group_by = a.get("group_by") or SEARCH_DEFAULT_GROUPS[dataset]
     for name in [f.get("field") for f in filters] + list(group_by):
         if name not in SEARCH_FIELDS:
-            raise ToolError(f"Field {name!r} is not allowed. Use one of the listed fields.")
+            raise ToolError(f"Field {name!r} is not offered.{field_hint(name, SEARCH_FIELDS)}")
     types = require(indices, list({*group_by, *[f["field"] for f in filters],
                                    *(["dns.question.name"] if dataset == "dns" else [])}), dataset)
     p = Params()
@@ -1086,7 +1149,10 @@ def _event_search(ctx, a):
             raise ToolError(f"Field {field} has conflicting types and cannot be filtered.")
         if kind == "ip":
             if op not in ("eq", "neq"):
-                raise ToolError(f"{field} is an IP field: use eq or neq.")
+                raise ToolError(f"{field} is an IP field: use op eq or neq with one address "
+                                f"(for example {{\"field\": \"{field}\", \"op\": \"eq\", "
+                                "\"value\": \"10.0.0.5\"}). To see many addresses, put the field "
+                                "in group_by instead of filtering.")
             ref = f"TO_IP({p.add(check_ip(value))})"
         elif kind in NUMERIC:
             if op not in ("eq", "neq"):
@@ -1245,6 +1311,8 @@ class Context:
     def __init__(self, seed):
         self.seed = seed
         self.host = seed["host"]
+        # Prompt-cache tokens before this investigation (one runs at a time)
+        self.cache_start = (LLM_USAGE["cache_read"], LLM_USAGE["cache_write"])
         self.ti_from = ti_log_position()    # lookups made by this investigation
         now = query_now()
         first = parse_ts(seed["first_alert"]) if seed.get("first_alert") else now
@@ -1365,15 +1433,17 @@ class Context:
             try:
                 sections = TOOLS[name]["fn"](self, args)
             except RuntimeError as exc:
-                retry = self.halved(name, args) if memory_limited(exc) else None
+                cause = ("hit the Elasticsearch memory limit (HTTP 429)" if memory_limited(exc)
+                         else "timed out" if timed_out(exc) else None)
+                retry = self.halved(name, args) if cause else None
                 if retry is None:
                     raise
-                log.warning("%s %s %s hit the Elasticsearch memory limit; retrying once on "
-                            "the most recent half of the window", self.host, qid, name)
+                log.warning("%s %s %s %s; retrying once on the most recent half of the window",
+                            self.host, qid, name, cause)
                 self.window_note = None
                 halved = retry
                 sections = TOOLS[name]["fn"](self, retry)
-                retried = (f"The full window hit the Elasticsearch memory limit (HTTP 429), "
+                retried = (f"The full window {cause}, "
                            f"so the query ran again once on the most recent half, "
                            f"{retry['start']} to {retry['end']}. Earlier activity in the "
                            "window was not checked.")
@@ -1390,6 +1460,11 @@ class Context:
         else:
             sections = drop_known_noise(sections)
             self._remember([r for _, rs, _ in sections for r in rs])
+            # User names found in results get placeholders from now on
+            ph = current_placeholders()
+            if ph is not None:
+                ph.add_users([v for _, rs, _ in sections for r in rs for k, v in r.items()
+                              if k.endswith("user.name") or k == "user"])
             text = render_result(qid, name, args, sections)
             note = " ".join(n for n in (retried, self.window_note) if n)
             if note:
@@ -1800,17 +1875,22 @@ def build_prompt(ctx, memory, step, mode, nudge):
                      "question to answered or unanswerable with its answer, citing query IDs. "
                      "Mark questions whose queries failed as unanswerable."),
     }[mode]
-    return f"""Investigation of host {ctx.host}. Step {step} of {MAX_STEPS}.
-Tool calls used: {ctx.tool_calls} of {MAX_TOOL_CALLS}. Tokens used: about {ctx.tokens} of {TOKEN_BUDGET}.
-Current time (UTC): {fmt_ts(query_now())}. Default query window: {fmt_ts(ctx.start)} to {fmt_ts(ctx.end)}.
-
-<memory>
+    # Three parts, stable first, so that with prompt caching on (see
+    # LLM_PROMPT_CACHE) each step reads the memory (the same for every
+    # investigation of a run) and the seed (the same for every step) from the
+    # cache: only the step's state below is new.
+    return [f"""<memory>
 {memory or "none"}
 </memory>
+
+""", f"""Investigation of host {ctx.host}. Default query window: {fmt_ts(ctx.start)} to {fmt_ts(ctx.end)}.
 
 <seed>
 {json.dumps(ctx.seed, default=str)}
 </seed>
+
+""", f"""Step {step} of {MAX_STEPS}. Tool calls used: {ctx.tool_calls} of {MAX_TOOL_CALLS}. Tokens used: about {ctx.tokens} of {TOKEN_BUDGET}.
+Current time (UTC): {fmt_ts(query_now())}.
 
 <case_file>
 {json.dumps(ctx.case, default=str)}
@@ -1824,7 +1904,7 @@ Current time (UTC): {fmt_ts(query_now())}. Default query window: {fmt_ts(ctx.sta
 {latest}
 </latest_results>
 
-{nudge}{instruction}"""
+{nudge}{instruction}"""]
 
 
 # ---------------------------------------------------------------- Loop
@@ -1845,8 +1925,37 @@ def phase_tools(mode):
 def step_estimate(prompt, names):
     """Tokens one step is likely to use: the system prompt, the step prompt and
     the tool declarations at about 4 characters per token, plus a reply."""
-    chars = len(SYSTEM_PROMPT) + len(prompt) + len(json.dumps(declarations(names)))
+    chars = len(SYSTEM_PROMPT) + len(prompt_text(prompt)) + len(json.dumps(declarations(names)))
     return chars // 4 + 2000
+
+
+def first_round_calls(seed):
+    """The fixed opening queries for an investigation, from its seed."""
+    host = seed["host"]
+    calls = [("host_alerts", {"host": host}),
+             ("auth_events", {"host": host}),
+             ("network_profile", {"host": host, "external_only": True, "sort": "rare"})]
+    for p in (seed.get("processes") or [])[:FIRST_ROUND_TREES]:
+        if p.get("entity_id") and entity_id_problem(p["entity_id"]) is None:
+            calls.append(("process_tree", {"entity_id": p["entity_id"], "direction": "both"}))
+    return calls
+
+
+def run_first_round(ctx):
+    """Run the opening queries before step 1 and tell the model so. Their
+    results appear in the first steps' latest results like any other."""
+    ids = []
+    for name, args in first_round_calls(ctx.seed):
+        if ctx.over_budget():
+            break
+        ctx.run_tool(name, args)
+        ids.append(ctx.evidence[-1]["id"])
+    if ids:
+        ctx.seed["first_round"] = (
+            f"{', '.join(ids)} were run automatically before step 1 (the host's alerts, logons, "
+            "rare external connections and the alerting processes' trees). Their results are in "
+            "latest results: build on them rather than running them again.")
+    log.info("%s: first evidence round ran %d queries", ctx.host, len(ids))
 
 
 def run_investigation(seed):
@@ -1855,8 +1964,16 @@ def run_investigation(seed):
         ti_block_names(n for agent in agents for n in agent["names"])
         ti_block_ips(ip for agent in agents for ip in agent["ips"])
     ti_block_names([seed["host"]])
-    ctx = Context(seed)
+    # LLM_PLACEHOLDERS: one mapping for this investigation (a no-op when off)
+    ph = Placeholders()
+    ph.add_hosts([seed["host"]] + [n for agent in (agents or []) for n in agent["names"]])
     memory = memory_context()
+    ph.add_users(known_users() + memory_users(memory), seen=False)
+    ph.add_users(seed.get("users") or [])
+    use_placeholders(ph)
+    ctx = Context(seed)
+    if FIRST_ROUND:
+        run_first_round(ctx)
     final, status, nudge = None, "budget_exhausted", ""
     held = None         # a finish received with an empty case file
     empty = idle = 0
@@ -1882,7 +1999,7 @@ def run_investigation(seed):
             names = phase_tools(mode)
             prompt = build_prompt(ctx, memory, step, mode, nudge)
         log.debug("%s step %d: prompt %d characters (about %d tokens), %s step", ctx.host,
-                  step, len(prompt), len(prompt) // 4, mode)
+                  step, len(prompt_text(prompt)), len(prompt_text(prompt)) // 4, mode)
         try:
             with waiting(f"{ctx.host} step {step}"):
                 reply = with_retries(
@@ -1982,6 +2099,7 @@ def run_investigation(seed):
                                          f"in {ctx.steps} steps")
         log.error("%s: the model ran no queries in %d steps; recorded as model_error",
                   ctx.host, ctx.steps)
+    remember_users(ph.seen_users)
     return ctx, finalize(ctx, final, status), status
 
 
@@ -2278,6 +2396,8 @@ INDEX_MAPPINGS = {
         "steps": {"type": "integer"},
         "tool_calls": {"type": "integer"},
         "tokens_used": {"type": "long"},
+        "cache_read_tokens": {"type": "long"},
+        "cache_write_tokens": {"type": "long"},
         "citations": {"type": "integer"},
         "citations_removed": {"type": "integer"},
         "verdict_check": {"properties": {"field": {"type": "keyword"}, "stated": {"type": "keyword"},
@@ -2713,6 +2833,8 @@ def save_investigation(ctx, final, status, alerts, report=None):
         "case": case,
         "model": MODEL, "steps": ctx.steps, "tool_calls": ctx.tool_calls,
         "tokens_used": ctx.tokens,
+        "cache_read_tokens": LLM_USAGE["cache_read"] - ctx.cache_start[0],
+        "cache_write_tokens": LLM_USAGE["cache_write"] - ctx.cache_start[1],
         # Evaluation (E4): evidence IDs the model cited, and how many the
         # validity check removed (unknown query IDs or failed queries)
         "citations": ctx.citations,

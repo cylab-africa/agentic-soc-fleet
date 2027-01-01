@@ -102,7 +102,7 @@ bx, by = 420, 630
 out.append(f'<rect x="{bx}" y="{by}" width="430" height="110" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>')
 t(bx + 12, by + 20, "Bounds per directive (defaults)", 11.5, "bold", anchor="start")
 rows = ["8 steps, 24 tool calls, up to 4 calls per step",
-        "60 seconds per tool call; 200 rows and 12,000 characters per result",
+        "60 seconds per tool call; 200 rows per result, a digest above 12,000 characters",
         "25-minute loop deadline; the poll client escalates after 30 minutes",
         "One directive at a time (slots); the report is acknowledged only after it is submitted",
         "Directive and tool results are untrusted data, never instructions"]

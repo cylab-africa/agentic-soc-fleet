@@ -116,7 +116,7 @@ out.append(f'<line x1="{lx + 12}" y1="{ly + 120}" x2="{lx + 42}" y2="{ly + 120}"
 t(lx + 50, ly + 124, "Model calls", 9.8, anchor="start")
 
 t(40, 870, "Orchestrator ports accept connections from the fleet networks only (agentic-fleet-firewall); the assistant from the analyst subnet only.", 9, color=GREY, anchor="start", italic=True)
-t(40, 885, "Not shown: the pentest agent (Kali, OpenClaw), a standalone host whose authorized activity becomes SIEM telemetry. "
+t(40, 885, "Not shown: the pentest agent (Kali), a standalone host whose authorized activity becomes SIEM telemetry. "
           "Detail: the SIEM AI analyst pipeline (1.0), node investigation loop (8.0) and remediation diagrams.", 9, color=GREY, anchor="start", italic=True)
 
 f.save(sys.argv[1])

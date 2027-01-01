@@ -8,7 +8,7 @@
 | Linux node | Ubuntu 24.04, 22.04 and 20.04 (tested); other Debian-family systems with apt; other systemd distributions with a root-owned Node.js 22.5 or later | apt and systemd | Node.js (current LTS from the NodeSource apt repository), OpenSSL |
 | macOS node | A supported macOS release, Apple silicon or Intel | Nothing | Node.js (current LTS from nodejs.org, checksum and Apple signature checked, in `/opt/agentic-fleet/runtime`) |
 | Windows node | Windows 10 1803 or later, Windows 11, Windows Server 2019 or later | Windows PowerShell 5.1 and .NET Framework 4.7.2 or later (both part of these releases) | Nothing: no Node.js, OpenSSL or PowerShell 7 |
-| Pentest agent | Kali Linux 2024.x or later | OpenClaw, installed and onboarded with a model | The pentest skills and tools |
+| Pentest agent | Kali Linux 2024.x or later | `sudo`, and a model: a hosted provider's URL and API key, or Ollama. The scope firewall needs Linux 5.16 or later and nftables 1.0.1 or later | The harness, skills and tools, Node.js, bubblewrap and nftables. Greenbone (GVM) is optional and set up separately |
 | Build machine | Any, with the repository | git, Node.js and npm (builds the assistant's web UI) | |
 
 The orchestrator and the nodes need no git: they receive bundles built by
@@ -80,7 +80,9 @@ Each node installer needs only:
   installer prints them);
 - the enrollment secret (`sudo cat /etc/agentic-fleet/enrollment.secret` on
   the orchestrator), passed over a trusted channel;
-- for a cloud model, its API key.
+- for a cloud model, its API key, unless the node uses the orchestrator's model
+  relay. The relay also hides internal addresses and host names from the
+  provider ([what the model provider sees](09-security-considerations.md#what-the-model-provider-sees)).
 
 Enrollment brings the fleet CA, the node's certificate, the report-ingest token
 and the model defaults from the orchestrator, and registers the node's

@@ -14,15 +14,21 @@
 // until the node reports their result, regardless of investigation slots, and
 // the node's report of its executor (live or dry-run, contained or not) is
 // kept on its binding.
+//
+// Model relay (/model, v0.4): nodes whose LLM_BACKEND is "fleet" make their
+// model calls here, identified by the same client certificate, and the
+// orchestrator calls the provider with a key no node holds. See model-relay.js.
 
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import { cachedSettings } from '../common/remediation-settings.js';
+import { makeRelay } from './model-relay.js';
 import { openState, findBindingByFingerprint, getBindings, touchBinding,
          pendingForNode, ackDirectives, expireStale, ledgerAppend,
-         pendingRemediations, recordRemediationResults, setExecStatus }
+         pendingRemediations, recordRemediationResults, setExecStatus,
+         reserveRelayUsage, adjustRelayUsage }
   from '../common/state.js';
 
 const PORT      = Number(process.env.POLL_PORT || 8773);
@@ -49,14 +55,33 @@ setInterval(runExpiry, EXPIRE_EVERY_MS).unref();
 const norm = (fp) => String(fp || '').replace(/:/g, '').toLowerCase();
 
 const app = express();
-app.use(express.json({ limit: '64kb' }));
 
-app.post('/poll', (req, res) => {
+// The node a request comes from, by its client certificate, or null after
+// answering 401 or 403.
+function nodeOf(req, res) {
   const peer = req.socket.getPeerCertificate();
-  if (!peer || !peer.fingerprint256) return res.status(401).json({ error: 'client certificate required' });
-
+  if (!peer || !peer.fingerprint256) { res.status(401).json({ error: 'client certificate required' }); return null; }
   const uid = findBindingByFingerprint(db, norm(peer.fingerprint256));
-  if (!uid) return res.status(403).json({ error: 'certificate not bound to a known node (re-enroll)' });
+  if (!uid) { res.status(403).json({ error: 'certificate not bound to a known node (re-enroll)' }); return null; }
+  return uid;
+}
+
+const relay = makeRelay({ fleetNames: () => Object.values(getBindings(db)).map(b => b.hostname).filter(Boolean),
+                          activeUids: () => Object.keys(getBindings(db)),
+                          usageStore: { reserve: (uid, day, n, limit) => reserveRelayUsage(db, uid, day, n, limit),
+                                        adjust: (uid, day, delta) => adjustRelayUsage(db, uid, day, delta) } });
+app.post('/model', express.json({ limit: '4mb' }), async (req, res) => {
+  const uid = nodeOf(req, res);
+  if (!uid) return;
+  const hostname = (getBindings(db)[uid] || {}).hostname;
+  const r = await relay(uid, hostname, req.body);
+  if (r.headers) for (const [k, v] of Object.entries(r.headers)) res.set(k, v);
+  res.status(r.status).json(r.json);
+});
+
+app.post('/poll', express.json({ limit: '64kb' }), (req, res) => {
+  const uid = nodeOf(req, res);
+  if (!uid) return;
 
   const { ips, macs, ack, hostname: reportedName, host_id, installs, version } = req.body || {};
   const now = new Date().toISOString();
@@ -116,10 +141,13 @@ app.post('/poll', (req, res) => {
   });
 });
 
-https.createServer({
+const server = https.createServer({
   key:  fs.readFileSync(path.join(TLS_DIR, 'orchestrator.key')),
   cert: fs.readFileSync(path.join(TLS_DIR, 'orchestrator.crt')),
   ca:   fs.readFileSync(path.join(TLS_DIR, 'ca.crt')),
   requestCert: true,            // mutual TLS: node must present its issued cert
   rejectUnauthorized: true,     // and it must chain to the fleet CA
-}, app).listen(PORT, () => console.log(`poll server on :${PORT} (state in SQLite)`));
+}, app);
+// A relayed model call can take as long as the provider's timeout
+server.requestTimeout = Math.max(300, Number(process.env.MODEL_RELAY_TIMEOUT || 900)) * 1000;
+server.listen(PORT, () => console.log(`poll server on :${PORT} (state in SQLite)`));

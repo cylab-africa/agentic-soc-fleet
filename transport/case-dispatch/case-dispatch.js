@@ -46,7 +46,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { openState, resolveNode as resolveBinding, enqueueDirective, queueDepth, ledgerAppend,
          ensureCaseTables, exportCaseTasks as writeCaseTasks }
   from '../common/state.js';
@@ -297,8 +297,11 @@ async function main() {
     const ttl = TTL[sev] > 0 ? TTL[sev] : 24;
     const rules = [...new Set(docs.map(d => d.rule))].sort();
     const text = buildDirective(c, host, node, docs, fresh.length - docs.length, await latestReport(c));
-    const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-    const taskId = `siem-case-${node.name}-${ts}`.slice(0, 128);
+    // The node name is only a readable prefix (truncated); a random UUID makes
+    // the id unique, and the unique part is never truncated. Two cases for the
+    // same node in the same second no longer collide.
+    const shortName = String(node.name).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 40);
+    const taskId = `siem-case-${shortName}-${randomUUID()}`;
 
     if (DRY) {
       console.log(`[dry-run] case ${c.id} (${host}) -> ${node.name} (${node.uid}, by ${node.by}): ${fresh.length} new alert(s), ` +

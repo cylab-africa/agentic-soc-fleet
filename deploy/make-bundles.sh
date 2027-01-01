@@ -7,7 +7,7 @@
 #           uncommitted changes included, labelled <HEAD>-dirty (for testing
 #           before a commit; never deploy a dirty bundle to production)
 #   outdir  default: ./dist
-# Produces <outdir>/<FLEET_LINE, default v0.3>-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,
+# Produces <outdir>/<FLEET_LINE, default v0.4>-<sha>/{orchestrator-install.tgz,ubuntu-node.tgz,macos-node.tgz,windows-node.zip,
 #   kali-pentest.tgz,SHA256SUMS}
 # There is no upgrade from v0.1 or from a fleet installed before the rename:
 # install-orchestrator.sh installs fresh, and a re-run upgrades v0.2-da3f643
@@ -16,8 +16,8 @@ set -euo pipefail
 
 REF="${1:-origin/main}"
 OUT="${2:-dist}"
-LINE="${FLEET_LINE:-v0.3}"   # release line in bundle names and VERSION files
-PATHS=(transport workspace siem-investigator assistant deploy)
+LINE="${FLEET_LINE:-v0.4}"   # release line in bundle names and VERSION files
+PATHS=(transport workspace siem-investigator assistant deploy pentest-harness)
 WORK=$(mktemp -d)
 # Portable archives: no extended attributes, ACLs or macOS metadata (GNU tar on
 # the hosts warns "Ignoring unknown extended header keyword
@@ -39,7 +39,8 @@ if [ "$REF" = worktree ]; then
     | tar --null -T - -cf - | tar -x -C "$WORK"
 else
   SHA=$(git rev-parse --short "$REF^{commit}")   # an annotated tag: its commit, not the tag object
-  git archive "$REF" "${PATHS[@]}" | tar -x -C "$WORK"
+  HAVE=(); for p in "${PATHS[@]}"; do if git cat-file -e "$REF:$p" 2>/dev/null; then HAVE+=("$p"); fi; done   # older refs have no pentest-harness
+  git archive "$REF" "${HAVE[@]}" | tar -x -C "$WORK"
 fi
 DEST="$OUT/$LINE-$SHA"
 # Line 2 of every VERSION file: when this bundle was built, so the installers
@@ -76,7 +77,7 @@ chmod 755 "$I/deploy/"*.sh "$I/deploy/agentic-fleet-firewall" "$I/siem-investiga
 # tools-macos.js is included so the same tree serves macOS nodes.
 U="$WORK/ubuntu"
 mkdir -p "$U/agentic-fleet" "$U/deploy"
-cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client,contain,actions}.js \
+cp "$T/node/"{host-id,install-times,register-node,poll-client,report-client,investigate-node,result-digest,check-model,model,tools-common,tools-linux,tools-macos,intent,gate,approvals,executor,exec-core,exec-service,exec-client,contain,actions}.js \
    "$T/node/loop-spec.json" "$T/node/policy.json" "$T/node/fleet-footprint.json" "$U/agentic-fleet/"
 mkdir -p "$U/deploy/lib"
 cp "$DP/install-node-linux.sh" "$U/deploy/"; cp "$DP/lib/node.sh" "$U/deploy/lib/"
@@ -126,6 +127,14 @@ K="$WORK/kali-pentest"
 mkdir -p "$K/deploy/lib" "$K/workspace"
 cp "$DP/install-pentest-agent.sh" "$K/deploy/"; cp "$DP/lib/common.sh" "$K/deploy/lib/"
 cp -R "$W/pentest-agent" "$K/workspace/pentest-agent"
+# The own-stack harness and the two model-layer files it uses, in the same
+# relative places as in the repository. Not installed yet: run it from here.
+if [ -d "$WORK/pentest-harness" ]; then
+  cp -R "$WORK/pentest-harness" "$K/pentest-harness"
+  mkdir -p "$K/transport/node" "$K/transport/registration"
+  cp "$T/node/model.js" "$K/transport/node/"; cp "$T/registration/model-relay.js" "$K/transport/registration/"
+  printf '{ "private": true, "type": "module" }\n' > "$K/transport/package.json"
+fi
 find "$K" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$K/deploy/install-pentest-agent.sh" "$K/workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm_scan.py"
 printf '%s\nbuilt %s\n' "$LINE-$SHA" "$BUILT" > "$K/VERSION"

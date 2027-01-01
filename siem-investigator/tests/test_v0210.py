@@ -59,7 +59,7 @@ class SourceScopeTests(unittest.TestCase):
         """A v0.2.9 note: pentest ranges typed as host ranges."""
         wrong = note(networks=PENTEST)
         self.assertFalse(ns.matches(wrong, "siem-01", ["10.20.30.21"], [], ["198.51.100.88"]))
-        self.assertEqual(ns.unmatched_networks(wrong, ["10.20.30.21", "10.40.0.165"]), PENTEST)
+        self.assertEqual(ns.unmatched_networks(wrong, ["10.20.30.21", "10.60.0.165"]), PENTEST)
         self.assertEqual(ns.unmatched_networks(note(networks=["10.20.30.0/24"]), ["10.20.30.21"]), [])
 
     def test_scope_text_and_within(self):
@@ -140,7 +140,7 @@ class BroadcastTests(unittest.TestCase):
         for ip in ("10.20.30.255", "10.20.30.0", "255.255.255.255", "224.0.0.251",
                    "0.0.0.0", "127.0.0.1", "ff02::1", "x"):
             self.assertFalse(correlate._can_be_host(ip), ip)
-        for ip in ("10.20.30.27", "10.40.0.188", "fd00::5"):
+        for ip in ("10.20.30.27", "10.60.0.188", "fd00::5"):
             self.assertTrue(correlate._can_be_host(ip), ip)
 
     def test_configured_subnet(self):
@@ -197,7 +197,7 @@ class UnnamedSuccessTests(unittest.TestCase):
         self.assertIn("Accepted", note_text)
 
     def test_named_logons_need_no_sample(self):
-        rows = [{"count": 3, "event.outcome": "success", "user.name": "admin", "source.ip": "10.40.0.100"},
+        rows = [{"count": 3, "event.outcome": "success", "user.name": "admin", "source.ip": "10.60.0.100"},
                 {"count": 40, "event.outcome": "failure"}]
         self.assertEqual(self.run_sample(rows, [{"x": 1}]), ([], []))
 

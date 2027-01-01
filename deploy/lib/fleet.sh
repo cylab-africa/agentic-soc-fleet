@@ -509,11 +509,13 @@ fleet_data_dirs() {
 fleet_install_code() {
   log "Installing the orchestrator code in $V02_DIR"
   fleet_data_dirs
-  mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec"
+  mkdir -p "$V02_DIR/common" "$V02_DIR/registration" "$V02_DIR/case-dispatch" "$V02_DIR/node-exec" "$V02_DIR/node"
   # Every shared module: the services import them (a missing one stops a service
   # at start-up; transport/tests/install-sets.test.mjs checks the lists below)
   cp "$T/common/"*.js "$V02_DIR/common/"
-  cp "$T/registration/"{registration-server,poll-server,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check,remediate-enqueue}.js "$V02_DIR/registration/"
+  cp "$T/registration/"{registration-server,poll-server,model-relay,enqueue-directive,operator-directive,queue-status,ledger-audit,pin-check,remediate-enqueue}.js "$V02_DIR/registration/"
+  # The model relay calls the provider with the node loop's own adapters
+  cp "$T/node/model.js" "$V02_DIR/node/"
   cp "$T/case-dispatch/"{case-dispatch,elastic-setup,dashboard-setup}.js "$V02_DIR/case-dispatch/"
   cp "$T/node/"{intent,approvals,mint-approval}.js "$V02_DIR/node-exec/"
   cat > "$V02_DIR/package.json" <<'JSON'
@@ -536,7 +538,7 @@ fleet_install_report_sink_code() {
   ( cd "$RS_DIR"
     [ -f package.json ] || npm init -y >/dev/null
     npm pkg set type=module >/dev/null
-    npm install @modelcontextprotocol/sdk express zod >/dev/null )
+    npm install '@modelcontextprotocol/sdk@^1.32.3' express 'zod@^4.6.7' >/dev/null )
   sudo mkdir -p /var/lib/agentic-fleet/reports /var/lib/agentic-fleet/dashboard-pending /var/lib/agentic-fleet/case-comment-pending
   sudo chown -R "$SERVICE_USER:$SERVICE_USER" /var/lib/agentic-fleet
 }
@@ -723,6 +725,68 @@ fleet_node_model() {
   fi
 }
 
+# The model relay (v0.4): nodes send their model calls to the poll server's
+# /model route over their mutual-TLS channel, and this orchestrator calls the
+# provider with the investigator's model and key, so no node holds a provider
+# key. On: writes model-relay.env and secrets/model-relay.key (readable by the
+# service account only) and offers nodes LLM_BACKEND=fleet at enrollment.
+# MODEL_RELAY_FLAG: true or false from --model-relay / --no-model-relay, empty
+# to ask (yes by default; kept as it is on a re-run).
+RELAY_FILE=/etc/agentic-fleet/model-relay.env
+RELAY_KEY_FILE=/etc/agentic-fleet/secrets/model-relay.key
+fleet_model_relay() {
+  local backend model url ca key on="${MODEL_RELAY_FLAG:-}"
+  backend="$(investigator_env LLM_BACKEND | tr '[:upper:]' '[:lower:]')"; model="$(investigator_env LLM_MODEL)"
+  url="$(investigator_env LLM_URL)"; ca="$(investigator_env LLM_CA_CERT)"; key="$(investigator_env LLM_API_KEY)"
+  if [ -z "$on" ]; then
+    if sudo test -f "$RELAY_FILE"; then on=true
+    elif [ -z "$backend" ]; then on=false
+    else
+      echo
+      info "Model relay: nodes can send their model calls through this orchestrator, which calls"
+      info "${backend} ${model} with the investigator's key, so no node holds a model provider key."
+      if confirm_yes "Relay the model for nodes?"; then on=true; else on=false; fi
+    fi
+  fi
+  if [ "$on" != true ]; then
+    if sudo test -f "$RELAY_FILE"; then
+      sudo rm -f "$RELAY_FILE" "$RELAY_KEY_FILE"
+      info "Model relay: off (removed $RELAY_FILE); nodes on LLM_BACKEND=fleet need their own model now"
+    else
+      info "Model relay: off (each node uses its own model and key)"
+    fi
+    return 0
+  fi
+  [ -n "$backend" ] && [ -n "$model" ] || { warn "Model relay: the investigator has no model set (LLM_BACKEND, LLM_MODEL); relay not set up"; return 0; }
+  [ "$backend" = ollama ] || [ -n "$key" ] || { warn "Model relay: the investigator's .env has no LLM_API_KEY; relay not set up"; return 0; }
+  sudo install -d -m 750 -o root -g "$SERVICE_USER" /etc/agentic-fleet/secrets
+  printf '%s\n' "# Model relay for nodes (written by install-orchestrator.sh on every run): the" \
+    "# poll server calls this model for nodes on LLM_BACKEND=fleet. No secrets here." \
+    "LLM_BACKEND=$backend" "LLM_URL=$url" "LLM_MODEL=$model" "LLM_CA_CERT=$ca" \
+    "LLM_TIMEOUT=$(investigator_env LLM_TIMEOUT)" "LLM_MAX_TOKENS=$(investigator_env LLM_MAX_TOKENS)" \
+    "LLM_PROMPT_CACHE=$(investigator_env LLM_PROMPT_CACHE)" \
+    "LLM_PLACEHOLDERS=$(investigator_env LLM_PLACEHOLDERS)" \
+    "INTERNAL_IP_RANGES=$(investigator_env INTERNAL_IP_RANGES)" \
+    "INTERNAL_DOMAIN_SUFFIXES=$(investigator_env INTERNAL_DOMAIN_SUFFIXES)" \
+    | sudo tee "$RELAY_FILE.new" >/dev/null
+  sudo chown root:"$SERVICE_USER" "$RELAY_FILE.new"; sudo chmod 640 "$RELAY_FILE.new"; sudo mv "$RELAY_FILE.new" "$RELAY_FILE"
+  if [ -n "$key" ]; then
+    printf '%s\n' "$key" | sudo tee "$RELAY_KEY_FILE.new" >/dev/null
+    sudo chown root:"$SERVICE_USER" "$RELAY_KEY_FILE.new"; sudo chmod 640 "$RELAY_KEY_FILE.new"
+    sudo mv "$RELAY_KEY_FILE.new" "$RELAY_KEY_FILE"
+  else
+    sudo rm -f "$RELAY_KEY_FILE"
+  fi
+  # Enrollment now offers nodes the relay instead of the provider itself
+  sudo test -f "$NODE_MODEL_FILE" && sudo cp -p "$NODE_MODEL_FILE" "$NODE_MODEL_FILE.bak"
+  printf '%s\n' "# Model offered to nodes at enrollment: the orchestrator's model relay (written by install-orchestrator.sh on every run)." \
+    "# No secrets: nodes on LLM_BACKEND=fleet hold no model provider key." \
+    "LLM_BACKEND=fleet" "LLM_URL=" "LLM_MODEL=$model" "LLM_CA_CERT=" \
+    | sudo tee "$NODE_MODEL_FILE.new" >/dev/null
+  sudo chmod 644 "$NODE_MODEL_FILE.new"; sudo mv "$NODE_MODEL_FILE.new" "$NODE_MODEL_FILE"
+  info "Model relay: on ($backend $model for nodes on LLM_BACKEND=fleet; key in $RELAY_KEY_FILE)"
+}
+
 # Uses CASE_REPORTER, DISPATCH_EVERY_MIN. An existing settings file is kept,
 # so operator edits (HOST_NODE_OVERRIDES, TTLs) survive an upgrade.
 fleet_write_case_dispatch() {
@@ -803,11 +867,15 @@ WantedBy=timers.target
 EOF
 }
 
-# Pin the report-sink's MCP tool descriptions (first time only; needs the
-# report-sink running). A changed description later fails the audit.
+# Pin the report-sink's MCP tool descriptions (needs the report-sink running).
+# A description that changes between installer runs fails the daily audit. A
+# run that has just installed the sink's code and packages updates the pin.
 fleet_pin_once() {
   mkdir -p "$(dirname "$PIN_FILE")"
-  [ -s "$PIN_FILE" ] && { info "report-sink tools already pinned ($PIN_FILE)"; return 0; }
+  # shellcheck disable=SC2086
+  if [ -s "$PIN_FILE" ] && "$NODE_BIN" "$V02_DIR/registration/pin-check.js" $PIN_ARGS >/dev/null 2>&1; then
+    info "report-sink tools already pinned ($PIN_FILE)"; return 0
+  fi
   # shellcheck disable=SC2086
   "$NODE_BIN" "$V02_DIR/registration/pin-check.js" $PIN_ARGS --write \
     && info "pinned the report-sink tool descriptions ($PIN_FILE)" \

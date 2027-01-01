@@ -75,11 +75,16 @@ $maxSteps = [math]::Max(2, [math]::Min(20, [int]$cfg.NODE_MAX_STEPS))
 $maxCalls = [math]::Max(1, [math]::Min(80, [int]$cfg.NODE_MAX_TOOL_CALLS))
 $perStep = [math]::Max(1, [math]::Min(8, [int]$cfg.NODE_CALLS_PER_STEP))
 $toolTimeoutMs = [math]::Max(5, [int]$cfg.NODE_TOOL_TIMEOUT) * 1000
+$toolStopMs = 10000      # how long a timed-out tool gets to stop
 $deadline = $started.AddMinutes([math]::Max(2, [double]$cfg.NODE_DEADLINE_MIN))
 $resultChars = [math]::Max(1000, [int]$cfg.NODE_RESULT_CHARS)
 # NODE_DEPLOYMENT_CONTEXT = false leaves the description of this host's own
 # fleet software out of the prompt (for example to measure what it changes).
 $deploymentContext = -not ([string]$cfg.NODE_DEPLOYMENT_CONTEXT -match '^\s*(0|off|false|no)\s*$')
+# NODE_FIRST_ROUND = false skips the fixed opening queries (loop-spec first_round)
+# that otherwise run before the first model call.
+$firstRound = -not ([string]$cfg.NODE_FIRST_ROUND -match '^\s*(0|off|false|no)\s*$')
+$firstRoundNote = ''
 $recentChars = [math]::Max(4000, [int]$cfg.NODE_RECENT_CHARS)
 $maxRows = [math]::Max(10, [math]::Min(1000, [int]$cfg.NODE_MAX_ROWS))
 $failedHint = 'A failed query is not evidence of absence. Retry it narrower, or say the point could not be checked.'
@@ -145,29 +150,103 @@ function ConvertTo-Cell($v) {
   return $s
 }
 
+# Full value, for evidence on the node (no newline strip, no 600-char cap).
+# ConvertTo-Csv quotes fields that contain commas, quotes or newlines.
+function ConvertTo-RawCell($v) {
+  if ($null -eq $v) { return '' }
+  return [string]$v
+}
+
+# A result too long for the prompt: instead of cutting it, the model gets the
+# row count, the most frequent values of each column (counted over every row)
+# and as many whole rows as fit, and the full result stays on this node. Same
+# output as digestCsv in node/result-digest.js.
+function Get-ResultDigest($clean, [int]$maxChars, [string]$savedAs) {
+  $rows = @($clean)
+  $cols = @($rows[0].PSObject.Properties | ForEach-Object { $_.Name })
+  $kept = if ($savedAs) { "; the full result is kept on this node as $savedAs)" } else { ')' }
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("(digest: $($rows.Count) rows do not fit in $maxChars characters$kept")
+  $lines.Add('Most frequent values per column (counts over all rows):')
+  foreach ($c in $cols) {
+    # Case-sensitive, like the JavaScript digest. Counted through the enumerator:
+    # $count.Count would return the entry of a value that is itself 'Count'.
+    $count = New-Object 'System.Collections.Generic.Dictionary[string,int]' ([StringComparer]::Ordinal)
+    foreach ($r in $rows) {
+      $v = [string]$r.$c
+      if ($v.Length -gt 80) { $v = $v.Substring(0, 80) }
+      if ($v -ne '') { if ($count.ContainsKey($v)) { $count[$v]++ } else { $count[$v] = 1 } }
+    }
+    $distinct = @($count.GetEnumerator()).Count
+    if ($distinct -eq 0) { continue }
+    $top = @($count.GetEnumerator() | Sort-Object @{ Expression = 'Value'; Descending = $true }, @{ Expression = 'Key' } | Select-Object -First 5)
+    $line = "  ${c}: " + (($top | ForEach-Object { "$($_.Key) ($($_.Value))" }) -join '; ')
+    if ($distinct -gt 5) { $line += " [$distinct distinct]" }
+    $lines.Add($line)
+  }
+  $head = $lines -join "`n"
+  $cap = [int][math]::Floor($maxChars * 0.6)
+  if ($head.Length -gt $cap) { $head = $head.Substring(0, $cap) + "`n  ..." }
+  $csv = @($rows | ConvertTo-Csv -NoTypeInformation -WarningAction SilentlyContinue)
+  $shown = New-Object System.Collections.Generic.List[string]
+  $shown.Add($csv[0])
+  $used = $head.Length + $csv[0].Length + 40
+  for ($i = 1; $i -lt $csv.Count; $i++) {
+    if ($used + $csv[$i].Length + 1 -gt $maxChars) { break }
+    $shown.Add($csv[$i]); $used += $csv[$i].Length + 1
+  }
+  return "$head`nFirst $($shown.Count - 1) of $($rows.Count) rows:`n" + ($shown -join "`n")
+}
+
+# Where a digested result's full CSV is kept: next to the job file, removed
+# with the job's other files. Returns the path, or '' when it cannot be saved.
+function Save-FullResult($rows, [string]$qid) {
+  try {
+    $file = Join-Path (Split-Path -Parent $JobFile) "$taskId-$qid.csv"
+    # Serialize the RAW rows (untruncated), not the prompt-truncated $clean, so
+    # the full result the digest points to really is complete (findings 7).
+    $full = foreach ($r in $rows) {
+      $o = [ordered]@{}
+      foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = ConvertTo-RawCell $p.Value }
+      [pscustomobject]$o
+    }
+    $text = (@($full | ConvertTo-Csv -NoTypeInformation -WarningAction SilentlyContinue) -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($file, $text, (New-Object System.Text.UTF8Encoding($false)))
+    return $file
+  } catch { return '' }
+}
+
 function Invoke-Collection([string]$name, [hashtable]$toolArgs) {
   # Runs one collection tool in its own runspace with a timeout.
   $ps = [powershell]::Create()
   [void]$ps.AddScript('param($m, $n, $a) $ErrorActionPreference = "Stop"; Import-Module $m; Invoke-FleetCollect -Name $n -ToolArgs $a')
   [void]$ps.AddArgument($toolsModule).AddArgument($name).AddArgument($toolArgs)
-  $h = $ps.BeginInvoke()
-  if (-not $h.AsyncWaitHandle.WaitOne($toolTimeoutMs)) {
-    [void]$ps.BeginStop($null, $null)
-    throw "timed out after $($toolTimeoutMs / 1000) seconds"
-  }
-  try { $out = $ps.EndInvoke($h) }
-  catch {
-    $e = $_.Exception
-    while ($e.InnerException) { $e = $e.InnerException }
-    throw $e.Message
-  } finally { $ps.Dispose() }
-  return @($out)
+  $release = $true
+  try {
+    $h = $ps.BeginInvoke()
+    if (-not $h.AsyncWaitHandle.WaitOne($toolTimeoutMs)) {
+      # Wait for the stop, but not forever: a tool inside a system call only
+      # stops when that call returns, and Dispose would wait for it too. Such a
+      # tool is left to end with this process (one process per directive).
+      $stop = $ps.BeginStop($null, $null)
+      $release = $stop.AsyncWaitHandle.WaitOne($toolStopMs)
+      if (-not $release) { Write-FleetLog $logName "task ${taskId}: $name did not stop within $($toolStopMs / 1000) seconds of its time limit" warn }
+      throw "timed out after $($toolTimeoutMs / 1000) seconds"
+    }
+    try { $out = $ps.EndInvoke($h) }
+    catch {
+      $e = $_.Exception
+      while ($e.InnerException) { $e = $e.InnerException }
+      throw $e.Message
+    }
+    return @($out)
+  } finally { if ($release) { $ps.Dispose() } }
 }
 
 $evidence = New-Object System.Collections.ArrayList
 $script:case = [ordered]@{}
 $script:toolCalls = 0
-$script:tokens = 0
+$script:tokens = 0; $script:cacheRead = 0; $script:cacheWrite = 0
 
 # A query the investigation already ran, by tool and arguments (key order
 # ignored). A repeat is not run again: it would spend a call on a result the
@@ -213,12 +292,10 @@ function Add-Evidence([int]$step, [string]$tool, $toolArgs) {
         [pscustomobject]$o
       }
       $body = (@($clean | ConvertTo-Csv -NoTypeInformation -WarningAction SilentlyContinue) -join "`n")
-      if ($more) { $body += "`n(more rows exist: narrow the filters or the time window)" }
     }
     $cut = $body.Length -gt $resultChars
-    if ($cut) {
-      $body = $body.Substring(0, $resultChars) + "`n(result cut at $resultChars characters: narrow the filters)"
-    }
+    if ($cut) { $body = Get-ResultDigest $clean $resultChars (Save-FullResult $rows $q.id) }
+    if ($more) { $body += "`n(more rows exist: narrow the filters or the time window)" }
     $q.text = "$($q.id) $tool $($q.args) -> $($q.rows) row$(if ($q.rows -ne 1) { 's' })`n$body"
     # Every matching row fit and was shown, so the same filters with any other
     # limit cannot return anything new.
@@ -250,14 +327,32 @@ function Get-StepPrompt([int]$step, [string]$mode, [string]$nudge) {
   $instr = Format-Template $spec.instructions[$mode] @{ calls_per_step = $perStep }
   $caseText = if ($script:case.Count) { ConvertTo-FleetJson $script:case } else { 'empty' }
   $qc = [string]$job.queue_context
-  return Format-Template (@($spec.step_prompt) -join "`n") @{
-    host = $hostName; step = $step; max_steps = $maxSteps; tool_calls = $script:toolCalls; max_tool_calls = $maxCalls
+  # {cache_break} splits the prompt into its stable start (host, directive,
+  # queue context) and the step's state, so the start can be cached.
+  $text = Format-Template (@($spec.step_prompt) -join "`n") @{
+    cache_break = $cacheBreak; first_round = $firstRoundNote; host = $hostName; step = $step; max_steps = $maxSteps; tool_calls = $script:toolCalls; max_tool_calls = $maxCalls
     minutes_left = [math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalMinutes); now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     directive = [string]$job.directive; queue_context = $qc; case_file = $caseText; queries = $queries; latest = $latest
     nudge = $nudge; instruction = $instr }
+  return ,@($text -split [regex]::Escape($cacheBreak))
 }
+$cacheBreak = [string][char]0 + 'cache-break' + [char]0
 
 # ------------------------------------------------------------------ the loop
+
+# The first evidence round: queries almost every investigation starts with,
+# run before the first model call so the model starts from their results.
+if ($firstRound -and $spec.Contains('first_round')) {   # $spec is a dictionary, not an object
+  $ids = @()
+  foreach ($f in @($spec.first_round)) {
+    if (@(Get-FleetToolNames) -notcontains [string]$f.tool -or $script:toolCalls -ge $maxCalls) { continue }
+    $fargs = @{}
+    if ($f.Contains('args') -and $f.args) { foreach ($k in $f.args.Keys) { $fargs[[string]$k] = $f.args[$k] } }
+    Add-Evidence 0 ([string]$f.tool) $fargs
+    $ids += $evidence[$evidence.Count - 1].id
+  }
+  if ($ids.Count) { $firstRoundNote = Format-Template ([string]$spec.first_round_note) @{ ids = ($ids -join ', ') } }
+}
 
 $final = $null
 $endReason = 'the step limit was reached'
@@ -268,7 +363,14 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
   $step++
   if ($mode -eq 'normal' -or $mode -eq 'query') {
     if ($step -ge $maxSteps -or $script:toolCalls -ge $maxCalls -or $empty -ge 2 -or
-        ([DateTime]::UtcNow.AddMinutes(3) -gt $deadline)) { $mode = 'final' }
+        ([DateTime]::UtcNow.AddMinutes(3) -gt $deadline)) {
+      $mode = 'final'
+      # Used only if the model then gives no assessment
+      $endReason = if ($empty -ge 2) { 'the model stopped calling tools' }
+                   elseif ($script:toolCalls -ge $maxCalls) { 'the query limit was reached' }
+                   elseif ($step -ge $maxSteps) { 'the step limit was reached' }
+                   else { 'the time limit was near' }
+    }
   }
   $offered = switch ($mode) {
     'normal' { $collectDecl + $controlDecl }
@@ -276,13 +378,14 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
     'final'  { $controlDecl }
     'finish' { @($controlDecl | Where-Object { $_.name -eq 'finish_investigation' }) }
   }
-  $prompt = Get-StepPrompt $step $mode $nudge
+  $promptParts = Get-StepPrompt $step $mode $nudge
+  $prompt = $promptParts -join ''
   $nudge = ''
   $reply = $null
   # No model call may outlast the investigation's deadline.
   $model.timeout = [int][math]::Max(60, [math]::Min($modelTimeout, ($deadline - [DateTime]::UtcNow).TotalSeconds))
   for ($attempt = 1; $attempt -le 2 -and -not $reply; $attempt++) {
-    try { $reply = Invoke-FleetModel -Settings $model -System $system -User $prompt -Tools $offered -Force $true }
+    try { $reply = Invoke-FleetModel -Settings $model -System $system -User $prompt -UserParts $promptParts -Tools $offered -Force $true }
     catch {
       Write-FleetLog $logName "task ${taskId}: step $step model call failed (attempt $attempt): $($_.Exception.Message)" warn
       if ($attempt -eq 2) { $modelError = $_.Exception.Message } else { Start-Sleep -Seconds 10 }
@@ -290,6 +393,7 @@ while ($step -lt $maxSteps -or $mode -eq 'finish') {
   }
   if (-not $reply) { $endReason = "the model failed: $modelError"; break }
   $script:tokens += [int]$reply.tokens
+  $script:cacheRead += [int]$reply.cache_read; $script:cacheWrite += [int]$reply.cache_write
   $calls = @($reply.calls)
   if (-not $calls.Count) { $empty++; $nudge = $spec.nudges.no_calls; if ($mode -eq 'final') { $mode = 'finish' } elseif ($mode -eq 'finish') { break }; continue }
   $empty = 0
@@ -458,7 +562,7 @@ $secs = [int]([DateTime]::UtcNow - $started).TotalSeconds
 $lines.Add('')
 $lines.Add("Engine: AI Fleet node loop (Windows PowerShell $($PSVersionTable.PSVersion)); model $($model.backend)/$($model.model); " +
            $(if ($deploymentContext) { '' } else { 'deployment context off (NODE_DEPLOYMENT_CONTEXT); ' }) +
-           "$step step(s), $($evidence.Count) quer$(if ($evidence.Count -eq 1) { 'y' } else { 'ies' }), about $($script:tokens) tokens, $secs s; ended: $endReason. " +
+           "$step step(s), $($evidence.Count) quer$(if ($evidence.Count -eq 1) { 'y' } else { 'ies' }), about $($script:tokens) tokens (cache read $($script:cacheRead), written $($script:cacheWrite)), $secs s; ended: $endReason. " +
            'Read-only collection; nothing on this host was changed.')
 
 Write-Result $status ($lines -join "`n")

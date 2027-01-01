@@ -14,6 +14,506 @@ follow semantic versioning.
   the SIEM AI Assistant: host containment and a catalogue of host actions
   with recorded undo, single-use approvals, and fleet-wide on/off and
   live/dry-run settings; two-factor sign-in for the assistant.
+- **v0.4 line** (tagged `v0.4.0` 2027-01-01) — a pentest agent on the fleet's own
+  harness, placeholders for sensitive values in calls to hosted models, and a
+  model relay so nodes hold no provider key.
+
+## [v0.4.0] — 2027-01-01
+
+**Highlights:** a pentest agent on the fleet's own harness instead of OpenClaw,
+with the approved scope enforced by a firewall and commands in a sandbox;
+placeholder-based privacy, on by default, for triage, investigations, relayed
+nodes and the pentest agent; and a model relay, so nodes hold no provider key.
+The harness has been tested for functionality.
+
+### Changed
+- **Pentest gate: fewer approval and scope false positives from the live run.**
+  A read redirect to `/dev/null` inside a loop's command substitution (a gobuster
+  sweep) is no longer read as a system-path write. Words such as `reboot` or
+  `factory-reset` inside a non-shell heredoc body (a Python script's strings or
+  report prose) are treated as data, not commands, while a shell heredoc that
+  actually runs a destructive command is still caught. DNS query names
+  (`version.bind`, `example.com`) passed to an in-scope resolver with `dig`,
+  `host` or `nslookup` are no longer scope-checked as targets, though an
+  out-of-scope `@server` is still refused. A shell heredoc body is now
+  scope-checked, closing a gap where a `bash <<EOF` body skipped the per-command
+  check.
+- **Heredocs are read the way the shell reads them (`src/shell.mjs`).** The
+  destructive gate and the scope check share a small shell lexer that follows
+  quotes, comments, substitutions and pipelines. A quoted or commented `<<` no
+  longer hides the commands after it, and a body is treated as plain data only
+  when every command that receives it just reads text; a body for a wrapper, a
+  later command in the pipeline, a script the same line runs, or an unknown
+  command is checked as shell. In Python, Perl, Ruby, PHP and Node bodies, only
+  the values that reach a command-running call count, so a list containing
+  `reboot` beside a harmless `os.system` call is not gated.
+- **Scripts the agent wrote are checked when they run.** Before a command runs a
+  script from a folder the agent can write to, the harness reads the script, and
+  the local files it imports or sources, and asks for approval if it finds a
+  destructive action. A script path it cannot work out also needs approval.
+  Installed tools are not inspected.
+- **`awk` and `sed` programs that run commands are checked,** from a heredoc, a
+  script file or the command line (`awk 'BEGIN { system("...") }'`, sed's `e`
+  command). So is text kept in a variable that the same line then runs, or sent
+  to a shell through `tee >(...)`. Ordinary text processing is unaffected.
+- **Commands after an evidence wrapper are checked.** A second line or command
+  after `run.py -- ...` or `summarize.py ...` was read as part of the first and
+  could pass as read-only.
+- **A DNS resolver named by hostname** (`dig @dns.example`) is checked against
+  the scope.
+- **GVM sweep timeout is durable.** A timed-out task is no longer revived to
+  `started` by a status refresh while GVM still reports it Running, and the
+  `sweep --wait` loop treats a timed-out task as terminal, so one stuck scan
+  cannot keep the sweep cycling. The sweep's summary no longer counts it as active.
+- **GVM sweep cannot wait forever on a stuck scan.** Each task records a stable
+  `started_at`, and `sweep --wait` fails (and, with `stop_on_timeout`, stops)
+  any active task older than its `max_scan_minutes` instead of only collecting
+  tasks GVM reports Done.
+- **Pentest report: the Executive Summary must cover every finding.** The
+  `pentest-report` skill now requires the summary's severity counts to match the
+  findings table and to account for every finding, so a late GVM-derived finding
+  is not dropped from the narrative.
+- **Pentest scope checks ignore local code and file data.** Here-doc bodies,
+  output-file suffixes such as `.hdr` and `.stdin`, file globs, local search
+  patterns, and browser-version strings such as `Chrome/120.0.0.0` are no longer
+  mistaken for network targets. Local process and directory commands are also
+  classified without a scope lookup. Real URLs and addresses are still checked.
+- **Public-only scopes preserve the operator SSH session.** The firewall allows
+  the exact return tuple of the active SSH connection (server port to the
+  operator's client port), because the netdev egress chain cannot use conntrack.
+  The web UI port forward and a live shell survive while arbitrary out-of-scope
+  traffic stays blocked.
+- **GVM plan status follows the task manifest.** A planned task naming GVM,
+  Greenbone or OpenVAS is auto-activated when a GVM task is waiting or running,
+  so it no longer sits at `planned` while the scan is already active.
+- **Credential paths expand `~` to the operator home under sudo.** The scope
+  warning now uses the operator account's home instead of root's, so
+  `~/.env_GVM` resolves correctly when the harness runs through sudo.
+- **Report metadata uses exact times.** `get_status` now exposes the exact UTC
+  start and current time, and the report skill requires that window rather than
+  an approximate one.
+- **Pentest findings can be revised without duplicates.** `update_finding` changes an
+  existing finding by id, including setting its status to rejected, and the harness
+  prompt tells the agent to use it rather than recording the same issue again.
+  Rejected findings no longer inflate the live finding counts in the web UI or the
+  run summary.
+- **The pentest approval gate has fewer false positives.** Read-only endpoint names
+  such as `reboot-info` no longer match the destructive reboot rule. Recursive
+  cleanup of a literal `/tmp` tree is allowed when the command has a private
+  sandbox `/tmp`. Non-temp paths, globs and unsandboxed deletes stay gated.
+- **Pentest evidence and report paths are clear.** The prompt now states that
+  `PENTEST_EVIDENCE_DIR` is the already-created writable evidence folder, so skill
+  examples that say `evidence/current` map there and no write-probe files are
+  needed. When an agent writes a detailed report under `report/`, the final
+  message also lists that path alongside `report.md`.
+- **Pentest scopes accept natural-language port sets and literal targets.**
+  The port grammar now accepts `U:top100` for Nmap's top 100 UDP ports alongside
+  explicit numbers, ranges and `T:*`/`U:*`. Scope entries must be one literal IP,
+  CIDR range, URL or host name, so descriptions such as `192.168.50.21 (this
+  host)` or `any host reachable only via the internet` are rejected while
+  drafting. When three drafts are rejected, the operator sees the validator's
+  last error instead of only the generic hint.
+- **Pentest agent: scope approval is the autonomy boundary.** After the operator
+  approves the scope, in-scope commands run without a per-command prompt in both
+  the web UI and headless runs, including exploitation, credential attacks and
+  post-exploitation when the scope authorizes them. Only out-of-scope targets
+  (refused) and potentially destructive or denial-of-service actions (a new
+  always-on gate: flooding, deletion, overwriting, shutdowns, account or password
+  changes, dropping database data, mutating HTTP methods) stop for a human, who
+  approves in the web UI or at the terminal with `--attended`; unattended they are
+  refused and recorded. `--supervised` restores a prompt before every command the
+  classifier does not know to be read-only. The accepted-risk and auto-approval
+  decisions are written to the engagement log and report.
+- **Pentest approvals are explicit decisions.** An approval is answered only by
+  Allow/Decline (a new `/api/approval` endpoint and the web buttons) or an exact
+  yes/no; any other message is queued for the agent and the request keeps waiting,
+  so an unrelated question can no longer silently decline a command.
+- **Pentest scope checks fewer false positives.** Read-only local commands (grep,
+  cat, jq, ...) that make no network connection are not scope-checked, so reading
+  an evidence file that contains an out-of-scope address is allowed; `--exclude`
+  / `--excludefile` values and shell-variable targets are not treated as targets;
+  and `for_each_host` runs one command across several in-scope hosts (each
+  validated) in place of a shell loop. A `run.py`/`summarize.py` wrapper is
+  classified by its inner command.
+- **Pentest port scopes stay compact.** An all-ports scope (`T:1-65535` or the
+  new `T:*`/`U:*`) is emitted as an nftables interval, not 65,535 rules, so the
+  ruleset loads in well under a second.
+- **Pentest agent starts Greenbone early and does not miss hosts.** When the GVM
+  helper is installed and the engagement scans hosts, the harness generates a
+  GVM config from the approved scope (its `allowed_targets`), supplies the GMP
+  password from the operator's credentials, and runs the precondition `check` at
+  engagement start (so a syncing feed, a missing password, or an out-of-scope
+  config shows in the first minute, not after an hour). The config and password
+  reach the Greenbone helper through the environment, never the model or the
+  evidence, so the agent passes neither `--config` nor a password. The agent
+  is told, with the exact helper commands, to put a GVM task in its plan and
+  launch it detached early; a hostless mobile or source engagement is not told to
+  scan with GVM. A scanning or enumeration task (matched by phase or title)
+  cannot be marked done while a host found so far has no recorded service scan.
+- **Pentest GVM feed waits survive the sandbox.** `--wait-for-feed` now waits in
+  the helper process and starts the task when the NVT feed clears. It no longer
+  starts a child worker that bwrap kills when the helper exits. The agent runs
+  the scan as a background shell job and polls `job_status`. The queue marker is
+  removed when the task starts or the wait times out. The docs now cover the
+  feed-sync disk requirement, including the SCAP CVE import's disk use and the
+  read-only filesystem recovery.
+- **Pentest status and recon throughput.** A new `get_status` tool reports
+  elapsed time, the plan, the hosts found and which still lack a service scan, and
+  the open-port count; in auto mode the non-destructive recon and scan commands
+  that dominate a run (not just the fully read-only ones) run 3 at a time by
+  default, while exploitation, credential attacks, post-exploitation and
+  destructive actions stay sequential.
+- **Pentest destructive gate reads commands, not words.** The destructive/DoS
+  gate now parses each shell segment and matches command names and real options,
+  so a destructive word in a path or a search pattern (`cat /etc/passwd`,
+  `grep -R "shutdown" ...`) is no longer blocked, while a mutating HTTP method
+  written `curl --request=DELETE` (with the `=`) is caught like `-X DELETE`.
+  `awk`, `sed`, `tee`, `find` and `mkdir` are no longer treated as read-only
+  local commands, so they are scope-checked (and, in auto mode, logged) rather
+  than skipping the check. The gate also looks THROUGH command wrappers
+  (`sudo`, `env`, `timeout`, `nice`, `xargs`, ...), interpreter payloads
+  (`sh -c`, `python3 -c`), `find -delete` / `-exec`, `ssh` remote commands, and
+  remote-exec flags (`nxc -x`), and matches long-form flags (`rm --recursive
+  --force`, `-XDELETE`), so a destructive action cannot hide behind a wrapper.
+- **Pentest agent carries lessons between engagements (on by default).** The
+  agent is shown a bounded, engagement-type-filtered digest of generalized
+  tradecraft from earlier runs and records new lessons with a `record_lesson`
+  tool; at the end of the run they graduate into the shared store. A lesson is
+  generalized tradecraft only: one that names a client host, address, URL,
+  credential or finding is refused, so the store is client-free by construction,
+  and the digest is capped so it never grows the per-step prompt. The store is
+  one capped, aged JSON file whose records are node-and-edge shaped, so a graph
+  view is a projection rather than a migration. `--no-save-lessons` keeps a run's
+  lessons pending (`lessons-pending.json`) for review instead of graduating them;
+  `--no-lessons` (or `LESSONS=off`) turns the feature off. See
+  `pentest-harness/DESIGN.md`.
+- **Lessons sanitizer hardened (client-free by construction).** Every field of a
+  lesson (not only the text) is checked; a lesson is refused if any field holds
+  an IP, a URL of any scheme (ldap/smb/ssh/...), an email, an FQDN, a credential
+  phrase, a placeholder token, or a host/domain/asset name from the current
+  scope, or if the text is instruction-like (so a lesson can never become a
+  directive to a later run). Prior lessons are injected as clearly delimited
+  untrusted data, and the shared store is hidden from the agent's sandbox so the
+  only path to it is the bounded digest.
+- **GVM secret and scope handling.** `GVM_PASSWORD`/`GVM_SCAN_CONFIG` are given
+  only to a command that invokes the `gvm_scan.py` helper, not to every shell
+  command. The generated GVM config now carries the approved scope's
+  out-of-scope entries as `denied_targets` (an excluded host inside an allowed
+  CIDR is refused), starts from the operator's seeded config so their
+  `gmp_username`/profile/exclusions survive, and reads `GVM_USER`. A startup note
+  flags that running via `sudo` as root may be refused by the gvmd socket.
+- **Redirection overwrites of system paths are destructive.** A read-safe command
+  that redirects into `/etc`, `/usr`, `/boot`, ... (`cat x > /etc/passwd`) is now
+  classified destructive and not read-only; `/tmp` and `/dev/null` are unaffected.
+- **Coverage from discovery evidence.** `get_status` and the close-out note now
+  also flag in-scope hosts that appear in the engagement's scan output but were
+  never recorded as assets, so a discovered host is not silently dropped.
+- **Pentest fixes:** tool output directories (nmap `-oA`, ...) are created before
+  the tool runs; asset properties no longer render as `[object Object]`; a
+  credentials file that does not exist (including a case-mismatched path) is
+  flagged while the scope is drafted, not after approval.
+- **The pentest agent does not start without its protections.** A live engagement
+  needs the scope firewall and the sandbox. `--unsafe` starts it anyway; the
+  engagement log and the report record the accepted risk. `--dry-run` still works
+  without them. A `--scope` run now needs `--apply-netfilter`.
+- **The pentest agent asks about possible host names.** With masking on, a message
+  with an unknown hyphenated name, such as `dev-lab-server`, stays on the host
+  until the operator says whether it is a host name.
+- **Model relay: the daily token budget holds for calls made at the same time.**
+  A call's likely cost is reserved before it is made and corrected after it. A
+  reservation survives a crash, and calls stop while usage cannot be recorded.
+- **Running the pentest agent without a browser** is documented in doc 05: the
+  requests behind the web page, shell helpers for them, and prepared scope files.
+- **User names cannot rewrite the triage instructions.** A failed logon with a
+  name such as `malicious` or `verdict` turned those words into `USER_n` tokens
+  in the prompt itself. Words the prompts depend on are no longer treated as user
+  names, or remembered for later runs. A remembered name expires after 30 days
+  unless it is seen again, and resetting the investigator's memory clears them.
+- **Pentest harness:** a refused command is written to `state.json` at once.
+- **Shared memory is trimmed a little at a time.** A triage prompt slightly over
+  its cap lost most of the shared memory; now only the oldest part goes.
+- **Triage user-name masking is run-wide and remembers earlier users.**
+  Triage now reads linked events for every host and registers their user
+  names, host-context owners, analyst-note authors, users listed in memory,
+  and users seen by earlier runs before the first model call. The known-user
+  registry is local to the host and is also used by investigations, so shared
+  memory masks identically across hosts and cannot change when a later host
+  adds a name. Memory and notes that only contain a previously seen user name
+  are now masked on the next run.
+- **The triage prompt cap covers shared memory and host context.** Long
+  top-level context values such as `host_context` are shortened when the
+  prompt is over budget. If shared memory alone is too large, its oldest
+  portion is trimmed. A prompt that still exceeds
+  `TRIAGE_MAX_PROMPT_TOKENS` is refused with an explicit size error instead of
+  being sent.
+- **Pentest scoping chat pre-registers bare host names.** Before any operator
+  text reaches the model, the harness asks once whether the operator will use
+  bare host names and accepts a comma-separated list or none. IP-only
+  operators reply none and continue normally. Names are also preloaded from
+  `/etc/hosts`, the local host, `--hostnames FILE`, and `PENTEST_HOST_NAMES`.
+  Bare names ending in a digit in messages or tool output are registered
+  before the next model step.
+- **Pentest command classification covers every shell segment and option.** A
+  compound line is split into simple commands and each is classified, so
+  `nmap 127.0.0.1; curl http://x` no longer passes because its first command is
+  read-only; an unclassified segment always needs operator approval, even when
+  the phase label or another segment is authorized. Read-only tools are
+  accepted only with options from their per-tool allowlist (`nmap --script`,
+  `nmap -iL` and `cat --output=x` now need approval) and `masscan` is no longer
+  treated as read-only.
+- **Pentest scope holds against L2 (AF_PACKET) sends.** The `inet` output hook
+  sees raw IP sockets but not the `AF_PACKET` frames used by `masscan` and
+  `nmap --send-eth`. The ruleset now also installs a `netdev` egress chain on
+  each non-loopback interface with a global address or default route, applying
+  the same scope and allowing ARP and IPv6 neighbour discovery. `apply()`
+  discovers those interfaces and refuses to load when it finds none; teardown
+  removes both tables. Verified in an isolated Linux container (kernel 7.0,
+  nftables 1.0.9): the `inet`-only rules delivered an out-of-scope AF_PACKET
+  frame, while the `netdev` chain dropped it and still delivered an in-scope
+  frame.
+- **Pentest shell commands are not authorized by a phase label.** A command
+  outside the vetted read-only recon allowlist, including `curl`, interpreters
+  and arbitrary scripts, now requires operator approval. Without an attending
+  operator it is refused. While the network firewall or filesystem sandbox is
+  unavailable, every shell command is refused unless `--unsafe` is passed. This
+  closes the gap where a model could label an arbitrary exploit command `recon`
+  and avoid the exploitation/credential/post-exploitation gate.
+- **One evidence folder per pentest engagement.** A new
+  `skills/pentest-output/scripts/engagement.py start --name <short-name>`
+  creates `evidence/<YYYY-MM-DD>-<short-name>/` (with `engagement.json`) and
+  points `evidence/current` at it; `show` and `end` print and remove the
+  link. AGENTS.md has the agent start it at kickoff, every skill's example
+  paths write under `evidence/current/`, `run.py` follows the link (and warns
+  when no engagement is started), and the Greenbone helper's `evidence_dir`
+  default is now `auto`, the current engagement's `scanning/gvm/` (the earlier
+  default `evidence/scanning/gvm` means the same). One engagement's files no
+  longer mix with another's, and an engagement is archived or deleted as one
+  folder. Files from earlier engagements stay where they are.
+- **Investigation tool errors say what to pass.** In production, 70% of
+  investigations had a failed query, most often a process tree asked for with
+  a host name instead of a process ID. `process_tree` now refuses a value that
+  cannot be a `process.entity_id` before querying and says how to get one
+  (`event_search` grouped by `process.entity_id`; a PID gets the matching
+  filter). `event_search` names the field to use instead of one it does not
+  offer (`process.user.name` → `user.name`, `process.parent.executable` →
+  `process.parent.name`, close spellings), and explains how to match IP
+  fields. A query that times out is retried once on the most recent half of
+  its window, as a memory-limit failure already was. Chat uses the same tools.
+- **Triage prompts are bounded.** Some hosts with a flood of linked events
+  made prompts of about 250k tokens (a normal one is about 20k), and the
+  model call failed. Above `TRIAGE_MAX_PROMPT_TOKENS` (default 60,000, in
+  Settings > Triage) the host's linked events, then its integration and new
+  alert groups, are summarized before the call: row count, time span, the
+  ten most frequent values of the main fields (counted over every row), and
+  a sample of 40 rows with long values cut. The prompt tells the model, and
+  the run log names what was summarized.
+- **Node results are summarized, not cut.** A node tool result longer than
+  `NODE_RESULT_CHARS` (default 12,000) was cut mid-row with "narrow the
+  filters", which cost the loop a step. It is now shown as a digest: the row
+  count, the five most frequent values of each column counted over every row,
+  and as many whole rows as fit. The full result is kept on the node next to
+  the job file (`<task id>-Q<n>.csv`, root or SYSTEM only). Linux and macOS
+  (`node/result-digest.js`, new) and Windows (`investigate-node.ps1`) give the
+  same output.
+
+- **Prompt caching.** Prompts are now sent stable part first, and for Claude
+  models (through the `anthropic` backend or a LiteLLM gateway) the stable
+  part carries cache marks, so the provider bills it at a fraction of the
+  input price after the first call. Investigations: the system prompt and tool
+  definitions, the memory (the same for every investigation of a run) and the
+  seed (the same for every step); only the step's state is new. Triage: the
+  instructions and the run's memory, shared by every host of a run. Node
+  loop (Linux, macOS, Windows): the system prompt, tool definitions and the
+  directive. The step prompt in `loop-spec.json` now puts the host, directive
+  and queue context first. `LLM_PROMPT_CACHE` (`auto`, `on`, `off`; in
+  Settings > Model and in node settings) controls it; `auto` leaves other
+  providers, which cache on their own, untouched. Triage and investigation
+  reports record `cache_read_tokens` and `cache_write_tokens`, and the node's
+  run log line gives the same counts.
+
+- **A first evidence round in code.** Before the first model call, an
+  investigation now runs the queries almost every one starts with: the
+  host's alerts, its logons, its rare external connections and the process
+  trees of the first two alerting processes. A node runs `first_round` from
+  `loop-spec.json` (host overview, recent logons, current network
+  connections). The model starts from their results and is told which query
+  IDs they are, instead of spending its first step asking for them. They
+  count against the tool-call budget like any query.
+  `INVESTIGATION_FIRST_ROUND` (Settings > Investigation) and
+  `NODE_FIRST_ROUND` (node settings) turn it off.
+
+- **Model relay: nodes hold no model provider key.** A node on the new
+  `LLM_BACKEND=fleet` sends each model step to the poll server's `/model`
+  route over the mutual-TLS channel it polls on, identified by its client
+  certificate, and the orchestrator calls the provider with a key no node
+  holds (`/etc/agentic-fleet/model-relay.env` and
+  `secrets/model-relay.key`, from the investigator's model and key). The
+  node gets only the result. One key to rotate instead of one per node; a
+  removed node loses the model with its certificate; an Ollama on the
+  orchestrator serves every node. `install-orchestrator.sh` asks to turn it
+  on (`--model-relay`, `--no-model-relay`), enrollment then offers nodes the
+  relay, and the Linux, macOS and Windows node installers use it, ask for no
+  key and remove an old one. At most two calls at a time per node; each call
+  is logged with its node, tokens and cache use. Each node has limits per
+  minute and a daily token budget, which a restart does not reset. See doc 03,
+  "Model relay".
+
+- **Placeholders for sensitive values** (`LLM_PLACEHOLDERS`, on by default,
+  also after an upgrade; Settings > Model). Before every triage and investigation model
+  call, internal IP addresses, internal host names and the data's user names
+  become tokens (`IP_1`, `HOST_2`, `USER_3`), and the replies and tool-call
+  arguments are swapped back before anything runs, so reports and cases keep
+  the real values. One mapping per triage run or investigation keeps prompts
+  cacheable. The model relay does the same for nodes' internal addresses and
+  the fleet's host names. Chat, note suggestions and ATT&CK mapping are not
+  covered yet. See doc 09, "What the model provider sees".
+
+- **Passwords stay out of pentest command lines and evidence.** `run.py`
+  takes `--redact-file <file>` (and `--redact-env <NAME>`): the password is
+  replaced with `[REDACTED]` in the saved log and the digest as the output
+  streams, so a tool that echoes it (netexec prints it on every successful
+  login) never writes it to disk, and a command whose arguments contain it is
+  refused. The `pentest-output` skill shows the pattern (a mode-600 file
+  handed to netexec's `-p`, xfreerdp's `/from-stdin`), the AD, network and
+  data-exposure examples use it, and AGENTS.md forbids passwords in any
+  process's arguments.
+- **Greenbone credentialed scans check the login port first.** With `--auth
+  smb` (or `ssh`) the helper checks that TCP 445 (or the SSH port) answers
+  before storing a credential, refuses the scan with "SMB (TCP 445) is not
+  reachable" when it does not, and adds the port to the scan when the port
+  list left it out. Before, a Windows host exposing only RDP gave a finished
+  scan with the login "not reported". `login_port_check` turns it off.
+- **Provided credentials are not a finding.** The `pentest-report` skill
+  rates what testing with the operator's credentials revealed (for example
+  `NOPASSWD: ALL` sudo) instead of "the provided account is an
+  administrator", and recommends rotation only for credentials exposed beyond
+  the operator's intent, never when the operator said it is not needed.
+- **The agent asks before running commands over RDP** (it disconnects anyone
+  logged in) and prefers SMB, WinRM or SSH for proof of access.
+
+### Fixed
+- **Pentest `run.py`: `--redact-file` understands settings files.** It redacted
+  only whole lines, so with a `NAME=password` file the password alone was kept in
+  the evidence. The password on such a line (or `name: password`) is now redacted.
+- **Pentest `run.py`: `--timeout` now stops the tool.** It ended only the shell,
+  so a scan or attack tool could keep running past its limit (all earlier
+  versions). The command now runs in its own process group, which is stopped on
+  a timeout, on Ctrl-C and when `run.py` itself is ended. Commands with the same
+  label in the same second no longer overwrite each other's evidence.
+- **Security: `zod` 4 in the report sink**, for GHSA-mrhx-c7xc-m3w5 (memory
+  exhaustion on oversized input). It words the sink's tool description
+  differently, so the installer now updates its pin after installing the
+  sink; before, the daily audit would have reported a changed tool.
+- **The model relay tells nodes only what kind of failure it was.** After a
+  timeout or a refused connection, the provider's address reached the node
+  and its report, and a provider's error text could too. Those details are
+  now only in the orchestrator's log (`journalctl -u agentic-fleet-poll`).
+- **Failed connections say why.** When every address of a name failed, a
+  Linux or macOS node logged an empty reason. It now gives each one.
+- **Reports name the right reason for an unfinished investigation.** All of
+  them blamed the step limit. They now tell apart a model that stopped
+  calling tools, the query limit and the time limit.
+- **Security: the report sink checks who sends a report.** Every node holds
+  the same report token, and the sink believed the node name in the report,
+  so an enrolled node could report as another one or replace another node's
+  finding. It now takes the node from the client certificate, as polling
+  does, and refuses a report for a task that was given to another node. A
+  name the node never had is replaced with its enrolled name, and logged.
+- **Security: a report's task ID can no longer write outside the spool.** It
+  became part of a file name unchecked, so an enrolled node could write a
+  `.json` file elsewhere on the orchestrator with the service user's rights.
+  Task IDs with anything but letters, digits and `. _ : -` are refused.
+- **The `pentest-sast` skill loads again.** Its description had a ": " inside
+  an unquoted multi-line value, which YAML reads as a new key, so OpenClaw
+  skipped the skill ("Skipping invalid skill ... BAD_INDENT") and the agent
+  had no SAST track. A new test checks every skill's front matter.
+
+- **Engagement folders are easier to tell apart.** `engagement.py start
+  --model` records the model in `engagement.json`; `engagement.py list`
+  prints every engagement with its start time, name, model and report. When an earlier run
+  left `current` pointing at its folder (it failed or was reset), the agent
+  switches with `--switch` and says so, instead of setting
+  `PENTEST_EVIDENCE_DIR`, and it ends each engagement after the report.
+
+- **Doc 09, address blocks:** it still said that a blocked address could not be
+  unblocked and that blocks end at a reboot; neither is true since v0.3.0.
+
+- **Windows nodes:** a model reply with a stray `{` or `[` in its text no longer
+  ends the model call with an error; a collection tool that runs past its time
+  limit is stopped and its memory released; and `poll_url` and `report_url` must
+  be `https://`, as the model URL already had to be.
+  `transport/tests/windows/node-loop.check.ps1` checks all three without Pester.
+
+- **Pentest launcher: operator options override the defaults.** `pentest`
+  passed its own `--skills`, `--evidence` and `--key-file` before `"$@"`, so a
+  value the operator added was ignored. The operator's arguments now come first
+  and win.
+
+### Added
+- **Own-stack pentest harness, `pentest-harness/`.** It replaces OpenClaw for the
+  pentest agent, so we own the whole stack. It
+  reuses the fleet model layer (`transport/node/model.js`) and the pentest
+  methodology unchanged (`SKILL.md`, `SOUL.md`, `run.py`), and adds control
+  OpenClaw lacks: scope compiled into an `nftables` egress ruleset (output
+  policy drop), a per-command scope check, phase gates on exploitation /
+  credential attacks / post-exploitation, evidence through `run.py`, and a
+  structured plan/assets/findings record rendered to a report. Placeholder
+  masking is on by default (`LLM_PLACEHOLDERS=off` to disable), with the
+  invariant that the reply and every tool argument are unmasked before the scope
+  check and execution, so the command always targets the real host. See
+  `pentest-harness/README.md` and `DESIGN.md`. Wazuh support moves to v0.5.
+- **Pentest harness parity:** filesystem confinement for shell commands
+  (`confine.mjs`): with bubblewrap on Linux, files are read-only except the
+  evidence folder, a fresh per-engagement HOME and `/tmp`; known credential
+  locations, the model key file and other engagements are hidden (other files
+  stay readable). As root, commands keep only the privileges scanners need, so
+  they cannot remount files or change the firewall rules. The network namespace is shared so the nftables scope still
+  applies. `--confine-writable`, `--confine-blind`, `--confine-show` and
+  `--drop-caps` tune it. Commands do not inherit the model settings or key, and
+  the time limit (`--tool-timeout`, default 1800 s) and Ctrl-C stop the tool,
+  not only its parent. A second run on the same day gets its own folder. An operator progress
+  feed with per-phase coverage and severity tallies (`progress.mjs`). A parity
+  test confirms all 16 skills load and are advertised through the harness.
+- **Pentest harness, operator credential files** (`--confine-show FILE`): the
+  agent's commands can use the file, and its passwords are kept from the model,
+  the evidence and the activity feed. The harness warns when a path will not
+  work in the sandbox (`~`, or a hidden folder). Doc 05 has a new section,
+  "Credentials the agent must read".
+- **Pentest harness, scope rules:** this host's DNS servers and the addresses of
+  in-scope names and URLs are now allowed; a made-up placeholder is refused.
+- **Pentest installer** also installs `bubblewrap` and `nftables`.
+- **Pentest harness, bounded parallel recon** (`--recon-workers N`): read-only
+  recon shell commands run concurrently (shell execution moved from `spawnSync`
+  to async `spawn`); exploitation, credential attacks and post-exploitation stay
+  sequential and gated, so the phase authorization is never raced. Default 3.
+- **Pentest harness, subnet-preserving placeholders** (`--placeholder-subnet`,
+  and a `{ subnet }` option on the shared `Placeholders` class, default off so
+  the fleet's flat `IP_n` behavior is unchanged): hosts in the same `/24` get a
+  shared token prefix (`IP_1_5`, `IP_1_9`), so the model can reason about a
+  subnet while the real network prefix stays hidden.
+- **Pentest agent: off OpenClaw entirely.** v0.4 runs the agent on the fleet's
+  own harness; OpenClaw is no longer installed or required. `install-pentest-agent.sh`
+  installs the harness and skills under `/opt/agentic-pentest`, asks for a model
+  provider (written to `~/.agentic-pentest/model.env` + `secrets/llm-api.key`),
+  creates the operator working directory `~/.agentic-pentest`, and installs a
+  `pentest` command (`sudo pentest` opens the web UI). Nothing references
+  `~/.openclaw`. The agent's own config and secrets are hidden from its commands.
+- **Pentest harness, talk to the agent in the browser.** Start it, open
+  `http://127.0.0.1:8080/` and describe the job. The agent drafts the scope, you
+  approve it on the page, and the chat stays open: it answers while commands run,
+  asks before anything the scope does not authorize, and takes scope changes,
+  Stop, follow-up questions and new engagements. No scope file is written by hand
+  (`--scope` remains for automation). The firewall rules load on approval when run
+  as root on Linux. The page also shows the plan, findings, activity and report,
+  and the masking switch. It has no login and listens on `127.0.0.1` only
+  (`--web PORT`, default 8080). `pentest-web <dir>` views an earlier engagement.
+- **All work in this release is v0.4.** There is no v0.3.4; the "added in v0.3.4"
+  annotations in the relay, prompt-cache, placeholder and node-loop code and
+  docs now read v0.4, and `test_v034.py` is `test_v04.py`.
+- **Doc 05, provider plugins:** what to do when an OpenClaw version does not
+  include a model provider (for example DeepSeek): install its plugin.
+- **Doc 05, "Evidence layout":** the folder tree, file names, what every
+  finding records, that passwords never enter the evidence, and archiving.
 
 ## [v0.3.3] — 2026-12-17
 
@@ -1280,7 +1780,7 @@ DHCP-index correlation and MAC or IP routing.
   `destination.mac`) — instead of pulling every alert that merely had a
   `host.name`. Identifier sets are sourced from the v0.2 binding table unioned
   with the v0.1 registry/overrides; MACs are matched in the SIEM's format
-  (uppercase hyphen-separated, e.g. `66-D6-A7-99-30-79`) with binding values
+  (uppercase hyphen-separated, e.g. `00-00-5E-00-53-79`) with binding values
   normalised to match. Asset resolution gains a `host.name → MAC → IP`
   precedence (a MAC maps to the node's hostname via the binding table), so the
   query filter and the router use the same identifier set. This stops

@@ -7,11 +7,26 @@ agent that measures detection coverage. Deployed in the Upanzi Network at Carneg
 Mellon University Africa as both an operational capability and a teaching
 artifact for the [04-722 Cybersecurity Operations](https://www.africa.engineering.cmu.edu/academics/courses/04-722.html) course.
 
-This repository contains everything needed to replicate the deployment: the orchestrator and
-node code, the installers, and step-by-step documentation. `main` holds
-the current release, in which only the pentest agent uses OpenClaw (since
-v0.2); v0.1, which ran OpenClaw agents on every host, is kept in its tags.
+This repository contains everything needed to replicate the deployment: the
+orchestrator and node code, the pentest harness, the installers, and
+step-by-step documentation. `main` holds the current release. Nothing in it
+needs OpenClaw; v0.1, which ran OpenClaw agents on every host, is kept in its
+tags.
 
+## New in v0.4
+
+- **A pentest agent on our own harness.** You describe the job in a chat, the
+  agent drafts the scope, and you approve it. It then works on its own inside
+  that scope, which a firewall enforces, with its commands in a sandbox. See
+  [The pentest agent](#the-pentest-agent).
+- **Placeholder-based privacy, on by default.** Internal addresses and host
+  names are replaced with placeholders such as `IP_1` and `HOST_2` before a
+  prompt leaves your network, in investigations, relayed nodes and the pentest
+  agent. See [Privacy with a hosted model](#privacy-with-a-hosted-model).
+
+Also new: a [model relay](docs/03-orchestrator-setup.md#model-relay-no-provider-key-on-nodes),
+so nodes need no model provider key, and prompt caching. The full list is in
+the [changelog](CHANGELOG.md).
 
 ---
 
@@ -21,10 +36,44 @@ v0.2); v0.1, which ran OpenClaw agents on every host, is kept in its tags.
 |---|---|---|
 | **Orchestrator** | Ubuntu 24.04 or 22.04 server | Runs the SIEM AI investigator (correlates Elastic alerts by host every hour and opens a Kibana case for each malicious or inconclusive host), the case dispatcher (queues each case's alerts for the security node it names), enrollment and polling for nodes, the report sink (posts each node's finding to its case), and the SIEM AI Assistant web UI for analysts. |
 | **Security node** | Each monitored Windows, Linux or macOS host | Polls the orchestrator over mutual TLS (no inbound port), runs each directive through a bounded, read-only investigation loop with a per-node model, and submits a report. A remediation executor is installed with it, dry-run by default; every action needs an approval minted on the orchestrator. Installed with `--no-remediation`, the node is investigation-only, with no executor (see [Read-only deployments](#read-only-deployments)). |
-| **Pentest agent** | Kali Linux | An OpenClaw agent for scoped, authorized engagements. Its activity, compared with the alerts the defensive side raised, measures detection coverage. |
+| **Pentest agent** | Kali Linux | Runs scoped, authorized penetration tests on its own harness, driven from a chat page on that host. Its activity, compared with the alerts the defensive side raised, measures detection coverage. |
 
-Only the pentest agent uses OpenClaw. Analysts close cases; the fleet only
-comments on them. See [`docs/01-introduction.md`](docs/01-introduction.md).
+Analysts close cases; the fleet only comments on them. See [`docs/01-introduction.md`](docs/01-introduction.md).
+
+## The pentest agent
+
+The harness is a small agent runtime written for this project. The model
+chooses what to do next; the harness decides what is allowed to run.
+
+1. **Agree the scope.** You say what to test in plain language. The agent asks
+   for what is missing and drafts the scope: targets, exclusions, ports, and
+   whether exploitation, password attacks and post-exploitation are allowed.
+2. **Approve it.** Nothing runs until you do. Approval loads the scope as
+   firewall rules.
+3. **Let it work.** It plans, scans, tests and records findings without asking
+   at every step. You can ask questions, change direction or stop it meanwhile.
+4. **Read the report.** Findings, the full output behind them and a log of what
+   ran stay in one folder per engagement.
+
+| Control | What it does |
+|---|---|
+| **Scope firewall** | `nftables` rules drop outgoing traffic to anything outside the scope, apart from the model endpoint and DNS, whatever the model asks for |
+| **Command sandbox** | Commands see a read-only file system except for the evidence folder, with known credential locations and other engagements hidden |
+| **Destructive actions** | Commands recognized as destructive or denial of service (deleting, overwriting, flooding, shutting down, changing accounts) wait for your approval; unattended runs refuse them |
+| **Passwords** | Kept in a file you name in the chat. Passwords recognized in it are redacted from prompts and evidence |
+| **Lessons** | General lessons carry over to later engagements. One that contains an address, URL, credential or a name from the scope is refused. Can be turned off |
+
+A live engagement does not start without the firewall and the sandbox, unless
+you override that, and the report then says so. `--supervised` makes the agent
+ask before every command that is not known to be read-only. It works with
+hosted models or a local one (Ollama), and with Greenbone if you install it.
+
+**Status:** tested for functionality. Use it only on systems you are authorized
+to test.
+
+Setup and use: [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
+How it works: [`pentest-harness/`](pentest-harness/README.md) and its
+[design](pentest-harness/DESIGN.md).
 
 ## Read-only deployments
 
@@ -62,7 +111,8 @@ transport/          Orchestrator services (report-sink/, registration/, case-dis
                     and node code: node/ (Linux and macOS, Node.js), windows/ (PowerShell),
                     each with the poll client, investigation loop and remediation executor
 deploy/             Installers, deploy/make-bundles.sh, deploy/setup-ollama-tls.sh
-workspace/          Markdown-as-policy files for the OpenClaw pentest agent
+pentest-harness/    The pentest agent's runtime: scope firewall, sandbox, agent loop, web page
+workspace/          The pentest agent's instructions and skills (Markdown)
 docs/               Setup and operations guide
 ```
 
@@ -75,7 +125,7 @@ docs/               Setup and operations guide
    orchestrator and nodes need no git. To build the packages yourself from a
    checkout instead (git, Node.js and npm), run
    `deploy/make-bundles.sh origin/main dist`, which writes the same files to
-   `dist/v0.3-<commit>/`.
+   `dist/v0.4-<commit>/`.
 2. **Orchestrator** (as its service account, not with `sudo`; it calls `sudo`
    itself): `./deploy/install-orchestrator.sh --mode full`.
    See [`docs/03-orchestrator-setup.md`](docs/03-orchestrator-setup.md).
@@ -92,22 +142,16 @@ docs/               Setup and operations guide
    # Windows, from windows-node.zip, in Windows PowerShell opened with "Run as administrator"
    powershell -ExecutionPolicy Bypass -File .\deploy\install-node-windows.ps1
    ```
-4. **Pentest agent** (Kali, OpenClaw installed and onboarded first), from
-   `kali-pentest.tgz` or a checkout: `./deploy/install-pentest-agent.sh`. See
-   [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
+4. **Pentest agent** (Kali Linux), from `kali-pentest.tgz` or a checkout, as
+   your own account (it calls `sudo` itself):
 
-   **Optional: Greenbone (GVM/OpenVAS) scans.** The `pentest-vuln-scan` skill
-   can run a Greenbone Full and fast scan through `gvm-cli`. On the Kali host,
-   set up GVM (`sudo apt install gvm gvm-tools && sudo gvm-setup`), let the
-   feeds finish syncing, and add the agent's user to the `_gvm` group
-   (`sudo usermod -aG _gvm <user>`, then log in again). Copy
-   `workspace/pentest-agent/skills/pentest-vuln-scan/scripts/gvm-scan.example.json`
-   to `~/.config/agentic-pentest/gvm-scan.json` (the installer does this), list
-   the in-scope hosts in `allowed_targets`, and export the GMP password as
-   `GVM_PASSWORD`. For credentialed scans, tell the agent where the host
-   logins are kept and how, in plain language. Then `gvm_scan.py check` and
-   `gvm_scan.py scan --host <host> --ports "T:22,80,443,U:53,161"`. Details:
-   [Greenbone scans](docs/05-pentest-agent-setup.md#greenbone-gvm--openvas-scans).
+   ```bash
+   ./deploy/install-pentest-agent.sh   # harness, skills, tools; asks for a model
+   sudo /usr/local/bin/pentest         # then open http://127.0.0.1:8080/
+   ```
+
+   Greenbone (GVM/OpenVAS) scans are optional and need their own setup first.
+   See [`docs/05-pentest-agent-setup.md`](docs/05-pentest-agent-setup.md).
 
 Then verify ([`docs/06-verification.md`](docs/06-verification.md)) and operate
 ([`docs/07-operations.md`](docs/07-operations.md)). Troubleshooting, security
@@ -119,7 +163,7 @@ nodes enroll again.
 
 ## Secrets
 
-No password is stored anywhere. The Elastic superuser password the
+The fleet stores no account password. The Elastic superuser password the
 orchestrator installer asks for is kept in memory for that run only. The
 enrollment secret, report-ingest token, per-node remediation keys and the
 fleet CA key stay on the orchestrator in root-only files. A node installer
@@ -127,6 +171,45 @@ asks only for the orchestrator's address and the enrollment secret (hidden
 prompt); enrollment brings the rest over TLS checked against the fleet CA,
 and the secret itself is never sent. Never commit keys, tokens, `.env`
 files, real host names or addresses (see [`.gitignore`](.gitignore)).
+
+## Privacy with a hosted model
+
+Alerts and scan results name your hosts, users and internal addresses. If you
+use a hosted (cloud) model, the fleet hides many of those values from the
+provider **by default** (the second table shows which). It replaces each one
+with a placeholder just before the model call and puts the real value back in
+the reply:
+
+| | Example |
+|---|---|
+| In your SIEM | `jsmith logged in to web01 from 10.0.0.5` |
+| What the model provider receives | `USER_1 logged in to HOST_1 from IP_1` |
+| What the model replies | `Check IP_1 and reset USER_1's password` |
+| In your report and case | `Check 10.0.0.5 and reset jsmith's password` |
+
+A value keeps its placeholder for the whole investigation or engagement, so the
+model can still connect the events. The list that maps placeholders to real
+values stays on your own host (the orchestrator, or the Kali host for the
+pentest agent) and is never sent. The pentest agent puts real values back
+*before* it checks a command against the scope, so a placeholder cannot send a
+tool to the wrong host.
+
+| Part of the fleet | Internal IP addresses | Internal host names | User names |
+|---|---|---|---|
+| Triage and investigations | Hidden | Hidden | Hidden |
+| Security nodes on the model relay | Hidden | Hidden | **Sent** |
+| Security nodes with their own model key | **Sent** | **Sent** | **Sent** |
+| Chat, note suggestions, ATT&CK mapping | **Sent** | **Sent** | **Sent** |
+| Pentest agent | Hidden | Hidden, if declared or recognized | **Sent** |
+
+This reduces what a provider learns; it does not make the data anonymous.
+Command lines, file names, times, public addresses and public websites are still
+sent, and only names the fleet recognizes are replaced. The pentest agent asks
+for your bare host names before its first model call. Set `INTERNAL_IP_RANGES` and
+`INTERNAL_DOMAIN_SUFFIXES` so that it recognizes yours. To send nothing
+outside your network, use a self-hosted model (Ollama) for every part. Details,
+and how to turn it off (`LLM_PLACEHOLDERS`):
+[What the model provider sees](docs/09-security-considerations.md#what-the-model-provider-sees).
 
 ## Safety model
 
@@ -142,8 +225,9 @@ files, real host names or addresses (see [`.gitignore`](.gitignore)).
   bound to the exact action and minted on the orchestrator with that node's key
   by a root service with no network access, and is used once. The executor is
   dry-run unless an operator makes it live.
-- The pentest agent ships with no default target and is inert until an
-  operator supplies a written scope.
+- The pentest agent has no default target and runs nothing until an operator
+  approves a scope, which the firewall then enforces
+  ([The pentest agent](#the-pentest-agent)).
 
 ## How to cite
 

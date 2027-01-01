@@ -28,6 +28,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { machineId } from './host-id.js';
+import { netError } from './model.js';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -151,5 +152,5 @@ try {
   console.log(`registered as ${res.node_uid}: fleet CA, node certificate (about ${res.cert_days} days), ` +
               `report-ingest token and remediation key installed`);
 } catch (e) {
-  fail(`enrollment request failed: ${e.message}`);
+  fail(`enrollment request failed: ${netError(e)}`);
 }

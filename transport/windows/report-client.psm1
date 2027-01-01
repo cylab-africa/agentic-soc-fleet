@@ -14,6 +14,7 @@ function Submit-FleetReport {
         [Parameter(Mandatory)][string]$File, $Config)
   if (-not $Config) { $Config = Read-FleetConfig }
   $paths = Get-FleetPaths
+  Assert-FleetUrl -Name 'report_url' -Url $Config.report_url -What 'findings and the report token'
   $token = Get-FleetSecret 'report-ingest.token'
   if (-not $token) { throw "no report-ingest token in $($paths.Secrets)" }
   $findings = [System.IO.File]::ReadAllText($File, [System.Text.Encoding]::UTF8)

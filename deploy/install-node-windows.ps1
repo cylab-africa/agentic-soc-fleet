@@ -198,11 +198,15 @@ if (-not $keepSettings) {
 # The model is its own question, whatever was kept above: always asked when
 # none is set, otherwise only if the operator wants to change it. Its questions
 # come after enrollment, which brings the orchestrator's defaults.
-if (-not $cfg.LLM_URL) {
+function Get-ModelText {
+  if ($cfg.LLM_BACKEND -eq 'fleet') { return "the orchestrator's relay ($($cfg.LLM_MODEL); no API key on this node)" }
+  return "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)"
+}
+if (-not $cfg.LLM_URL -and $cfg.LLM_BACKEND -ne 'fleet') {
   Info 'Model: not set yet (asked after you proceed)'
   $askModel = $true
 } else {
-  Info "Model: $($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)"
+  Info "Model: $(Get-ModelText)"
   $askModel = Confirm-No 'Change the model (backend, URL, name, API key)?'
 }
 
@@ -264,7 +268,7 @@ Log 'Review'
     Installed now    : $(Get-VersionText (Join-Path $codeDir 'VERSION'))
     Node host name   : $($cfg.hostname)
     Orchestrator     : $($cfg.poll_url) (poll), $($cfg.report_url) (reports)
-    Model            : $(if (-not $askModel) { "$($cfg.LLM_BACKEND) $($cfg.LLM_MODEL) at $($cfg.LLM_URL)" } elseif ($doEnroll) { 'the orchestrator''s, unless you choose another after enrollment' } else { 'asked after you proceed' })
+    Model            : $(if (-not $askModel) { Get-ModelText } elseif ($doEnroll) { 'the orchestrator''s, unless you choose another after enrollment' } else { 'asked after you proceed' })
     Enroll           : $(if ($doEnroll) { 'yes (CA, certificate, token and model defaults from the orchestrator)' } else { 'no (already enrolled)' })
     Executor         : $(if (-not $remediationOn) { 'none: remediation OFF, investigation-only (-Remediation turns it on)' } else { "remediation on; $modeText" })
     Code             : $codeDir
@@ -344,12 +348,22 @@ function Get-Offer ($name) {
   return ''
 }
 $useOffer = $false
-if ($offer) {
+$useRelay = $false
+if ($offer -and (Get-Offer 'LLM_BACKEND') -eq 'fleet') {
+  Info "The orchestrator relays its model ($(Get-Offer 'LLM_MODEL')): this node sends its model calls"
+  Info 'through the orchestrator and holds no model provider key.'
+  $useRelay = -not (Confirm-No 'Use a different model provider or model on this node?')
+} elseif ($offer) {
   $offerAt = if (Get-Offer 'LLM_URL') { " at $(Get-Offer 'LLM_URL')" } else { '' }
   Info "The orchestrator's model: $(Get-Offer 'LLM_BACKEND') $(Get-Offer 'LLM_MODEL')$offerAt"
   $useOffer = -not (Confirm-No 'Use a different model provider or model on this node?')
 }
-if ($useOffer) {
+if ($useRelay) {
+  # The relay: the URL is the poll server's /model, derived from poll_url
+  $cfg.LLM_BACKEND = 'fleet'; $cfg.LLM_URL = ''; $cfg.LLM_CA_CERT = ''
+  $cfg.LLM_MODEL = if (Get-Offer 'LLM_MODEL') { Get-Offer 'LLM_MODEL' } else { 'orchestrator' }
+  Save-NodeConfig
+} elseif ($useOffer) {
   $backend = (Get-Offer 'LLM_BACKEND').ToLowerInvariant(); if (-not $backend) { $backend = 'ollama' }
   $url = Get-Offer 'LLM_URL'
   if (-not $url -and $backend -eq 'ollama') {
@@ -381,9 +395,14 @@ if ($useOffer) {
   Write-Host '    so the URL must be https:// unless the model runs on this machine.'
   $offerBackend = Get-Offer 'LLM_BACKEND'; if ($offer -and -not $offerBackend) { $offerBackend = 'ollama' }
   $backendDefault = if ($offerBackend) { $offerBackend } elseif ($cfg.LLM_BACKEND) { $cfg.LLM_BACKEND } else { 'ollama' }
-  $backends = @('ollama', 'litellm', 'anthropic', 'openai', 'gemini', 'xai', 'grok', 'deepseek', 'moonshot', 'kimi', 'mistral', 'qwen', 'groq', 'openrouter', 'together', 'fireworks', 'bedrock')
-  $backend = (Ask 'Model backend (ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)' $backendDefault).ToLowerInvariant()
+  $backends = @('fleet', 'ollama', 'litellm', 'anthropic', 'openai', 'gemini', 'xai', 'grok', 'deepseek', 'moonshot', 'kimi', 'mistral', 'qwen', 'groq', 'openrouter', 'together', 'fireworks', 'bedrock')
+  $backend = (Ask 'Model backend (fleet = the orchestrator''s relay, ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)' $backendDefault).ToLowerInvariant()
   while ($backends -notcontains $backend) { Warn 'Unknown backend.'; $backend = (Ask 'Model backend' 'ollama').ToLowerInvariant() }
+  if ($backend -eq 'fleet') {
+    $cfg.LLM_BACKEND = 'fleet'; $cfg.LLM_URL = ''; $cfg.LLM_CA_CERT = ''
+    $cfg.LLM_MODEL = if (Get-Offer 'LLM_MODEL') { Get-Offer 'LLM_MODEL' } else { 'orchestrator' }
+    Save-NodeConfig
+  } else {
   # Cloud providers using their OpenAI-compatible endpoint prefill a default base
   # URL; litellm and bedrock (region-scoped) have none and must be entered.
   $urlDefaults = @{ ollama = 'http://localhost:11434'; openai = 'https://api.openai.com/v1'; anthropic = 'https://api.anthropic.com'; litellm = ''; gemini = 'https://generativelanguage.googleapis.com/v1beta'; xai = 'https://api.x.ai/v1'; grok = 'https://api.x.ai/v1'; deepseek = 'https://api.deepseek.com/v1'; moonshot = 'https://api.moonshot.ai/v1'; kimi = 'https://api.moonshot.ai/v1'; mistral = 'https://api.mistral.ai/v1'; qwen = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'; groq = 'https://api.groq.com/openai/v1'; openrouter = 'https://openrouter.ai/api/v1'; together = 'https://api.together.xyz/v1'; fireworks = 'https://api.fireworks.ai/inference/v1'; bedrock = '' }
@@ -416,8 +435,15 @@ if ($useOffer) {
     $cfg.LLM_CA_CERT = $caDest
   } else { $cfg.LLM_CA_CERT = '' }
   Save-NodeConfig
+  }
 }
-$needKey = $cfg.LLM_BACKEND -and $cfg.LLM_BACKEND -ne 'ollama'  # every backend except ollama needs an API key
+# Every backend except ollama and the orchestrator's relay needs an API key
+$needKey = $cfg.LLM_BACKEND -and $cfg.LLM_BACKEND -ne 'ollama' -and $cfg.LLM_BACKEND -ne 'fleet'
+$oldKeyFile = Join-Path $secretsDir 'llm-api.key'
+if ($cfg.LLM_BACKEND -eq 'fleet' -and (Test-Path -LiteralPath $oldKeyFile)) {
+  Remove-Item -LiteralPath $oldKeyFile -Force
+  Info 'Removed the model API key from this node (it uses the orchestrator''s relay)'
+}
 # A key for another provider is not offered: it would only be refused
 $haveKey = (Test-Path -LiteralPath (Join-Path $secretsDir 'llm-api.key')) -and ($cfg.LLM_BACKEND -eq $oldBackend)
 if ($needKey -and ($askModel -or -not $haveKey)) {   # keeping the model keeps its key

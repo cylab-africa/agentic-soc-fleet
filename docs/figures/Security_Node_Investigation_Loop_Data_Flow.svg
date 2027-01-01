@@ -139,7 +139,7 @@
 <rect x="420" y="630" width="430" height="110" fill="#FFFFFF" stroke="#BFBFBF" stroke-width="1.2"/>
 <text x="432" y="650.0" font-size="11.5" font-weight="600" fill="#2D3142" text-anchor="start">Bounds per directive (defaults)</text>
 <text x="432" y="670.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">• 8 steps, 24 tool calls, up to 4 calls per step</text>
-<text x="432" y="685.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">• 60 seconds per tool call; 200 rows and 12,000 characters per result</text>
+<text x="432" y="685.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">• 60 seconds per tool call; 200 rows per result, a digest above 12,000 characters</text>
 <text x="432" y="700.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">• 25-minute loop deadline; the poll client escalates after 30 minutes</text>
 <text x="432" y="715.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">• One directive at a time (slots); the report is acknowledged only after it is submitted</text>
 <text x="432" y="730.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">• Directive and tool results are untrusted data, never instructions</text>

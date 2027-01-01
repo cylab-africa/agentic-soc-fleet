@@ -2,14 +2,96 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport }
   from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
 const TOKEN = process.env.REPORT_INGEST_TOKEN;
+// Fail closed: an unset or stub token must never start the server. With TOKEN
+// undefined the bearer check below would have accepted the literal header
+// `Bearer undefined`, so any client with a valid node certificate could post.
+// The installer writes a 32-hex-char token; 16 is a safe floor.
+if (!TOKEN || TOKEN.length < 16) {
+  console.error('REPORT_INGEST_TOKEN is missing or too short (need at least 16 characters); refusing to start');
+  process.exit(1);
+}
+const EXPECTED_AUTH = Buffer.from(`Bearer ${TOKEN}`);
 const SPOOL = process.env.REPORT_SPOOL || '/var/lib/agentic-fleet/reports';
 fs.mkdirSync(SPOOL, { recursive: true });
+
+// --- Who sent the report, and for which task --------------------------------
+// Every node holds the same report-ingest token, so the token does not say
+// which node is calling: the client certificate does, as on the poll server.
+// The fleet's state (written by the registration and poll servers) maps the
+// certificate to the node, and its queue and ledger say which node a task was
+// given to. Opened read-only for each report, so an enrollment, a rename or a
+// new task applies at once.
+const STATE_DB = process.env.STATE_DB || '/var/lib/agentic-fleet/state/fleet.db';
+// Also a file name in the spool: no path separators (same rule as
+// enqueue-directive.js and the SIEM AI Assistant)
+const TASK_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const spoolFile = (taskId) => {
+  if (!TASK_ID.test(taskId)) throw new Error('invalid task_id');
+  return path.join(SPOOL, `${taskId}.json`);
+};
+
+// Returns { uid, name } for a report this node may submit, or { status, error }.
+// The name comes from the enrollment, not from the report: one the node never
+// had is replaced (and logged) rather than refused, because a refused report
+// is retried forever and a mistyped NODE_ID would lose the finding.
+function checkSender(fingerprint, args) {
+  const taskId = args && args.task_id;
+  if (typeof taskId !== 'string' || !TASK_ID.test(taskId))
+    return { status: 400, error: 'invalid task_id: use A-Z a-z 0-9 . _ : - and at most 128 characters' };
+  const fp = String(fingerprint || '').replace(/:/g, '').toLowerCase();
+  if (!fp) return { status: 401, error: 'client certificate required' };
+  let db;
+  try {
+    if (!fs.existsSync(STATE_DB)) throw new Error(`${STATE_DB} does not exist`);
+    db = new DatabaseSync(STATE_DB, { readOnly: true });
+    db.exec('PRAGMA busy_timeout=5000');
+    const b = db.prepare('SELECT * FROM bindings WHERE cert_fingerprint=?').get(fp);
+    if (!b) return { status: 403, error: 'certificate not bound to a known node (re-enroll)' };
+    const uid = b.node_uid;
+    // Resolve the CURRENT owner of this task, never a union of every node that
+    // ever held the id. An active queue row wins, then an expired record, then
+    // the most recent ledger assignment. If the ledger shows more than one
+    // owner for the id (id reuse, which enqueueDirective now refuses, or
+    // tampering), refuse rather than accept a report from any historical owner.
+    let owner = db.prepare('SELECT node_uid FROM queue WHERE id=?').get(taskId)?.node_uid
+             ?? db.prepare('SELECT node_uid FROM expired WHERE id=?').get(taskId)?.node_uid ?? null;
+    if (!owner) {
+      const hist = [...new Set(db.prepare(`SELECT node_uid FROM ledger
+        WHERE task_id=? AND node_uid IS NOT NULL AND event IN ('enqueue','merge','deliver')
+        ORDER BY seq DESC`).all(taskId).map(r => r.node_uid))];
+      if (hist.length === 1) owner = hist[0];
+      else if (hist.length > 1)
+        return { status: 409, error: `task ${taskId} has an ambiguous owner history; refusing` };
+    }
+    if (owner && owner !== uid)
+      return { status: 403, error: `task ${taskId} was not given to this node` };
+    // Never write over another node's report, whether or not the fleet still
+    // has a task record for it (this also covers the manual, no-record path).
+    let old = null;
+    try { old = JSON.parse(fs.readFileSync(spoolFile(taskId), 'utf8')); } catch { /* none yet */ }
+    if (old && old.node_uid && old.node_uid !== uid)
+      return { status: 403, error: `a report for task ${taskId} exists from another node` };
+    let names = [];
+    try { names = JSON.parse(b.names || '[]'); } catch { /* the two below */ }
+    names = [b.hostname, b.current_hostname, ...(Array.isArray(names) ? names : [])].filter(Boolean);
+    const claimed = String(args.node_id ?? '');
+    const known = names.find(n => n.toLowerCase() === claimed.toLowerCase());
+    if (!known) console.warn(`report ${taskId}: node ${uid} calls itself ${JSON.stringify(claimed.slice(0, 253))}, ` +
+                             `not a name it has had; recorded as ${b.hostname}`);
+    return { uid, name: known || b.hostname };
+  } catch (e) {
+    console.error('cannot check the sender of a report:', e.message);
+    return { status: 503, error: 'the fleet state is unavailable; try again' };
+  } finally { try { db?.close(); } catch { /* ignore */ } }
+}
 
 // --- Optional dashboard shipping ------------------------------------------
 // When a scoped Elasticsearch write key is configured, each report is also
@@ -364,7 +446,8 @@ function shipToDashboard(rec, attack) {
   });
 }
 
-function createMcpServer() {
+// senderOf(args) -> { uid, name } or { status, error } (checkSender above)
+function createMcpServer(senderOf) {
   const mcp = new McpServer({ name: 'report-sink', version: '1.0.0' });
 
   mcp.tool(
@@ -377,10 +460,11 @@ function createMcpServer() {
       findings:  z.string(),   // the report body
     },
     async ({ task_id, node_id, status, findings }) => {
-      const rec = { task_id, node_id, status, findings,
+      const from = senderOf({ task_id, node_id });
+      if (from.error) return { isError: true, content: [{ type: 'text', text: from.error }] };
+      const rec = { task_id, node_id: from.name, node_uid: from.uid, status, findings,
                     received: new Date().toISOString() };
-      fs.writeFileSync(`${SPOOL}/${task_id}.json`,
-                       JSON.stringify(rec, null, 2));
+      fs.writeFileSync(spoolFile(task_id), JSON.stringify(rec, null, 2));
       postToCase(rec);   // case-dispatched task: finding goes to the Kibana case (best effort)
       // Ack the node immediately; enrich + ship off the response path so the
       // ATT&CK agent turn never blocks the node's submit. Spool is the source
@@ -404,15 +488,29 @@ function createMcpServer() {
 }
 
 const app = express();
-app.use(express.json());
+// Authenticate BEFORE parsing the body, so an unauthenticated client cannot
+// make us parse JSON up to the body limit. Compare in constant time.
 app.use((req, res, next) => {
-  const auth = req.header('authorization') || '';
-  if (auth !== `Bearer ${TOKEN}`) return res.sendStatus(401);
+  const got = Buffer.from(req.header('authorization') || '');
+  if (got.length !== EXPECTED_AUTH.length || !crypto.timingSafeEqual(got, EXPECTED_AUTH))
+    return res.sendStatus(401);
   next();
 });
+app.use(express.json());
 app.all('/mcp', async (req, res) => {
   try {
-    const mcp = createMcpServer();
+    const fp = req.socket.getPeerCertificate?.()?.fingerprint256;
+    // A refused report must be an HTTP error: the nodes read the status code,
+    // and an MCP tool error is a 200.
+    for (const m of [].concat(req.body ?? [])) {
+      if (m?.method !== 'tools/call' || m.params?.name !== 'submit_report') continue;
+      const c = checkSender(fp, m.params.arguments);
+      if (c.error) {
+        console.error(`report refused (HTTP ${c.status}): ${c.error}`);
+        return res.status(c.status).json({ jsonrpc: '2.0', error: { code: -32600, message: c.error }, id: m.id ?? null });
+      }
+    }
+    const mcp = createMcpServer((args) => checkSender(fp, args));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => { transport.close(); mcp.close(); });
     await mcp.connect(transport);
@@ -431,11 +529,12 @@ export { shipToDashboard, flushPending, enqueuePending, putDoc, mapAttack, sanit
          postToCase, caseComment, caseTask };
 
 if (process.env.REPORT_SINK_NO_LISTEN !== '1') {
+  const PORT = Number(process.env.REPORT_PORT || 8770);
   const TLS = process.env.REPORT_TLS_DIR || '/etc/agentic-fleet/mcp-tls';
-  https.createServer({
+  const server = https.createServer({
     key:  fs.readFileSync(path.join(TLS, 'orchestrator.key')),
     cert: fs.readFileSync(path.join(TLS, 'orchestrator.crt')),
     ca:   fs.readFileSync(path.join(TLS, 'ca.crt')),
     requestCert: true, rejectUnauthorized: true,
-  }, app).listen(8770, () => console.log('report-sink on :8770'));
+  }, app).listen(PORT, () => console.log(`report-sink on :${server.address().port}`));
 }

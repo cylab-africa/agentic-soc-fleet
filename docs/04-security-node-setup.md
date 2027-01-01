@@ -58,7 +58,10 @@ Have ready:
   for administrators; or on the orchestrator:
   `sudo cat /etc/agentic-fleet/enrollment.secret`), passed over a trusted
   channel;
-- for a cloud model only, its API key.
+- for a cloud model only, its API key. A node that calls a cloud model with its
+  own key sends it real addresses, host names and user names; on the
+  orchestrator's model relay, addresses and host names are hidden
+  ([what the model provider sees](09-security-considerations.md#what-the-model-provider-sees)).
 
 Nothing else is copied by hand. Enrollment brings the rest from the
 orchestrator:
@@ -68,7 +71,7 @@ orchestrator:
 | Fleet CA certificate | Verifying the orchestrator on every later connection, and the fleet's Ollama TLS proxy |
 | This node's certificate (3 years), for a key made on the node | Polling and report submission over mutual TLS |
 | Report-ingest token | Submitting reports |
-| The orchestrator's model provider and model (`/etc/agentic-fleet/node-model.env`) | Used unless you choose another for this node. The API key never comes from the orchestrator: the installer asks for it |
+| The orchestrator's model provider and model (`/etc/agentic-fleet/node-model.env`) | Used unless you choose another for this node. With the orchestrator's model relay on (see [03-orchestrator-setup.md](03-orchestrator-setup.md#model-relay-no-provider-key-on-nodes)), the node uses `LLM_BACKEND=fleet`: its model calls go through the orchestrator and it holds no API key. Otherwise the API key never comes from the orchestrator: the installer asks for it |
 
 The node also generates its own remediation key and registers it with the
 orchestrator, which stores it in `/etc/agentic-fleet/exec-keys/<NODE_HOSTNAME>.key`
@@ -97,7 +100,7 @@ Download the package for the node's operating system (`ubuntu-node.tgz`,
 (**AI Fleet > Add a Node**, which lists each package's SHA-256 and the steps
 for its operating system); from the
 [latest release](https://github.com/cylab-africa/agentic-soc-fleet/releases/latest) with `SHA256SUMS`; or from
-`dist/v0.3-<commit>/` if you built them yourself. Check the hash before
+`dist/v0.4-<commit>/` if you built them yourself. Check the hash before
 unpacking. The assistant offers the packages that came with the
 orchestrator's own install bundle, so nodes get the same version.
 
@@ -266,9 +269,11 @@ Limits, in `node.env` (Linux, macOS) or `node.json` (Windows):
 | `NODE_CALLS_PER_STEP` | 4 | Tool calls per step |
 | `NODE_TOOL_TIMEOUT` | 60 | Seconds per tool call |
 | `NODE_DEADLINE_MIN` | 25 | Minutes per investigation |
-| `NODE_RESULT_CHARS` | 12000 | Characters of one tool result shown to the model |
+| `NODE_RESULT_CHARS` | 12000 | Characters of one tool result shown to the model. A longer result is shown as a digest (row count, most frequent values per column over every row, and as many whole rows as fit); the full result stays on the node next to the job file |
 | `NODE_MAX_ROWS` | 200 | Rows per tool result |
 | `NODE_DEPLOYMENT_CONTEXT` | on (`true` in `node.json`) | Tell the model what this node's own fleet software is; `off` (`false`) leaves it out |
+| `NODE_FIRST_ROUND` | on (`true` in `node.json`) | Run the opening queries in `loop-spec.json` (`first_round`: host overview, recent logons, current network connections) before the first model call, so the model starts from their results; `off` (`false`) leaves every query to the model |
+| `LLM_PROMPT_CACHE` | auto | Prompt caching: the system prompt, tool definitions and the directive are marked for the provider's cache, so later steps read them at a fraction of the input price. `auto`: on for Claude models through the `anthropic` or `litellm` backend; `on`: always; `off`: never. The run log line ends with the tokens read from and written to the cache |
 
 Re-run the installer to change the model; to check the model after editing
 settings by hand, run `check-model.js` (Linux and macOS; the installer prints

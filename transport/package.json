@@ -5,8 +5,8 @@
   "type": "module",
   "description": "Transport for the Agentic SOC Fleet: registration (enrollment), polling, the report sink, node investigation and governed remediation.",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "express": "^4.19.0",
-    "zod": "^3.23.0"
+    "zod": "^4.6.7"
   }
 }

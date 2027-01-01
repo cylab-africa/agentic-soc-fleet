@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software or its documentation, please cite it as below."
 title: "Agentic SOC Fleet"
-version: "0.2.10"
-date-released: "2026-12-11"
+version: "0.4.0"
+date-released: "2027-01-01"
 abstract: >-
   An open-source agentic security operations system for the free (Basic)
   license of the Elastic Stack. An orchestrator triages SIEM alerts by host
@@ -12,8 +12,11 @@ abstract: >-
   monitored Windows, Linux and macOS hosts through a closed set of read-only
   tools, posting their findings to the case. Remediation runs only
   single-use, operator-approved actions. A web assistant lets analysts read,
-  question and steer the system under their own SIEM permissions, and a
-  pentest agent measures detection coverage.
+  question and steer the system under their own SIEM permissions. Internal
+  addresses and host names can be replaced with placeholders before a call to a
+  hosted model, and nodes can call the model through the orchestrator without a
+  provider key. A pentest agent, on its own scope-enforcing harness, supports
+  measuring detection coverage.
 keywords:
   - security operations center
   - agentic AI

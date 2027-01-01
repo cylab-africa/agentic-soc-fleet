@@ -212,17 +212,27 @@ the same for `ip6tables`. macOS: `sudo pfctl -a com.apple/agentic-fleet -F
 all`. Windows: `Remove-NetFirewallRule -Group agentic-fleet-block`. Then delete
 `blocks.json` (Linux, macOS) in the executor's data directory.
 
-## Pentest agent (OpenClaw)
+## Pentest agent
 
-**"store: Extra inputs are not permitted" with Bedrock-backed Claude models.**
-OpenClaw sends an OpenAI-specific `store` parameter that AWS Bedrock rejects.
-Add `"compat": {"supportsStore": false}` to the model entry in the provider
-block.
+**The model fails with "missing settings".** The `pentest` command reads
+`~/.agentic-pentest/model.env`. Re-run `install-pentest-agent.sh` to set the
+provider, or edit that file (and `secrets/llm-api.key`).
 
-**Config validation fails when setting provider fields one at a time.**
-OpenClaw validates a provider block as a unit; set the whole block with
-`openclaw config set --batch-json` as in chapter 05.
+**"Not started: a live engagement needs the scope firewall and the command
+sandbox."** The lines under it say what is missing. The firewall needs root on
+Linux: start with `sudo /usr/local/bin/pentest`, and add `--apply-netfilter` when you use
+`--scope`. The sandbox needs bubblewrap: `sudo apt install bubblewrap`.
 
-**The agent hangs on "streaming".** A shared gateway may be rate-limiting the
-key (try another model), the session may be too long (start a fresh one), or
-`maxTokens` may be too low for a full report.
+**A Greenbone scan stays at "waiting for feed", or is refused because the feed
+is syncing.** The vulnerability feed is out of date or its download stalled, and
+the scope firewall blocks the feed servers during an engagement. End the
+engagement, run `sudo greenbone-feed-sync`, and check it with `gvm_scan.py
+check`. The first sync needs at least 35 GB free. See
+[feeds](05-pentest-agent-setup.md#gvm-feeds-must-be-current-before-scans).
+
+**The agent is waiting and nothing runs.** Look for a request on the page: a
+destructive command to allow or decline, or a name to confirm. Two progress
+checks in a row with nothing new also pause the run; send a message to continue.
+
+**A provider rejects a parameter.** Set a different backend in `model.env`; the
+harness speaks each provider's dialect through `LLM_BACKEND`.

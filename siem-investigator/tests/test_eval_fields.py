@@ -45,7 +45,7 @@ class TokenUsage(unittest.TestCase):
                       {"usageMetadata": {"totalTokenCount": 7}},                    # Gemini
                       {"prompt_eval_count": 3, "eval_count": 4}):                   # Ollama
             siem_common._count_usage(reply, {})
-        self.assertEqual(siem_common.LLM_USAGE, {"tokens": 144, "calls": 4, "reported": True})
+        self.assertEqual(siem_common.LLM_USAGE, {"tokens": 144, "calls": 4, "reported": True, "cache_read": 0, "cache_write": 0})
 
     def test_estimated_when_the_reply_has_no_usage(self):
         siem_common.reset_llm_usage()

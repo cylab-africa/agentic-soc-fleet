@@ -49,6 +49,7 @@ export function openState(dbPath = defaultDbPath()) {
   migrateQueue(db);
   migrateBindings(db);
   ensureRemediationTable(db);
+  ensureRelayUsageTable(db);
   db._stateDir = path.dirname(dbPath);
   importLegacyJson(db);
   return db;
@@ -369,6 +370,8 @@ const SEP = '\n\n--- ADDITIONAL ALERTS MERGED INTO THIS TASK';
 // carry evidence the running investigation has not seen.
 // Returns { id, merged }.
 export function enqueueDirective(db, uid, id, directive, opts = {}) {
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(String(id ?? '')))
+    throw new Error(`invalid task id ${JSON.stringify(String(id).slice(0, 64))}: use [A-Za-z0-9._:-], at most 128 characters`);
   const now = new Date();
   const ttl = Number.isFinite(opts.ttlHours) && opts.ttlHours > 0 ? opts.ttlHours : DEFAULT_TTL_HOURS;
   const expires = new Date(now.getTime() + ttl * 3600e3).toISOString();
@@ -385,6 +388,14 @@ export function enqueueDirective(db, uid, id, directive, opts = {}) {
       return { id: dup.id, merged: true, expires_at: expires > (dup.expires_at || '') ? expires : dup.expires_at };
     }
   }
+  // A task id is globally unique: never queue a new directive under an id that
+  // any directive task has already used (still queued, expired, or recorded in
+  // the ledger). Reuse would let one task's report be written under another's
+  // spool file and case mapping.
+  const taken = db.prepare(`SELECT 1 FROM queue WHERE id=?
+    UNION SELECT 1 FROM expired WHERE id=?
+    UNION SELECT 1 FROM ledger WHERE task_id=? AND event IN ('enqueue','merge') LIMIT 1`).get(id, id, id);
+  if (taken) throw new Error(`task id ${id} is already in use`);
   db.prepare('INSERT INTO queue(id,node_uid,directive,enqueued_at,expires_at,dedup_key) VALUES(?,?,?,?,?,?)')
     .run(id, uid, directive, now.toISOString(), expires, key);
   return { id, merged: false, expires_at: expires };
@@ -450,6 +461,41 @@ export function ackDirectives(db, uid, ids) {
 // Tasks linked to a Kibana case: written by the case dispatcher and by operator
 // directives sent from a case in the SIEM AI Assistant. The report-sink posts
 // the node's finding to the case through the case-tasks.json snapshot.
+// Model relay use per node and UTC day, so a node's daily budget survives a
+// poll-server restart. A re-enrolled host keeps its node_uid, and so its use.
+export const RELAY_USAGE_KEEP_DAYS = 90;
+export function ensureRelayUsageTable(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS relay_usage (
+    node_uid TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node_uid, day))`);
+}
+export function getRelayUsage(db, uid, day) {
+  const r = db.prepare('SELECT calls, tokens FROM relay_usage WHERE node_uid=? AND day=?').get(uid, day);
+  return { calls: r?.calls || 0, tokens: r?.tokens || 0 };
+}
+// Take `tokens` from a node's daily budget before its model call, in one write
+// transaction, so calls at the same moment cannot both use the last of it.
+// Returns { ok, used }; nothing is taken when it would pass `limit`. What was
+// taken stays counted if the server stops before adjustRelayUsage.
+export function reserveRelayUsage(db, uid, day, tokens, limit) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const used = getRelayUsage(db, uid, day).tokens, ok = used + tokens <= limit;
+    if (ok) {
+      db.prepare(`INSERT INTO relay_usage (node_uid, day, calls, tokens) VALUES (?, ?, 1, ?)
+                  ON CONFLICT(node_uid, day) DO UPDATE SET calls = calls + 1, tokens = tokens + excluded.tokens`).run(uid, day, tokens);
+      const oldest = new Date(Date.parse(`${day}T00:00:00Z`) - RELAY_USAGE_KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
+      db.prepare('DELETE FROM relay_usage WHERE day < ?').run(oldest);
+    }
+    db.exec('COMMIT');
+    return { ok, used };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already ended */ } throw e; }
+}
+// Correct a reservation once the real count is known (delta may be negative).
+export function adjustRelayUsage(db, uid, day, delta) {
+  db.prepare('UPDATE relay_usage SET tokens = MAX(0, tokens + ?) WHERE node_uid=? AND day=?').run(delta, uid, day);
+}
+
 export function ensureCaseTables(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS case_dispatch (

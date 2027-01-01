@@ -10,18 +10,90 @@
 | Remediation keys | `/etc/agentic-fleet/exec-keys/<node>.key` (root only); the node's executor key | One per node; generated on the node at enrollment and registered with the orchestrator; the minting tool and that node's executor |
 | Node private key | Linux and macOS: root-only file; Windows: non-exportable machine key container | That node only |
 | Elastic superuser password | Nowhere: kept in memory for one installer run | |
-| Model API keys | Each node's secrets (root or SYSTEM only) | That node |
+| Model API keys | With the model relay (default on new installs): `/etc/agentic-fleet/secrets/model-relay.key` on the orchestrator only (root and the service account). Without it: each node's secrets (root or SYSTEM only) | The orchestrator's poll server, which calls the model for nodes on `LLM_BACKEND=fleet`; or each node for its own calls |
 
 No password is stored. A node installer asks for one secret, the enrollment
 secret (hidden prompt); pass it over a trusted channel. Everything else a node
 needs comes with enrollment. Never commit them, or real host
 names and addresses, to the repository.
 
+## What the model provider sees
+
+Prompts carry host names, user names, addresses and command lines from the
+SIEM and the hosts. With a self-hosted model (Ollama), none of it leaves your
+network. By default (`LLM_PLACEHOLDERS`, Settings > Model in the SIEM AI
+Assistant), triage, investigations, relayed nodes and the pentest agent send
+placeholders instead of the most identifying values:
+
+- **Triage and investigations:** internal IP addresses (`INTERNAL_IP_RANGES`,
+  or the private ranges when it is unset), internal host names (the Fleet
+  host names and any name under `INTERNAL_DOMAIN_SUFFIXES`) and the user
+  names in the data become `IP_1`, `HOST_2`, `USER_3`.
+- **Nodes on the model relay:** the orchestrator does the same for internal
+  addresses and the fleet's host names in each relayed call (it copies the
+  setting and the ranges into `model-relay.env` on every installer run).
+  User names in a node's own results are not replaced.
+- **Pentest agent:** internal addresses, names under
+  `INTERNAL_DOMAIN_SUFFIXES`, and the host names it knows: those in the scope,
+  in `/etc/hosts` and `--hostnames`, and the bare names it asks you for before
+  its first model call. User names and public targets, such as a website, are
+  sent. Passwords it recognizes in the credentials file you name are replaced
+  with `[REDACTED]`. The real values are put back before a command is checked
+  against the scope and run. The switch is on its page, or `LLM_PLACEHOLDERS`
+  in `~/.agentic-pentest/model.env`; it does not follow the orchestrator's.
+
+**Not covered:** Chat, note suggestions, the optional ATT&CK mapping of node
+reports, and nodes that call a model with their own key. These send the real
+values. For them,
+use a self-hosted model, or a provider whose terms you accept for this data.
+
+### How the real values stay out of the prompt and in the report
+
+1. A host's data says `web01 connected to 10.0.0.9`.
+2. Just before the model call, the orchestrator replaces each value it
+   recognizes and notes the pair in a table: the provider receives
+   `HOST_1 connected to IP_1`.
+3. The model replies about `HOST_1` and `IP_1`. If it asks for a query, such as
+   the connections to `IP_1`, the real address is put back before the query
+   runs.
+4. The real values are put back in the reply, so the report and the case say
+   `web01` and `10.0.0.9`.
+
+Each value keeps its token for a whole triage run, investigation, or node
+investigation. The table is held in the orchestrator's memory and is never
+sent to the model: one per triage run or investigation, and one per node on the
+relay, dropped after the node has made no call for an hour. The pentest agent
+keeps its own on the Kali host, one per engagement. The SIEM, reports,
+cases and logs keep the real values, so protect them as before.
+
+### What it does not hide
+
+Only recognized values are replaced: set `INTERNAL_IP_RANGES` and
+`INTERNAL_DOMAIN_SUFFIXES` to match your network, and note that a host that is
+neither enrolled in Elastic Fleet nor under one of those domains, or a person's
+name inside a file name, is sent as it is. Built-in accounts such as `root` and
+`Administrator` are not replaced: they identify nobody.
+Public addresses, hashes and external domain names stay as they are: the
+model needs them to reason about reputation. The model reasons about tokens,
+so a verdict that depends on what a name means (for example a host named
+after its role) can be less specific; command lines and file paths are sent
+as they are, apart from the replaced values inside them. Someone who knows
+your network could still recognize a host from what happened on it.
+
+### Turning it off
+
+Set `LLM_PLACEHOLDERS=false` in Settings > Model, for example with a
+self-hosted model, where it protects nothing and costs some detail. For nodes
+on the relay, run `install-orchestrator.sh` again, which copies the setting to
+the relay.
+
 ## Network
 
 - Nodes open no inbound port. They connect out to the orchestrator: enrollment
   (8772), polling over mutual TLS (8773), reports over mutual TLS with the
   bearer token (8770).
+- Every node holds the same bearer token, so the report sink identifies a node
+  by its client certificate, and refuses a report for another node's task.
 - The orchestrator installer limits those ports to the fleet networks, and the
   SIEM AI Assistant's port to the analyst subnet, with `ufw`. The rules are
   only enforced while `ufw` is active; the installer, `agentic-fleet-firewall`
@@ -63,8 +135,9 @@ names and addresses, to the repository.
   network who can block the node's traffic to the orchestrator during those 10
   minutes could thus have it released. The release is in the ledger
   (`containment-auto-release`) and on the AI Fleet tab.
-- `block_ip` has no matching unblock action: remove the rule on the host, or
-  reboot (block rules do not survive a reboot; containment does).
+- `block_ip` rules stay until **Unblock IP address** removes them, and like
+  containment they survive a reboot: Linux and macOS executors put them back at
+  start-up, and Windows Firewall keeps them itself.
 - The registration service cannot write the root-only remediation keys: it
   drops each node's key in `/var/lib/agentic-fleet/exec-keys-incoming`, and a
   root-owned path unit checks it and moves it into `/etc/agentic-fleet/exec-keys`.
@@ -90,6 +163,35 @@ read-only by design and confinement:
 - code, settings and Node.js must be root-owned (the installers refuse a
   Node.js a regular user could change), and on Windows the code and data
   folders are writable only by Administrators and SYSTEM.
+
+## The pentest agent
+
+The scope firewall is the main control. The per-command checks and the
+destructive-action approval sit on top of it and can miss a disguised command,
+so do not rely on them alone.
+
+- **What the firewall allows:** in-scope hosts on in-scope ports, the model
+  endpoint, DNS, and replies on SSH sessions already open into the Kali host. DNS stays open,
+  so data could still leave through it.
+- **Scripts:** a script the agent wrote is read when it runs, and a destructive
+  action in it needs your approval. This is a best effort: code that is built
+  while running, downloaded or disguised can get past it. For sensitive
+  engagements, `--supervised` asks before every command that is not known to be
+  read-only.
+- **What commands can read:** known credential locations, the model key and
+  other engagements are hidden. Every other file the account can read stays
+  readable, so use a dedicated Kali host, or hide more with `--confine-blind`.
+- **The page has no login.** It listens on `127.0.0.1` only, but any program on
+  the host can reach it, the agent's own commands included. Approvals guard
+  against mistakes, not against a hostile program on that host.
+- **Evidence is not tamper-proof:** the agent's commands can write to the
+  engagement's evidence folder.
+- **Hostile targets:** a tested host controls the text the model reads and can
+  try to mislead it. The firewall still limits where commands can connect.
+- **Lessons** are kept on the host for later engagements and refuse anything
+  that looks like an address, URL, credential or a name from the scope. A
+  client's plain name from another engagement could still slip through. For
+  client work, `--no-save-lessons` holds them for review.
 
 ## Untrusted input
 

@@ -54,6 +54,7 @@ $script:Defaults = [ordered]@{
   LLM_TIMEOUT           = 0             # 0 = 900 s for ollama, 300 s otherwise
   LLM_MAX_TOKENS        = 16000
   OLLAMA_NUM_CTX        = 32768
+  LLM_PROMPT_CACHE      = 'auto'        # auto, on or off (model.psm1)
   NODE_MAX_STEPS        = 8
   NODE_MAX_TOOL_CALLS   = 24
   NODE_CALLS_PER_STEP   = 4
@@ -62,6 +63,7 @@ $script:Defaults = [ordered]@{
   NODE_RESULT_CHARS     = 12000         # per tool result
   NODE_RECENT_CHARS     = 40000         # recent results carried into a step
   NODE_MAX_ROWS         = 200
+  NODE_FIRST_ROUND      = $true         # false: skip the fixed opening queries
   NODE_DEPLOYMENT_CONTEXT = $true       # false: leave this host's fleet software out of the prompt
   EXEC_MODE             = 'orchestrator' # or dry-run: pinned on this host (installer -ExecDryRun)
   EXEC_LIVE             = $false         # older nodes only (EXEC_MODE replaces it)
@@ -383,6 +385,7 @@ function Invoke-FleetHttp {
     [switch]$CaptureServerCertificate,
     [int]$TimeoutSec = 60
   )
+  Assert-FleetUrl -Name 'The request URL' -Url $Url      # every caller, whatever it checked itself
   Initialize-FleetTls
   $req = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Url)
   $req.Method = $Method

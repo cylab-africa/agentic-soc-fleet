@@ -181,6 +181,25 @@
    "min": 256
   },
   {
+   "key": "LLM_PLACEHOLDERS",
+   "category": "model",
+   "type": "bool",
+   "default": "true",
+   "description": "Swap internal IP addresses (INTERNAL_IP_RANGES, or private ranges when unset), internal host names (Fleet host names and INTERNAL_DOMAIN_SUFFIXES) and the data's user names for tokens such as HOST_1 before every triage and investigation model call, and back in the replies, so the model provider sees none of them. Chat, note suggestions and ATT&CK mapping still send the real values. Reports and cases keep the real values. The model reasons about tokens, so verdicts that depend on a name's meaning may be less specific."
+  },
+  {
+   "key": "LLM_PROMPT_CACHE",
+   "category": "model",
+   "type": "choice",
+   "default": "auto",
+   "description": "Prompt caching: the stable start of each prompt (instructions, tool definitions, memory, an investigation's seed) is marked for the provider's cache and billed at a fraction of the input price after the first call. auto: on for Claude models through the anthropic or litellm backends. on: always (another OpenAI-compatible endpoint may reject the marks). off: never. Reports record cache_read_tokens and cache_write_tokens.",
+   "choices": [
+    "auto",
+    "on",
+    "off"
+   ]
+  },
+  {
    "key": "LLM_TIMEOUT",
    "category": "model",
    "type": "int",
@@ -308,6 +327,14 @@
    "min": 1
   },
   {
+   "key": "TRIAGE_MAX_PROMPT_TOKENS",
+   "category": "triage",
+   "type": "int",
+   "default": "60000",
+   "description": "Above this size (estimated tokens), a host's linked events, then its integration and new alert groups, are summarized (counts, most frequent values and a sample) before the model call, and the report says so.",
+   "min": 5000
+  },
+  {
    "key": "INTEGRATION_IGNORE_RULES",
    "category": "triage",
    "type": "string",
@@ -433,6 +460,13 @@
    "default": "25",
    "description": "Model steps per investigation.",
    "min": 2
+  },
+  {
+   "key": "INVESTIGATION_FIRST_ROUND",
+   "category": "investigation",
+   "type": "bool",
+   "default": "true",
+   "description": "Run the opening queries (the host's alerts, logons, rare external connections and the alerting processes' trees) in code before the first model call, so the model starts from their results."
   },
   {
    "key": "INVESTIGATION_MAX_TOOL_CALLS",

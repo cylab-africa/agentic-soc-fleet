@@ -25,7 +25,7 @@
 // Exit codes: 0 ok; 1 refused (unknown node, invalid request); 2 usage.
 
 import fs from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { openState, resolveNode, enqueueDirective, queueDepth, ledgerAppend,
          ensureCaseTables, exportCaseTasks } from '../common/state.js';
 
@@ -57,8 +57,10 @@ const row = db.prepare('SELECT hostname, current_hostname, last_seen FROM bindin
 // The name the host has now; the task ID and messages use it
 const node = { hostname: row.current_hostname || row.hostname, last_seen: row.last_seen };
 
-const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-const taskId = `op-${node.hostname}-${stamp}-${randomBytes(2).toString('hex')}`.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 128);
+// The hostname is only a readable prefix (truncated); a random UUID makes the
+// id unique and is never truncated, even for a very long NODE_ID host name.
+const shortHost = String(node.hostname).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 40);
+const taskId = `op-${shortHost}-${randomUUID()}`;
 
 const lines = [
   'INVESTIGATION OBJECTIVE (analyst-authored through the SIEM AI Assistant; trusted instructions).',

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import note_scope
@@ -703,6 +703,83 @@ def memory_append(kind, subject, lines, when=None):
             fh.write("\n".join(entry) + "\n\n")
 
 
+KNOWN_USERS_FILE = (os.getenv("KNOWN_USERS_FILE")
+                     or os.path.join(os.path.dirname(MEMORY_FILE), ".known_users.json"))
+
+
+def memory_users(text):
+    """User names listed in structured memory lines: correlate.py writes
+    'Entities: users ...', investigate.py writes 'Scope: hosts ...; users ...'."""
+    found = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip().lstrip("- ").strip()
+        if not (line.startswith("Entities:") or line.startswith("Scope:")):
+            continue
+        m = re.search(r"\busers\s+([^;]+)", line)
+        if not m:
+            continue
+        for name in m.group(1).split(","):
+            name = one_line(name, 128)
+            if name and name.lower() not in ("none recorded", "none", "n/a"):
+                found.append(name)
+    return found
+
+
+def _known_users():
+    """{user name: day it was last seen}, without names older than
+    KNOWN_USERS_DAYS."""
+    try:
+        with open(KNOWN_USERS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    today = utcnow().date()
+    if isinstance(data, list):       # written before names had dates
+        data = {str(name): today.isoformat() for name in data}
+    if not isinstance(data, dict):
+        return {}
+    oldest, out = today - timedelta(days=KNOWN_USERS_DAYS), {}
+    for name, day in data.items():
+        name = one_line(name, 128)
+        try:
+            recent = date.fromisoformat(str(day)) >= oldest
+        except ValueError:
+            continue
+        if recent and len(name) >= 3 and name.lower() not in _COMMON_ACCOUNTS:
+            out[name] = str(day)
+    return out
+
+
+def known_users():
+    """User names seen by recent runs, so memory and analyst notes written
+    before this run can be masked from the first prompt."""
+    return list(_known_users())
+
+
+def remember_users(names):
+    """Add the user names this run saw to the on-disk registry, and drop those
+    not seen for KNOWN_USERS_DAYS. Pass Placeholders.seen_users, not every name
+    in the mapping: names only loaded from the registry must be able to expire.
+    Best effort: a failure never stops the analysis, and the names stay local
+    to this host."""
+    clean = {one_line(n, 128) for n in names or ()}
+    today = utcnow().date().isoformat()
+    seen = {n: today for n in clean if len(n) >= 3 and n.lower() not in _COMMON_ACCOUNTS}
+    if not seen and not os.path.exists(KNOWN_USERS_FILE):
+        return
+    try:
+        os.makedirs(os.path.dirname(KNOWN_USERS_FILE), exist_ok=True)
+        with _memory_lock():
+            merged = {**_known_users(), **seen}
+            tmp = f"{KNOWN_USERS_FILE}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(dict(sorted(merged.items())), fh, ensure_ascii=False)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, KNOWN_USERS_FILE)
+    except OSError as exc:
+        log.warning("Could not save known user names: %s", one_line(str(exc), 200))
+
+
 def memory_context(now=None):
     """Recent memory for a prompt: MEMORY.md first, then the newest
     rotated day files, trimmed to MEMORY_MAX_CHARS keeping the newest text."""
@@ -744,6 +821,9 @@ ANALYST_NOTES_FILE = (os.getenv("ANALYST_NOTES_FILE")
 # How long a closure holds back new cases, and informs the models until an analyst
 # accepts or dismisses the note proposed from it
 ANALYST_NOTE_DAYS = env_int("ANALYST_NOTE_DAYS", 7, minimum=0)
+# How long a user name is remembered after it was last seen: longer than any
+# memory or analyst note that could still mention it stays in a prompt
+KNOWN_USERS_DAYS = max(30, MEMORY_CONTEXT_DAYS + 7, ANALYST_NOTE_DAYS + 7)
 # Kibana usernames of service accounts that comment on AI cases but are not
 # analysts, such as a report sink posting automated findings. Their comments
 # are never treated as analyst comments, and a case closed by one of them is
@@ -2047,14 +2127,73 @@ OLLAMA_NUM_CTX = os.getenv("OLLAMA_NUM_CTX", "262144").strip()
 OLLAMA_NUM_CTX = None if OLLAMA_NUM_CTX in ("", "0") else OLLAMA_NUM_CTX
 
 
+# Prompt caching. Prompts are built stable part first (instructions, tool
+# definitions, memory, the investigation's seed) and changing part last, as a
+# list of parts. With caching on, each part but the last ends with a cache
+# mark, so the provider reuses the prefix it processed on the previous call
+# and bills it at a fraction of the input price. Claude models need the marks
+# (on the Anthropic API, Bedrock, or a LiteLLM gateway in front of either);
+# OpenAI and Gemini cache repeated prefixes on their own and get plain text.
+# auto: on for Claude models through the anthropic or litellm backends (other
+# OpenAI-compatible endpoints may reject the marks: set on to try); on: always
+# send marks; off: never.
+LLM_PROMPT_CACHE = (os.getenv("LLM_PROMPT_CACHE", "auto").strip().lower() or "auto")
+
+
+def prompt_cache_on():
+    if LLM_PROMPT_CACHE in ("1", "on", "true", "yes"):
+        return True
+    if LLM_PROMPT_CACHE in ("0", "off", "false", "no"):
+        return False
+    return LLM_API in ("anthropic", "litellm") and \
+        re.search(r"claude|anthropic", str(MODEL), re.I) is not None
+
+
+def prompt_text(prompt):
+    """A prompt given as one string or as a list of parts, as one string."""
+    return prompt if isinstance(prompt, str) else "".join(prompt)
+
+
+def _content(prompt, cache=None):
+    """Message content for a prompt: plain text, or text blocks whose stable
+    parts carry a cache mark."""
+    cache = prompt_cache_on() if cache is None else cache
+    if isinstance(prompt, str) or not cache:
+        return prompt_text(prompt)
+    parts = [x for x in prompt if x]
+    return [dict({"type": "text", "text": x},
+                 **({"cache_control": {"type": "ephemeral"}} if i < len(parts) - 1 else {}))
+            for i, x in enumerate(parts)]
+
+
+def _system_content(system):
+    """The system prompt, cache-marked (with the tool definitions before it,
+    it is the same for every call of a run)."""
+    if not prompt_cache_on():
+        return system
+    return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+
+
 # Tokens the provider reports for every model call, summed since the last
 # reset (correlate.py records them per triage report). Ollama, OpenAI-style,
-# Anthropic and Gemini replies each name them differently.
-LLM_USAGE = {"tokens": 0, "calls": 0, "reported": True}
+# Anthropic and Gemini replies each name them differently. cache_read and
+# cache_write count the prompt tokens read from or written to the provider's
+# prompt cache (included in tokens).
+LLM_USAGE = {"tokens": 0, "calls": 0, "reported": True, "cache_read": 0, "cache_write": 0}
 
 
 def reset_llm_usage():
-    LLM_USAGE.update(tokens=0, calls=0, reported=True)
+    LLM_USAGE.update(tokens=0, calls=0, reported=True, cache_read=0, cache_write=0)
+
+
+def cache_tokens(usage):
+    """(read, written) prompt-cache tokens from a reply's usage block, in the
+    Anthropic, LiteLLM or OpenAI form."""
+    u = usage or {}
+    details = u.get("prompt_tokens_details") or {}
+    read = u.get("cache_read_input_tokens") or details.get("cached_tokens") or 0
+    write = u.get("cache_creation_input_tokens") or details.get("cache_write_tokens") or 0
+    return int(read or 0), int(write or 0)
 
 
 def _count_usage(data, body):
@@ -2062,16 +2201,24 @@ def _count_usage(data, body):
         return
     u = data.get("usage") or {}
     meta = data.get("usageMetadata") or {}
-    n = ((u.get("prompt_tokens", 0) + u.get("completion_tokens", 0))
-         or (u.get("input_tokens", 0) + u.get("output_tokens", 0))
-         or meta.get("totalTokenCount", 0)
-         or (data.get("prompt_eval_count", 0) + data.get("eval_count", 0)))
+    read, write = cache_tokens(u)
+    if "input_tokens" in u and "prompt_tokens" not in u:
+        # Anthropic counts cached prompt tokens apart from input_tokens
+        n = u.get("input_tokens", 0) + u.get("output_tokens", 0) + read + write
+    else:
+        n = ((u.get("prompt_tokens", 0) + u.get("completion_tokens", 0))
+             or meta.get("totalTokenCount", 0)
+             or (data.get("prompt_eval_count", 0) + data.get("eval_count", 0)))
+        if not read:
+            read = (meta.get("cachedContentTokenCount") or 0)
     if not n:
         # No usage in the reply: estimate from the characters sent and received
         LLM_USAGE["reported"] = False
         n = (len(json.dumps(body, default=str)) + len(json.dumps(data, default=str))) // 4
     LLM_USAGE["tokens"] += int(n)
     LLM_USAGE["calls"] += 1
+    LLM_USAGE["cache_read"] += int(read)
+    LLM_USAGE["cache_write"] += int(write)
 
 
 def post_llm(url, headers, body, timeout):
@@ -2110,7 +2257,7 @@ def parse_json(text):
 # --- Plain JSON replies (used by correlate.py)
 
 def _ask_ollama(prompt):
-    body = {"model": MODEL, "prompt": prompt, "stream": False, "format": "json"}
+    body = {"model": MODEL, "prompt": prompt_text(prompt), "stream": False, "format": "json"}
     if OLLAMA_NUM_CTX:
         body["options"] = {"num_ctx": int(OLLAMA_NUM_CTX)}
     return post_llm(f"{LLM_BASE}/api/generate", {}, body, LLM_TIMEOUT)["response"]
@@ -2120,7 +2267,7 @@ def _ask_litellm(prompt):
     data = post_llm(
         f"{LLM_BASE}/v1/chat/completions",
         {"Authorization": f"Bearer {LLM_KEY}"},
-        {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
+        {"model": MODEL, "messages": [{"role": "user", "content": _content(prompt)}],
          "response_format": {"type": "json_object"}},
         LLM_TIMEOUT)
     return data["choices"][0]["message"]["content"]
@@ -2130,7 +2277,7 @@ def _ask_openai(prompt):
     data = post_llm(
         f"{LLM_BASE}/chat/completions",
         {"Authorization": f"Bearer {LLM_KEY}"},
-        {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
+        {"model": MODEL, "messages": [{"role": "user", "content": prompt_text(prompt)}],
          "response_format": {"type": "json_object"},
          "max_completion_tokens": LLM_MAX_TOKENS},
         LLM_TIMEOUT)
@@ -2161,7 +2308,7 @@ def _ask_openai_compat(prompt):
     url, headers = f"{LLM_BASE}/chat/completions", {"Authorization": f"Bearer {LLM_KEY}"}
 
     def send(json_mode):
-        body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
+        body = {"model": MODEL, "messages": [{"role": "user", "content": _content(prompt)}],
                 "max_tokens": LLM_MAX_TOKENS}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
@@ -2192,7 +2339,7 @@ def _ask_anthropic(prompt):
         {"x-api-key": LLM_KEY, "anthropic-version": "2023-06-01"},
         {"model": MODEL, "max_tokens": LLM_MAX_TOKENS,
          "system": "Reply with a single JSON object and nothing else.",
-         "messages": [{"role": "user", "content": prompt}]},
+         "messages": [{"role": "user", "content": _content(prompt)}]},
         LLM_TIMEOUT)
     if data.get("stop_reason") == "max_tokens":
         raise ValueError("reply cut off at LLM_MAX_TOKENS")
@@ -2203,7 +2350,7 @@ def _ask_gemini(prompt):
     data = post_llm(
         f"{LLM_BASE}/models/{MODEL}:generateContent",
         {"x-goog-api-key": LLM_KEY},
-        {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        {"contents": [{"role": "user", "parts": [{"text": prompt_text(prompt)}]}],
          "generationConfig": {"responseMimeType": "application/json",
                               "maxOutputTokens": LLM_MAX_TOKENS}},
         LLM_TIMEOUT)
@@ -2218,8 +2365,141 @@ ASK = {"ollama": _ask_ollama, "litellm": _ask_litellm, "openai": _ask_openai,
        "openai-compat": _ask_openai_compat}
 
 
+# ---------------------------------------------------------------- Placeholders
+#
+# LLM_PLACEHOLDERS (default on): internal IP addresses, internal
+# host names and the user names of the data are swapped for stable tokens
+# (IP_1, HOST_2, USER_3) before every model call and swapped back in the reply
+# and in tool-call arguments, so queries, reports and cases carry the real
+# values and the provider sees none of them. One mapping per run (triage) or
+# per investigation, so a value keeps its token and prompts stay cacheable.
+
+LLM_PLACEHOLDERS = env_bool("LLM_PLACEHOLDERS", True)
+# Built-in accounts that say something to the model and identify nobody
+_COMMON_ACCOUNTS = {"root", "system", "local service", "network service", "nobody", "daemon",
+                    "administrator", "admin", "guest", "-", "n/a", "unknown"}
+# Words the prompts and the answer format depend on. Anyone can type them as the
+# user name of a failed logon; made into tokens, they would replace the verdict
+# choices and field names in the instructions. None of them identifies a person.
+_COMMON_ACCOUNTS |= {
+    "malicious", "likely_malicious", "suspicious", "benign", "false_positive", "false", "positive",
+    "true", "inconclusive", "undetermined", "authorized", "unauthorized", "low", "medium", "high",
+    "critical", "none", "null", "verdict", "verdicts", "summary", "confidence", "severity", "title",
+    "evidence", "finding", "findings", "report", "is_correlated", "mitre_tactics", "memory_note",
+    "notes_applied", "host", "hosts", "user", "users", "alert", "alerts", "event", "events",
+    "process", "network", "activity", "query", "json"}
+_IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\d)")
+_IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
+_TOKEN = re.compile(r"\b(IP|HOST|USER)_(\d+)\b")
+
+
+class Placeholders:
+    def __init__(self):
+        self.value_of, self.token_of, self.n = {}, {}, {"IP": 0, "HOST": 0, "USER": 0}
+        self.hosts, self.users = set(), set()
+        self.seen_users = set()       # users found in this run's own data, for remember_users
+        self._names = None            # compiled pattern of registered names
+
+    def add_hosts(self, names):
+        # Stored lower-case: host and account names are matched and classified
+        # case-insensitively (Windows account names especially vary in casing).
+        for name in names or ():
+            name = str(name or "").strip()
+            if len(name) >= 3 and not _IPV4.fullmatch(name):
+                self.hosts.add(name.lower())
+                self.hosts.add(name.split(".")[0].lower())     # the short name too
+                self._names = None
+
+    def add_users(self, names, seen=True):
+        """seen=False: names recalled from earlier runs, not found in this one."""
+        for name in names or ():
+            name = str(name or "").strip()
+            if len(name) >= 3 and name.lower() not in _COMMON_ACCOUNTS:
+                self.users.add(name.lower())
+                if seen:
+                    self.seen_users.add(name.lower())
+                self._names = None
+
+    def _token(self, kind, value):
+        key = (kind, value.lower())   # case-insensitive for HOST and USER alike
+        if key not in self.token_of:
+            self.n[kind] += 1
+            tok = f"{kind}_{self.n[kind]}"
+            self.token_of[key], self.value_of[tok] = tok, value
+        return self.token_of[key]
+
+    @staticmethod
+    def _internal_ip(text):
+        try:
+            ip = ipaddress.ip_address(text)
+        except ValueError:
+            return False
+        if INTERNAL_IP_RANGES:
+            return any(ip in net for net in INTERNAL_IP_RANGES)
+        return ip.is_private and not ip.is_loopback
+
+    def _name_pattern(self):
+        if self._names is None:
+            names = sorted(self.hosts | self.users, key=len, reverse=True)
+            suffixes = [re.escape(s) for s in INTERNAL_DOMAIN_SUFFIXES]
+            alts = [re.escape(n) for n in names]
+            if suffixes:
+                alts.insert(0, r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)*\.(?:"
+                            + "|".join(suffixes) + ")")
+            self._names = re.compile(r"(?<![\w.@-])(?:" + "|".join(alts) + r")(?![\w-]|\.\w)", re.I) \
+                if alts else False
+        return self._names
+
+    def mask(self, text):
+        if not isinstance(text, str) or not text:
+            return text
+        text = _IPV4.sub(lambda m: self._token("IP", m.group(0)) if self._internal_ip(m.group(0)) else m.group(0), text)
+        text = _IPV6.sub(lambda m: self._token("IP", m.group(0)) if self._internal_ip(m.group(0)) else m.group(0), text)
+        pat = self._name_pattern()
+        if pat:
+            def name(m):
+                v = m.group(0)
+                vl = v.lower()
+                # Known as a user and not as a host -> USER; otherwise HOST.
+                # Host classification wins when a name is both.
+                if vl in self.users and vl not in self.hosts:
+                    return self._token("USER", v)
+                return self._token("HOST", v)
+            text = pat.sub(name, text)
+        return text
+
+    def unmask(self, obj):
+        if isinstance(obj, str):
+            return _TOKEN.sub(lambda m: self.value_of.get(m.group(0), m.group(0)), obj)
+        if isinstance(obj, list):
+            return [self.unmask(x) for x in obj]
+        if isinstance(obj, dict):
+            return {k: self.unmask(v) for k, v in obj.items()}
+        return obj
+
+    def mask_prompt(self, prompt):
+        return self.mask(prompt) if isinstance(prompt, str) else [self.mask(x) for x in prompt]
+
+
+# The mapping in use, set by the caller for a run or an investigation
+_PLACEHOLDERS = {"current": None}
+
+
+def current_placeholders():
+    return _PLACEHOLDERS["current"]
+
+
+def use_placeholders(ph):
+    """Make ph the mapping for the following model calls (None: none)."""
+    _PLACEHOLDERS["current"] = ph if LLM_PLACEHOLDERS else None
+    return _PLACEHOLDERS["current"]
+
+
 def ask_json(prompt):
-    return ASK[LLM_API](prompt)
+    ph = _PLACEHOLDERS["current"]
+    if ph is None:
+        return ASK[LLM_API](prompt)
+    return ph.unmask(ASK[LLM_API](ph.mask_prompt(prompt)))
 
 
 # --- Vendor-neutral tool calling (used by investigate.py)
@@ -2272,8 +2552,8 @@ def _estimate(*texts):
 
 def _openai_style(url, headers, model, system, user, tools, force, timeout, extra):
     body = {"model": model,
-            "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": user}],
+            "messages": [{"role": "system", "content": _system_content(system)},
+                         {"role": "user", "content": _content(user)}],
             "tools": [{"type": "function", "function": {
                 "name": t["name"], "description": t["description"],
                 "parameters": _clean_schema(t["parameters"])}} for t in tools],
@@ -2284,7 +2564,7 @@ def _openai_style(url, headers, model, system, user, tools, force, timeout, extr
              for c in message.get("tool_calls") or []]
     usage = data.get("usage") or {}
     tokens = (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
-              or _estimate(system, user, message.get("content")))
+              or _estimate(system, prompt_text(user), message.get("content")))
     return ToolReply(calls, message.get("content") or "", tokens)
 
 
@@ -2336,8 +2616,8 @@ def _tools_anthropic(system, user, tools, force):
     data = post_llm(
         f"{LLM_BASE}/v1/messages",
         {"x-api-key": LLM_KEY, "anthropic-version": "2023-06-01"},
-        {"model": MODEL, "max_tokens": LLM_MAX_TOKENS, "system": system,
-         "messages": [{"role": "user", "content": user}],
+        {"model": MODEL, "max_tokens": LLM_MAX_TOKENS, "system": _system_content(system),
+         "messages": [{"role": "user", "content": _content(user)}],
          "tools": [{"name": t["name"], "description": t["description"],
                     "input_schema": _clean_schema(t["parameters"])} for t in tools],
          "tool_choice": {"type": "any"} if force else {"type": "auto"}},
@@ -2349,8 +2629,8 @@ def _tools_anthropic(system, user, tools, force):
     if data.get("stop_reason") == "max_tokens" and not calls:
         raise ValueError("reply cut off at LLM_MAX_TOKENS")
     usage = data.get("usage") or {}
-    tokens = (usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
-              or _estimate(system, user, text))
+    tokens = (usage.get("input_tokens", 0) + usage.get("output_tokens", 0) + sum(cache_tokens(usage))
+              or _estimate(system, prompt_text(user), text))
     return ToolReply(calls, text, tokens)
 
 
@@ -2359,7 +2639,7 @@ def _tools_gemini(system, user, tools, force):
         f"{LLM_BASE}/models/{MODEL}:generateContent",
         {"x-goog-api-key": LLM_KEY},
         {"systemInstruction": {"parts": [{"text": system}]},
-         "contents": [{"role": "user", "parts": [{"text": user}]}],
+         "contents": [{"role": "user", "parts": [{"text": prompt_text(user)}]}],
          "tools": [{"functionDeclarations": [
              {"name": t["name"], "description": t["description"],
               "parameters": _clean_schema(t["parameters"])} for t in tools]}],
@@ -2374,7 +2654,7 @@ def _tools_gemini(system, user, tools, force):
     if candidate.get("finishReason") == "MAX_TOKENS" and not calls:
         raise ValueError("reply cut off at LLM_MAX_TOKENS")
     tokens = ((data.get("usageMetadata") or {}).get("totalTokenCount")
-              or _estimate(system, user, text))
+              or _estimate(system, prompt_text(user), text))
     return ToolReply(calls, text, tokens)
 
 
@@ -2383,7 +2663,7 @@ def _tools_ollama(system, user, tools, force):
     # caller handles a reply without calls.
     body = {"model": MODEL, "stream": False,
             "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": user}],
+                         {"role": "user", "content": prompt_text(user)}],
             "tools": [{"type": "function", "function": {
                 "name": t["name"], "description": t["description"],
                 "parameters": _clean_schema(t["parameters"])}} for t in tools]}
@@ -2394,7 +2674,7 @@ def _tools_ollama(system, user, tools, force):
     calls = [{"name": c["function"]["name"], "args": _args(c["function"].get("arguments"))}
              for c in message.get("tool_calls") or []]
     tokens = (data.get("prompt_eval_count", 0) + data.get("eval_count", 0)
-              or _estimate(system, user, message.get("content")))
+              or _estimate(system, prompt_text(user), message.get("content")))
     return ToolReply(calls, message.get("content") or "", tokens)
 
 
@@ -2439,7 +2719,14 @@ def _calls_from_text(text, known):
 
 
 def call_with_tools(system, user, tools, force=True):
+    ph = _PLACEHOLDERS["current"]
+    if ph is not None:
+        system, user = ph.mask(system), ph.mask_prompt(user)
     reply = TOOL_ADAPTERS[LLM_API](system, user, tools, force)
+    if ph is not None:
+        reply.text = ph.unmask(reply.text)
+        for call in reply.calls:
+            call["args"] = ph.unmask(call["args"])
     known = [t["name"] for t in tools]
     for call in reply.calls:
         call["name"] = _match_name(call["name"], known)

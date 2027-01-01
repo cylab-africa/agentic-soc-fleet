@@ -45,6 +45,9 @@ Script settings in .env:
   INTEGRATION_DELAY_MINUTES=7       # integration alerts are read once this old, so the
                                     # External Alerts rule (every 5 min) has copied them
   INTEGRATION_ROWS_PER_HOST=200     # grouped integration alert rows per host
+  TRIAGE_MAX_PROMPT_TOKENS=60000    # larger host data is summarized before the model call
+  LLM_PROMPT_CACHE=auto             # cache marks on the stable start of prompts (auto: Claude models)
+  LLM_PLACEHOLDERS=true             # internal IPs, host and user names go to the model as tokens
   INTEGRATION_IGNORE_RULES=         # alert names to drop, * and ? wildcards, such as SURICATA STREAM *
   THREAT_INTEL_INDICES=logs-ti_*    # empty: no threat intelligence lookup
 """
@@ -63,9 +66,9 @@ from siem_common import (
     ALERT_FILTER_FIELDS, ALERT_INDICES, ALERT_STATUSES, CORRELATION_INDEX,
     CLOSING_VERDICTS, INCLUDE_BUILDING_BLOCKS, LLM_BACKEND, MODEL, SCRIPT_DIR, add_output_flags,
     alert_filters, close_alerts, model_check, security_copies, format_summary, normalize_verdict, summary_part,
-    trim_text, ask_json, reset_llm_usage, LLM_USAGE, coalesce, configure_logging, elapsed, env_bool, env_int,
+    trim_text, ask_json, reset_llm_usage, LLM_USAGE, prompt_text, Placeholders, use_placeholders, coalesce, configure_logging, elapsed, env_bool, env_int,
     env_list, es, esql, existing_fields, fmt_ts, load_json, log, memory_append, one_line,
-    memory_context, parse_json,
+    memory_context, memory_users, known_users, remember_users, parse_json,
     INTEGRATION_CATALOG, INTEGRATION_IGNORE_RULES, ignored_name,
     ANALYST_NOTE_RULES, NOTES_TEXT_MAPPING, applied_notes, notes_for, render_notes,
     DEPLOYMENT_CONTEXT, DEPLOYMENT_CONTEXT_RULES, FLEET_NAMES, render_deployment_context,
@@ -102,6 +105,10 @@ CUSTOM_ALERT_SOURCES = os.getenv("CUSTOM_ALERT_SOURCES", "")
 # not close them, and the next run starts after them.
 INTEGRATION_DELAY_MINUTES = env_int("INTEGRATION_DELAY_MINUTES", 7, minimum=0)
 INTEGRATION_ROWS_PER_HOST = env_int("INTEGRATION_ROWS_PER_HOST", 200)
+# A normal triage prompt is about 20k tokens. A host with a flood of linked
+# events once produced prompts of about 250k tokens, which the model refused;
+# above this budget the events (then the integration rows) are summarized.
+TRIAGE_MAX_PROMPT_TOKENS = env_int("TRIAGE_MAX_PROMPT_TOKENS", 60000, minimum=5000)
 # Integration alert names that never reach triage: INTEGRATION_IGNORE_RULES
 # in siem_common.py. Use ? for a comma in a name.
 # Threat intelligence indicators (MISP, AlienVault OTX, Abuse.ch and the
@@ -269,6 +276,8 @@ INDEX_MAPPINGS = {
         "tokens_used": {"type": "long"},
         "max_severity": {"type": "keyword"},
         "model_calls": {"type": "integer"},
+        "cache_read_tokens": {"type": "long"},
+        "cache_write_tokens": {"type": "long"},
         "tokens_estimated": {"type": "boolean"},
         "security_copies_found": {"type": "integer"},
         "integration_datasets": {"type": "keyword"},
@@ -821,6 +830,139 @@ def compact(rows):
     return [{k: v for k, v in row.items() if v is not None} for row in rows]
 
 
+# Fields whose most frequent values a digest lists
+DIGEST_FIELDS = ("event.category", "event.action", "event.dataset", "event.outcome",
+                 "process.name", "process.executable", "process.parent.name", "user.name",
+                 "source.ip", "destination.ip", "destination.port", "dns.question.name",
+                 "file.path", "rule_name", "alert_name", "source")
+SAMPLE_CHARS = 300
+
+
+def _short(value):
+    if isinstance(value, str) and len(value) > SAMPLE_CHARS:
+        return value[:SAMPLE_CHARS] + f"... [+{len(value) - SAMPLE_CHARS} chars]"
+    if isinstance(value, list):
+        return [_short(v) for v in value[:10]] + ([f"... {len(value) - 10} more"] if len(value) > 10 else [])
+    return value
+
+
+def digest_rows(rows, sample=40):
+    """A summary of many event rows: how many, their time span, the most
+    frequent values of the main fields, and a short sample from the start and
+    the end with long values cut. Counts come from all rows."""
+    rows = list(rows)
+    times = sorted(str(r.get("@timestamp") or r.get("first_seen") or "") for r in rows)
+    times = [x for x in times if x]
+    top = {}
+    for field in DIGEST_FIELDS:
+        count = defaultdict(int)
+        for r in rows:
+            for v in as_list(r.get(field)):
+                if v not in (None, ""):
+                    count[str(v)[:200]] += r.get("count") or 1   # grouped rows carry a count
+        if count:
+            top[field] = [{"value": v, "count": c} for v, c in
+                          sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
+            if len(count) > 10:
+                top[field].append({"value": f"... {len(count) - 10} more distinct values", "count": None})
+    half = sample // 2
+    picked = rows if len(rows) <= sample else rows[:half] + rows[-half:]
+    return {"summarized": True, "rows": len(rows),
+            "first": times[0] if times else None, "last": times[-1] if times else None,
+            "top_values": top,
+            "sample": [{k: _short(v) for k, v in r.items()} for r in picked],
+            "sample_note": (f"first {half} and last {half} of {len(rows)} rows" if len(rows) > sample
+                            else "all rows")}
+
+
+def prompt_tokens(text):
+    return len(prompt_text(text)) // 4
+
+
+# The triage prompt in two parts: the instructions and the run's memory are
+# the same for every host of a run, so with prompt caching on (see
+# LLM_PROMPT_CACHE) they are read from the cache after the first host.
+_MEMORY_END = "{memory}\n</memory>\n"
+PROMPT_HEAD, PROMPT_TAIL = (PROMPT[:PROMPT.index(_MEMORY_END) + len(_MEMORY_END)],
+                            PROMPT[PROMPT.index(_MEMORY_END) + len(_MEMORY_END):])
+
+
+def fit_prompt_data(host, data, render):
+    """Shrink a host's data until render(data) fits TRIAGE_MAX_PROMPT_TOKENS:
+    first the linked events become a digest, then the integration alert
+    groups, then the new alert groups. Returns (data, note); note says what
+    was summarized, for the model and the log, or is None."""
+    if prompt_tokens(render(data)) <= TRIAGE_MAX_PROMPT_TOKENS:
+        return data, None
+    data = dict(data)
+    done = []
+    order = (("linked_events", "linked events"),
+             ("integration_alerts", "integration alert groups"),
+             ("new_alerts", "new alert groups"),
+             ("threat_intel_matches", "threat intelligence matches"))
+    # Summarize in priority order. Measured prompt size decides, not row count:
+    # even a handful of rows with very large field values can exceed the budget,
+    # so any non-empty collection is eligible while we are still over.
+    for key, label in order:
+        if prompt_tokens(render(data)) <= TRIAGE_MAX_PROMPT_TOKENS:
+            break
+        rows = data.get(key)
+        if not isinstance(rows, list) or not rows:
+            continue
+        data[key] = digest_rows(rows)
+        done.append(f"{len(rows)} {label}")
+    # Hard cap: if summarizing every collection still did not fit, shrink the
+    # digests' samples step by step rather than send an over-budget prompt.
+    for sample in (10, 3, 0):
+        if prompt_tokens(render(data)) <= TRIAGE_MAX_PROMPT_TOKENS:
+            break
+        for key, _ in order:
+            d = data.get(key)
+            if isinstance(d, dict) and d.get("summarized"):
+                d = dict(d)
+                d["sample"] = (d.get("sample") or [])[:sample]
+                d["sample_note"] = f"sample reduced to {sample} rows to fit the prompt budget"
+                data[key] = d
+    # Host context and other top-level strings are not collections, so the
+    # digest loop cannot shrink them. Cut those too while the prompt is over.
+    for key, value in list(data.items()):
+        if prompt_tokens(render(data)) <= TRIAGE_MAX_PROMPT_TOKENS:
+            break
+        if isinstance(value, str) and len(value) > SAMPLE_CHARS:
+            data[key] = _short(value)
+            done.append(f"the long {key} value")
+    note = None
+    if done:
+        note = ("This host had too much data for one prompt, so these were reduced (counts, "
+                "time span, most frequent values and a sample; the counts cover every row): "
+                + "; ".join(done) + ". Say in the summary that the verdict rests on a summary.")
+        data["data_note"] = note
+    tokens = prompt_tokens(render(data))
+    if tokens > TRIAGE_MAX_PROMPT_TOKENS:
+        log.warning("%s: prompt still about %d tokens after reducing host data "
+                    "(TRIAGE_MAX_PROMPT_TOKENS %d); checking shared memory", host, tokens,
+                    TRIAGE_MAX_PROMPT_TOKENS)
+    return data, note
+
+
+def fit_memory(memory, fits):
+    """Drop shared memory from its oldest end until fits(candidate) is true.
+    The marker tells the model why the memory starts mid-window."""
+    if not memory or fits(memory):
+        return memory
+    text = str(memory)
+    while text:
+        step = max(1, len(text) // 20)   # about 5% at a time, so little is lost
+        nl = text.find("\n", step - 1)   # cut at the end of a line
+        # With no newline, drop only the step: a single long memory line must
+        # not take the whole memory with it.
+        text = text[nl + 1:] if nl != -1 else text[step:]
+        trimmed = "[older memory trimmed to fit this prompt]\n" + text
+        if fits(trimmed):
+            return trimmed
+    return "[older memory trimmed to fit this prompt]\n"
+
+
 # ---------------------------------------------------------------- Model
 
 def check_finding(finding):
@@ -868,15 +1010,49 @@ def triage_lookups(alerts, irows, own):
     return [ti_lookup(kind, value, purpose="triage") for kind, value in chosen]
 
 
+def register_run_users(ph, memory, alerts=(), integration_rows=(), events=(), notes=(), contexts=()):
+    """Put every identifier the run can see into the run-wide mapping before
+    the first model call: current alerts and integration rows, all linked
+    events, analyst-note authors, host-context owners, users listed in memory,
+    and users seen by earlier runs."""
+    # Recalled names are masked, but only names in this run's data count as seen
+    ph.add_users(list(known_users()) + list(memory_users(memory)), seen=False)
+    names = _values(alerts, "user.name") + _values(integration_rows, "user.name")
+    names += _values(events, "user.name")
+    names += [n.get("created_by") for n in notes
+              if n.get("created_by") and n.get("created_by") != "an analyst"]
+    names += [c.get("owner") for c in contexts if c and c.get("owner")]
+    ph.add_users(names)
+
+
 def analyze(host, data, memory, notes=(), addresses=(), os_hint=None):
-    prompt = PROMPT.format(host=host, window=LINK_WINDOW_MINUTES, limit=MAX_DOCS,
-                           memory=memory or "none",
-                           analyst_notes=render_notes(list(notes)),
-                           deployment_context=(render_deployment_context(host, addresses, os_hint)
-                                               if DEPLOYMENT_CONTEXT else ""),
-                           data=json.dumps(data, default=str))
+    memory_text = memory or "none"
+
+    def render(d, mem=None):
+        head = PROMPT_HEAD.format(memory=memory_text if mem is None else mem)
+        tail = PROMPT_TAIL.format(host=host, window=LINK_WINDOW_MINUTES, limit=MAX_DOCS,
+                                  analyst_notes=render_notes(list(notes)),
+                                  deployment_context=(render_deployment_context(host, addresses, os_hint)
+                                                      if DEPLOYMENT_CONTEXT else ""),
+                                  data=json.dumps(d, default=str))
+        return [head, tail]
+
+    data, note = fit_prompt_data(host, data, render)
+    if note:
+        log.warning("%s: %s", host, note.split(". Say", 1)[0])
+    if prompt_tokens(render(data)) > TRIAGE_MAX_PROMPT_TOKENS and memory_text != "none":
+        trimmed = fit_memory(memory_text,
+                             lambda m: prompt_tokens(render(data, m)) <= TRIAGE_MAX_PROMPT_TOKENS)
+        if trimmed != memory_text:
+            memory_text = trimmed
+            log.warning("%s: trimmed shared memory to fit TRIAGE_MAX_PROMPT_TOKENS", host)
+    prompt = render(data)
+    if prompt_tokens(prompt) > TRIAGE_MAX_PROMPT_TOKENS:
+        return None, (f"prompt is about {prompt_tokens(prompt)} tokens, over "
+                      f"TRIAGE_MAX_PROMPT_TOKENS {TRIAGE_MAX_PROMPT_TOKENS}; not sent. "
+                      "Reduce MEMORY_MAX_CHARS or TRIAGE_MAX_PROMPT_TOKENS, or shorten notes.")
     log.debug("%s: prompt %d characters (about %d tokens), memory %d characters",
-              host, len(prompt), len(prompt) // 4, len(memory or ""))
+              host, len(prompt_text(prompt)), prompt_tokens(prompt), len(memory_text))
     last_error = "no attempt made"
     reset_llm_usage()    # tokens_used in the report: every attempt for this host
     for attempt in range(1 + MODEL_RETRIES):
@@ -973,6 +1149,8 @@ def write_report(host, alerts, events, finding, error, window_start, window_end,
         # arrived since the previous run, so it can be summed across reports.
         "tokens_used": (usage or {}).get("tokens"),
         "model_calls": (usage or {}).get("calls"),
+        "cache_read_tokens": (usage or {}).get("cache_read"),
+        "cache_write_tokens": (usage or {}).get("cache_write"),
         "tokens_estimated": None if usage is None else not usage.get("reported", True),
         "security_copies_found": copies_found,
         # The most severe Elastic alert, for the investigation queue's priority
@@ -1158,14 +1336,16 @@ def run():
     memory = memory_context(pulled_at)
     log.debug("Memory context: %d characters", len(memory))
     agents = fleet_agents()           # once per run; None when Fleet is off or unreadable
-    if agents is not None:
-        log.info("Fleet host context: %d enrolled agents", len(agents))
-        ti_block_names(n for agent in agents for n in agent["names"])
-        ti_block_ips(ip for agent in agents for ip in agent["ips"])
-    ti_block_names(h for h in hosts)  # host names are never sent as domains
-    statuses, new_retry = [], {}
-    uncopied = {}    # "source: alert name" -> benign-verdict alerts with no Security copy
-    for number, host in enumerate(hosts, 1):
+    # LLM_PLACEHOLDERS: one mapping for the run, so the shared memory keeps its
+    # tokens from host to host (a no-op when off)
+    ph = Placeholders()
+    ph.add_hosts(list(hosts) + [n for agent in (agents or []) for n in agent["names"]])
+    # Read every host's linked events before the first model call, then put
+    # every identifier the run can see into one mapping. That mapping must be
+    # complete before shared memory is masked for the first host, so the memory
+    # prefix is stable and a later host cannot change it mid-run.
+    prepared, all_events, all_notes, all_contexts = {}, [], [], []
+    for host in hosts:
         host_alerts = by_host.get(host, [])
         irows = sorted(int_by_host.get(host, []),
                        key=lambda r: (r.get("count") or 0, str(r.get("first_seen"))))
@@ -1175,20 +1355,56 @@ def run():
                         INTEGRATION_ROWS_PER_HOST)
             irows = irows[:INTEGRATION_ROWS_PER_HOST]
         irows.sort(key=lambda r: str(r.get("first_seen")))
-        log.info("[%d/%d] %s: %d alerts, %d integration alert groups, pulling linked "
-                 "events and asking the model", number, len(hosts), host,
-                 len(host_alerts), len(irows))
         own = (set(_values(host_alerts, "host.ip"))
                | {ip for ip, name in by_ip.items() if name == host} | {host})
         extra_remote = [ip for r in irows for f in ("source.ip", "destination.ip")
                         for ip in as_list(r.get(f)) if ip not in own]
         extra_times = [r[k] for r in irows for k in ("first_seen", "last_seen") if r.get(k)]
-        events = pull_linked_events(host, host_alerts, window_start, pulled_at,
-                                    extra_remote, extra_times)
+        hctx = host_context(host)
+        notes = notes_for(host, own, [n for a in host_alerts for k in ("rule_name", "source_rule")
+                                      for n in as_list(a.get(k))]
+                          + [f"{r.get('source')}: {r['alert_name']}" for r in irows
+                             if r.get("alert_name")],
+                          [ip for r in list(host_alerts) + list(irows)
+                           for f in ("source.ip", "destination.ip") for ip in as_list(r.get(f))])
+        entry = {"host_alerts": host_alerts, "irows": irows, "own": own,
+                 "extra_remote": extra_remote, "extra_times": extra_times,
+                 "hctx": hctx, "notes": notes}
+        try:
+            entry["events"] = pull_linked_events(host, host_alerts, window_start, pulled_at,
+                                                 extra_remote, extra_times)
+        except Exception as exc:   # the loop below retries this read at analysis time
+            log.warning("%s: could not pre-read linked events for masking (%s); "
+                        "they will be read before analysis", host, one_line(str(exc), 200))
+        prepared[host] = entry
+        all_events.extend(entry.get("events") or [])
+        all_notes.extend(notes)
+        all_contexts.append(hctx)
+    register_run_users(ph, memory, alerts, int_rows, all_events, all_notes, all_contexts)
+    remember_users(ph.seen_users)
+    use_placeholders(ph)
+    if agents is not None:
+        log.info("Fleet host context: %d enrolled agents", len(agents))
+        ti_block_names(n for agent in agents for n in agent["names"])
+        ti_block_ips(ip for agent in agents for ip in agent["ips"])
+    ti_block_names(h for h in hosts)  # host names are never sent as domains
+    statuses, new_retry = [], {}
+    uncopied = {}    # "source: alert name" -> benign-verdict alerts with no Security copy
+    for number, host in enumerate(hosts, 1):
+        entry = prepared[host]
+        host_alerts, irows, own = entry["host_alerts"], entry["irows"], entry["own"]
+        log.info("[%d/%d] %s: %d alerts, %d integration alert groups, asking the model",
+                 number, len(hosts), host, len(host_alerts), len(irows))
+        if "events" in entry:
+            events = entry["events"]
+        else:
+            events = pull_linked_events(host, host_alerts, window_start, pulled_at,
+                                        entry["extra_remote"], entry["extra_times"])
+            ph.add_users(_values(events, "user.name"))
         intel = pull_intel_matches(intel_values(host_alerts, events, irows))
         if intel:
             log.info("%s: %d threat intelligence indicator matches", host, len(intel))
-        hctx = host_context(host)
+        hctx = entry["hctx"]
         ti_from = ti_log_position()
         lookups = triage_lookups(host_alerts, irows, own) if TI_IN_TRIAGE else []
         data = {"host": host}
@@ -1202,12 +1418,7 @@ def run():
                      "linked_events": compact(events)})
         if lookups:
             data["reputation_lookups"] = [render_ti(r) for r in lookups]
-        notes = notes_for(host, own, [n for a in host_alerts for k in ("rule_name", "source_rule")
-                                      for n in as_list(a.get(k))]
-                          + [f"{r.get('source')}: {r['alert_name']}" for r in irows
-                             if r.get("alert_name")],
-                          [ip for r in list(host_alerts) + list(irows)
-                           for f in ("source.ip", "destination.ip") for ip in as_list(r.get(f))])
+        notes = entry["notes"]
         finding, error = analyze(host, data, memory, notes, own, (hctx or {}).get("os"))
         if not finding:
             earlier = retry.get(host) or kept_retry.get(host) or {}
@@ -1260,6 +1471,7 @@ def run():
                  statuses[-1],
                  f", verdict {finding['verdict']} ({finding['confidence']})" if finding else "")
 
+    remember_users(ph.seen_users)
     if uncopied:
         top = sorted(uncopied.items(), key=lambda kv: -kv[1])
         log.warning("%d integration alerts got a benign or false-positive verdict but have no "

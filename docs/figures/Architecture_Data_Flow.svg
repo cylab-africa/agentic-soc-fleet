@@ -165,7 +165,7 @@
 <line x1="1042" y1="870" x2="1072" y2="870" stroke="#4F5D75" stroke-width="1.2" stroke-dasharray="5,4"/>
 <text x="1080" y="874.0" font-size="9.8" font-weight="normal" fill="#2D3142" text-anchor="start">Model calls</text>
 <text x="40" y="870.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">Orchestrator ports accept connections from the fleet networks only (agentic-fleet-firewall); the assistant from the analyst subnet only.</text>
-<text x="40" y="885.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">Not shown: the pentest agent (Kali, OpenClaw), a standalone host whose authorized activity becomes SIEM telemetry. Detail: the SIEM AI analyst pipeline (1.0), node investigation loop (8.0) and remediation diagrams.</text>
+<text x="40" y="885.0" font-size="9" font-weight="normal" fill="#4F5D75" text-anchor="start">Not shown: the pentest agent (Kali), a standalone host whose authorized activity becomes SIEM telemetry. Detail: the SIEM AI analyst pipeline (1.0), node investigation loop (8.0) and remediation diagrams.</text>
 <rect x="48" y="172" width="293" height="18" fill="#F5F5F5"/>
 <text x="54" y="185" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="500" letter-spacing="1.4" fill="#4F5D75">ORCHESTRATOR (UBUNTU 24.04 OR 22.04)</text>
 <rect x="48" y="787" width="113" height="18" fill="#F5F5F5"/>

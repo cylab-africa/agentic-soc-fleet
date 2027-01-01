@@ -30,6 +30,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { machineId, currentHostname } from './host-id.js';
 import { installTimes } from './install-times.js';
+import { netError } from './model.js';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -314,7 +315,7 @@ function pollOnce() {
           .catch((e) => { console.error('remediation error:', e.message); saveStateQuiet(st); resolve({ ok: true, again: false }); });
       });
     });
-    req.on('error', (e) => { console.error('poll request error:', e.message); resolve({ ok: false }); });
+    req.on('error', (e) => { console.error('poll request error:', netError(e)); resolve({ ok: false }); });
     req.write(body); req.end();
   });
 }

@@ -23,7 +23,7 @@ const cfg = readEnvFile(process.env.FLEET_NODE_ENV || '/etc/agentic-fleet/node.e
 const SECRETS = process.env.FLEET_SECRETS_DIR || '/etc/agentic-fleet/secrets';
 const readSecret = (n) => { try { return fs.readFileSync(path.join(SECRETS, n), 'utf8').trim() || null; } catch { return null; } };
 try {
-  const S = modelSettings(cfg, readSecret);
+  const S = modelSettings(cfg, readSecret, { tlsDir: process.env.MCP_TLS_DIR || path.join(path.dirname(SECRETS), 'mcp-tls') });
   S.timeout = Math.min(S.timeout, 180);
   const ping = { name: 'ping', description: 'Confirms that tool calling works.',
                  parameters: { type: 'object', properties: { ok: { type: 'boolean' } } } };

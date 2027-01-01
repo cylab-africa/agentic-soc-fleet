@@ -75,15 +75,17 @@
     ""
   ],
   "step_prompt": [
-    "Investigation on host {host}. Step {step} of {max_steps}.",
-    "Tool calls used: {tool_calls} of {max_tool_calls}. Time left: about {minutes_left} minutes.",
-    "Current time (UTC): {now}.",
+    "Investigation on host {host}.",
     "",
     "<directive>",
     "{directive}",
     "</directive>",
     "",
     "{queue_context}",
+    "{first_round}",
+    "{cache_break}",
+    "Step {step} of {max_steps}. Tool calls used: {tool_calls} of {max_tool_calls}. Time left: about {minutes_left} minutes.",
+    "Current time (UTC): {now}.",
     "",
     "<case_file>",
     "{case_file}",
@@ -124,11 +126,25 @@
             "items": {
               "type": "object",
               "properties": {
-                "time": { "type": "string", "description": "UTC timestamp copied from a result" },
-                "event": { "type": "string" },
-                "evidence": { "type": "array", "items": { "type": "string" }, "description": "Query IDs, e.g. [\"Q2\"]" }
+                "time": {
+                  "type": "string",
+                  "description": "UTC timestamp copied from a result"
+                },
+                "event": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Query IDs, e.g. [\"Q2\"]"
+                }
               },
-              "required": ["event", "evidence"]
+              "required": [
+                "event",
+                "evidence"
+              ]
             }
           },
           "indicators": {
@@ -136,15 +152,47 @@
             "items": {
               "type": "object",
               "properties": {
-                "type": { "type": "string", "enum": ["process", "file", "hash", "ip", "domain", "user", "registry", "service", "task", "other"] },
-                "value": { "type": "string" },
-                "evidence": { "type": "array", "items": { "type": "string" } }
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "process",
+                    "file",
+                    "hash",
+                    "ip",
+                    "domain",
+                    "user",
+                    "registry",
+                    "service",
+                    "task",
+                    "other"
+                  ]
+                },
+                "value": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
               },
-              "required": ["type", "value", "evidence"]
+              "required": [
+                "type",
+                "value",
+                "evidence"
+              ]
             }
           },
-          "open_questions": { "type": "array", "items": { "type": "string" } },
-          "notes": { "type": "string" }
+          "open_questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "string"
+          }
         }
       }
     },
@@ -154,26 +202,95 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "verdict": { "type": "string", "enum": ["benign", "false_positive", "suspicious", "malicious", "inconclusive"] },
-          "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
-          "summary": { "type": "string", "description": "Three to six sentences: what happened on this host, and why the verdict follows from the evidence." },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "benign",
+              "false_positive",
+              "suspicious",
+              "malicious",
+              "inconclusive"
+            ]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "description": "Three to six sentences: what happened on this host, and why the verdict follows from the evidence."
+          },
           "findings": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "statement": { "type": "string" },
-                "evidence": { "type": "array", "items": { "type": "string" }, "description": "Query IDs that support the statement" }
+                "statement": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Query IDs that support the statement"
+                }
               },
-              "required": ["statement", "evidence"]
+              "required": [
+                "statement",
+                "evidence"
+              ]
             }
           },
-          "not_determined": { "type": "array", "items": { "type": "string" }, "description": "What could not be established from this host, and why" },
-          "recommended_actions": { "type": "array", "items": { "type": "string" }, "description": "Actions for the analyst. Nothing is executed." },
-          "status": { "type": "string", "enum": ["complete", "escalation"] }
+          "not_determined": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What could not be established from this host, and why"
+          },
+          "recommended_actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Actions for the analyst. Nothing is executed."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "escalation"
+            ]
+          }
         },
-        "required": ["verdict", "confidence", "summary", "findings", "status"]
+        "required": [
+          "verdict",
+          "confidence",
+          "summary",
+          "findings",
+          "status"
+        ]
       }
     }
-  ]
+  ],
+  "first_round": [
+    {
+      "tool": "host_overview",
+      "args": {}
+    },
+    {
+      "tool": "logon_activity",
+      "args": {}
+    },
+    {
+      "tool": "network_connections",
+      "args": {}
+    }
+  ],
+  "first_round_note": "{ids} were run automatically before step 1 (host overview, recent logons, current network connections). Their results are in latest results: build on them rather than running them again."
 }

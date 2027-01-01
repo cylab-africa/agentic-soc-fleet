@@ -26,6 +26,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modelSettings, callModel } from './model.js';
 import { checkArgs } from './tools-common.js';
+import { toCsv, rawCsv, digestCsv } from './result-digest.js';
 import { installTimes, installLines } from './install-times.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +84,7 @@ let spec, model, T;
 try {
   if (platform !== 'linux' && platform !== 'darwin' && !process.env.FLEET_TOOLS_MODULE) throw new Error(`unsupported platform ${platform}`);
   spec = JSON.parse(fs.readFileSync(path.join(HERE, 'loop-spec.json'), 'utf8'));
-  model = modelSettings(cfg, readSecret);
+  model = modelSettings(cfg, readSecret, { tlsDir: process.env.MCP_TLS_DIR || path.join(path.dirname(SECRETS), 'mcp-tls') });
   T = await import(toolsFile);
 } catch (e) {
   log(`cannot start: ${e.message}`);
@@ -102,6 +103,10 @@ const resultChars = Math.max(1000, Number(cfg.NODE_RESULT_CHARS) || 12000);
 // NODE_DEPLOYMENT_CONTEXT=off leaves the description of this host's own fleet
 // software out of the prompt (for example to measure what it changes).
 const deploymentContext = !/^(0|off|false|no)$/i.test(String(cfg.NODE_DEPLOYMENT_CONTEXT ?? 'on').trim());
+// NODE_FIRST_ROUND=off skips the fixed opening queries (loop-spec first_round)
+// that otherwise run in code before the first model call.
+const firstRound = !/^(0|off|false|no)$/i.test(String(cfg.NODE_FIRST_ROUND ?? 'on').trim());
+let firstRoundNote = '';
 const recentChars = Math.max(4000, Number(cfg.NODE_RECENT_CHARS) || 40000);
 const maxRows = clamp(cfg.NODE_MAX_ROWS || 200, 10, 1000);
 const FAILED_HINT = 'A failed query is not evidence of absence. Retry it narrower, or say the point could not be checked.';
@@ -151,16 +156,19 @@ const system = fill(spec.system_prompt.join('\n'), { host: hostName, platform: p
 
 // ------------------------------------------------------------------ tool running
 
-const cell = (v) => { let s = v == null ? '' : String(v); s = s.replace(/[\r\n]+/g, ' '); return s.length > 600 ? s.slice(0, 600) + '...' : s; };
-const csvField = (s) => `"${s.replace(/"/g, '""')}"`;
-function toCsv(rows) {
-  const cols = [...new Set(rows.flatMap(r => Object.keys(r)))];
-  return [cols.map(csvField).join(','), ...rows.map(r => cols.map(c => csvField(cell(r[c]))).join(','))].join('\n');
+// Where a digested result's full CSV is kept: next to the job file, root or
+// SYSTEM only, removed with the job's other files.
+function saveFull(q, rows) {
+  try {
+    const file = path.join(path.dirname(process.argv[argJob + 1]), `${job.id || 'job'}-${q.id}.csv`);
+    fs.writeFileSync(file, rawCsv(rows) + '\n', { mode: 0o600 });   // full, untruncated evidence
+    return file;
+  } catch { return null; }
 }
 
 const evidence = [];
 let caseFile = {};
-let toolCalls = 0, tokens = 0;
+let toolCalls = 0, tokens = 0, cacheRead = 0, cacheWrite = 0;
 
 // A query the investigation already ran, by tool and arguments (key order
 // ignored). A repeat is not run again: it would spend a call on a result the
@@ -196,9 +204,9 @@ async function addEvidence(step, tool, args) {
     const rows = all.slice(0, a.limit);
     q.rows = rows.length;
     let body = rows.length ? toCsv(rows) : '(no rows)';
-    if (more) body += '\n(more rows exist: narrow the filters or the time window)';
     const cut = body.length > resultChars;
-    if (cut) body = body.slice(0, resultChars) + `\n(result cut at ${resultChars} characters: narrow the filters)`;
+    if (cut) body = digestCsv(rows, resultChars, saveFull(q, rows));
+    if (more) body += '\n(more rows exist: narrow the filters or the time window)';
     q.text = `${q.id} ${tool} ${q.args} -> ${q.rows} row${q.rows === 1 ? '' : 's'}\n${body}`;
     // Every matching row fit and was shown, so the same filters with any
     // other limit cannot return anything new.
@@ -224,15 +232,31 @@ function stepPrompt(step, mode, nudge) {
     if (e.step < step - 2 || used + e.text.length > recentChars) break;
     recent.unshift(e.text); used += e.text.length;
   }
+  // {cache_break} splits the prompt into its stable start (host, directive,
+  // queue context) and the step's state, so the start can be cached.
   return fill(spec.step_prompt.join('\n'), {
-    host: hostName, step, max_steps: maxSteps, tool_calls: toolCalls, max_tool_calls: maxCalls,
+    cache_break: CACHE_BREAK, first_round: firstRoundNote, host: hostName, step, max_steps: maxSteps, tool_calls: toolCalls, max_tool_calls: maxCalls,
     minutes_left: Math.max(0, Math.floor((deadline - Date.now()) / 60000)), now: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
     directive: String(job.directive ?? ''), queue_context: String(job.queue_context ?? ''),
     case_file: Object.keys(caseFile).length ? JSON.stringify(caseFile) : 'empty',
-    queries, latest: recent.join('\n\n') || 'none yet', nudge, instruction: fill(spec.instructions[mode], { calls_per_step: perStep }) });
+    queries, latest: recent.join('\n\n') || 'none yet', nudge, instruction: fill(spec.instructions[mode], { calls_per_step: perStep }) })
+    .split(CACHE_BREAK).map((x, i, all) => (i < all.length - 1 ? x + '\n' : x));
 }
+const CACHE_BREAK = '\u0000cache-break\u0000';
 
 // ------------------------------------------------------------------ the loop
+
+// The first evidence round: queries almost every investigation starts with,
+// run before the first model call so the model starts from their results.
+if (firstRound) {
+  const ids = [];
+  for (const f of spec.first_round || []) {
+    if (!T.TOOLS[f.tool] || toolCalls >= maxCalls) continue;
+    await addEvidence(0, f.tool, f.args || {});
+    ids.push(evidence[evidence.length - 1].id);
+  }
+  if (ids.length) firstRoundNote = fill(spec.first_round_note || '{ids} were run before step 1.', { ids: ids.join(', ') });
+}
 
 let final = null, endReason = 'the step limit was reached';
 let mode = 'normal', nudge = '', empty = 0, step = 0;
@@ -241,7 +265,12 @@ log(`investigating with ${model.backend}/${model.model}`);
 while (step < maxSteps || mode === 'finish') {
   step++;
   if ((mode === 'normal' || mode === 'query') &&
-      (step >= maxSteps || toolCalls >= maxCalls || empty >= 2 || Date.now() + 180000 > deadline)) mode = 'final';
+      (step >= maxSteps || toolCalls >= maxCalls || empty >= 2 || Date.now() + 180000 > deadline)) {
+    mode = 'final';
+    // Used only if the model then gives no assessment
+    endReason = empty >= 2 ? 'the model stopped calling tools' : toolCalls >= maxCalls ? 'the query limit was reached'
+      : step >= maxSteps ? 'the step limit was reached' : 'the time limit was near';
+  }
   const offered = { normal: [...collectDecl, ...controlDecl], query: [...collectDecl, ...controlDecl.filter(t => t.name === 'finish_investigation')],
                     final: controlDecl, finish: controlDecl.filter(t => t.name === 'finish_investigation') }[mode];
   const prompt = stepPrompt(step, mode, nudge);
@@ -257,7 +286,7 @@ while (step < maxSteps || mode === 'finish') {
     }
   }
   if (!reply) { endReason = `the model failed: ${modelError}`; break; }
-  tokens += reply.tokens;
+  tokens += reply.tokens; cacheRead += reply.cacheRead || 0; cacheWrite += reply.cacheWrite || 0;
   if (!reply.calls.length) {
     empty++; nudge = spec.nudges.no_calls;
     if (mode === 'final') mode = 'finish'; else if (mode === 'finish') break;
@@ -379,7 +408,7 @@ if (warnings.length) L.push('', 'Check', ...warnings.map(w => `- ${w}`));
 const secs = Math.round((Date.now() - started) / 1000);
 L.push('', `Engine: AI Fleet node loop (Node.js ${process.version}, ${platformName}, uid ${process.getuid()}); model ${model.backend}/${model.model}; ` +
   (deploymentContext ? '' : 'deployment context off (NODE_DEPLOYMENT_CONTEXT); ') +
-  `${step} step(s), ${evidence.length} quer${evidence.length === 1 ? 'y' : 'ies'}, about ${tokens} tokens, ${secs} s; ended: ${endReason}. ` +
+  `${step} step(s), ${evidence.length} quer${evidence.length === 1 ? 'y' : 'ies'}, about ${tokens} tokens (cache read ${cacheRead}, written ${cacheWrite}), ${secs} s; ended: ${endReason}. ` +
   'Read-only collection; nothing on this host was changed.');
 
 writeResult(status, L.join('\n'));

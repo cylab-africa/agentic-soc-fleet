@@ -124,11 +124,11 @@ node_ask_settings() {
   # none is set, otherwise only if the operator wants to change it. Its
   # questions come after enrollment, which brings the orchestrator's defaults.
   ASK_MODEL=0
-  if [ -z "$LLM_URL" ]; then
+  if [ -z "$LLM_URL" ] && [ "$LLM_BACKEND" != fleet ]; then
     info "Model: not set yet (asked after you proceed)"
     ASK_MODEL=1
   else
-    info "Model: $LLM_BACKEND $LLM_MODEL at $LLM_URL"
+    info "Model: $(model_text)"
     confirm_no "Change the model (backend, URL, name, API key)?" && ASK_MODEL=1
   fi
 
@@ -148,6 +148,12 @@ node_ask_settings() {
 # and model (what enrollment brought) unless the operator picks another. The API
 # key never comes from the orchestrator: it is asked here, unless the node keeps
 # the model it has.
+# The model in one line: the relay, or the backend, model and URL
+model_text() {
+  if [ "$LLM_BACKEND" = fleet ]; then echo "the orchestrator's relay (${LLM_MODEL:-its model}; no API key on this node)"
+  else echo "$LLM_BACKEND $LLM_MODEL at $LLM_URL"; fi
+}
+
 node_ask_model() {
   local d_backend="" d_url="" d_model="" d_ca="" k v
   OLD_BACKEND="$LLM_BACKEND"
@@ -161,12 +167,20 @@ node_ask_model() {
         if (typeof d[k] === "string" && /^[^\n=]*$/.test(d[k]) && d[k]) console.log(k + "=" + d[k]);' "$CONF_DIR/model-defaults.json" 2>/dev/null || true)
     [ -n "$d_url" ] && d_backend="${d_backend:-ollama}"
   fi
-  if [ -n "$d_backend" ]; then
+  if [ "$(lower "$d_backend")" = fleet ]; then
+    echo
+    info "The orchestrator relays its model (${d_model:-its model}): this node sends its model calls"
+    info "through the orchestrator and holds no model provider key."
+    confirm_no "Use a different model provider or model on this node?" || use_offer=2
+  elif [ -n "$d_backend" ]; then
     echo
     info "The orchestrator's model: $d_backend ${d_model:-(no model name)}${d_url:+ at $d_url}"
     confirm_no "Use a different model provider or model on this node?" || use_offer=1
   fi
-  if [ "$use_offer" = 1 ]; then
+  if [ "$use_offer" = 2 ]; then
+    # The relay: the URL is the poll server's /model, derived from POLL_URL
+    LLM_BACKEND=fleet; LLM_URL=""; LLM_MODEL="${d_model:-orchestrator}"; LLM_CA_CERT=""
+  elif [ "$use_offer" = 1 ]; then
     LLM_BACKEND="$(lower "$d_backend")"; LLM_URL="$d_url"
     if [ -z "$LLM_URL" ] && [ "$LLM_BACKEND" = ollama ]; then
       info "The orchestrator's Ollama answers only on the orchestrator (deploy/setup-ollama-tls.sh there"
@@ -194,9 +208,10 @@ node_ask_model() {
     info "Model for investigations on this node. Prompts carry command lines, user names and"
     info "addresses, so the URL must be https:// unless the model runs on this machine."
     while :; do
-      ask LLM_BACKEND "Model backend (ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)" "${d_backend:-${LLM_BACKEND:-ollama}}"
+      ask LLM_BACKEND "Model backend (fleet = the orchestrator's relay, ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)" "${d_backend:-${LLM_BACKEND:-ollama}}"
       LLM_BACKEND="$(lower "$LLM_BACKEND")"
       case "$LLM_BACKEND" in
+        fleet) LLM_URL=""; LLM_MODEL="${d_model:-orchestrator}"; LLM_CA_CERT=""; return 0 ;;
         ollama|litellm|anthropic|openai|gemini|xai|grok|deepseek|moonshot|kimi|mistral|qwen|groq|openrouter|together|fireworks|bedrock) break ;;
         *) warn "Unknown backend." ;;
       esac
@@ -243,9 +258,9 @@ node_ask_model() {
   fi
 
   NEW_API_KEY=""
-  # Every backend except ollama needs an API key.
+  # Every backend except ollama and the orchestrator's relay needs an API key.
   case "$LLM_BACKEND" in
-    ollama) ;;
+    ollama|fleet) ;;
     *)
       # A key for another provider is not offered: it would only be refused
       local keep=0
@@ -267,7 +282,7 @@ node_review() {
   info "Node host name : $NODE_ID"
   info "Orchestrator   : https://$ORCH:8773/poll (poll), https://$ORCH:8770/mcp (reports)"
   if [ "$ASK_MODEL" = 1 ]; then info "Model          : $([ "$DO_ENROLL" = 1 ] && echo "the orchestrator's, unless you choose another after enrollment" || echo "asked after you proceed")"
-  else info "Model          : $LLM_BACKEND $LLM_MODEL at $LLM_URL"; fi
+  else info "Model          : $(model_text)"; fi
   info "Enroll         : $([ "$DO_ENROLL" = 1 ] && echo 'yes (CA, certificate, token and model defaults from the orchestrator)' || echo 'no (already enrolled)')"
   info "Node.js        : $NODE_BIN ($("$NODE_BIN" -v))"
   info "Code           : $CODE_DIR (root-owned)"
@@ -445,6 +460,10 @@ node_write_settings() {
   } > "$tmp"
   as_root install -m 600 "$tmp" "$ENV_FILE"; rm -f "$tmp"
   if [ -n "$NEW_API_KEY" ]; then printf '%s' "$NEW_API_KEY" | as_root tee "$SECRETS_DIR/llm-api.key" >/dev/null; as_root chmod 600 "$SECRETS_DIR/llm-api.key"; fi
+  # On the orchestrator's relay this node needs no provider key: remove an old one
+  if [ "$LLM_BACKEND" = fleet ] && as_root test -e "$SECRETS_DIR/llm-api.key"; then
+    as_root rm -f "$SECRETS_DIR/llm-api.key"; info "Removed the model API key from this node (it uses the orchestrator's relay)"
+  fi
   NEW_API_KEY=""
 }
 

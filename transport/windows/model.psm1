@@ -39,6 +39,10 @@ $script:Backends = @{
   # Ergo is served only through cross-Region inference profiles: set
   # LLM_MODEL to us.amazon.ergo-1.0 or global.amazon.ergo-1.0.
   bedrock    = @('', $true, '', 'openai-compat')
+  # The orchestrator's model relay (v0.3.4): model calls go to the poll
+  # server's /model route over the node's mutual-TLS channel, and the
+  # orchestrator holds the provider key. The URL comes from poll_url.
+  fleet      = @('', $false, 'orchestrator', 'fleet')
 }
 
 # Set once an OpenAI-compatible provider has rejected a forced tool call, so
@@ -57,11 +61,12 @@ function Get-FleetModelSettings {
   $def = $script:Backends[$backend]
   $url = ([string]$Config.LLM_URL).Trim().TrimEnd('/')
   if (-not $url) { $url = $def[0] }
+  if (-not $url -and $def[3] -eq 'fleet') { $url = ([string]$Config.poll_url).Trim() -replace '/poll/?$', '/model' }
   $model = ([string]$Config.LLM_MODEL).Trim()
   if (-not $model) { $model = $def[2] }
-  $key = Get-FleetSecret 'llm-api.key'
+  $key = if ($def[3] -eq 'fleet') { $null } else { Get-FleetSecret 'llm-api.key' }
   $missing = @()
-  if (-not $url) { $missing += 'LLM_URL' }
+  if (-not $url) { $missing += $(if ($def[3] -eq 'fleet') { 'poll_url (https://<orchestrator>:8773/poll)' } else { 'LLM_URL' }) }
   if ($def[1] -and -not $key) { $missing += 'LLM_API_KEY (secrets\llm-api.key)' }
   if (-not $model) { $missing += 'LLM_MODEL' }
   if ($missing) { throw "LLM_BACKEND=$backend but these settings are missing: $($missing -join ', ')" }
@@ -69,11 +74,57 @@ function Get-FleetModelSettings {
   $timeout = [int]$Config.LLM_TIMEOUT
   if ($timeout -le 0) { $timeout = if ($backend -eq 'ollama') { 900 } else { 300 } }
   $ca = ([string]$Config.LLM_CA_CERT).Trim()
-  if ($ca -and -not (Test-Path -LiteralPath $ca)) { throw "LLM_CA_CERT file not found: $ca" }
-  [pscustomobject]@{
-    backend = $backend; api = [string]$def[3]; url = $url; model = $model; key = $key; timeout = $timeout; ca = $ca
-    max_tokens = [int]$Config.LLM_MAX_TOKENS; num_ctx = [int]$Config.OLLAMA_NUM_CTX
+  # The relay's server certificate chains to the fleet CA, and the node proves
+  # itself with its enrolled certificate, as when it polls
+  if ($def[3] -eq 'fleet') {
+    if ($url -notmatch '/model$') { throw 'LLM_BACKEND=fleet needs poll_url (https://<orchestrator>:8773/poll) or LLM_URL ending in /model' }
+    $ca = Join-Path (Get-FleetPaths).Tls 'ca.crt'
   }
+  if ($ca -and -not (Test-Path -LiteralPath $ca)) { throw "LLM_CA_CERT file not found: $ca" }
+  # Prompt caching (LLM_PROMPT_CACHE): auto marks the stable start of each
+  # prompt for Claude models through the anthropic or litellm backends; on
+  # always; off never. Same rule as node/model.js and the SIEM AI investigator.
+  $pc = ([string]$Config.LLM_PROMPT_CACHE).Trim().ToLowerInvariant()
+  $api = [string]$def[3]
+  $cache = if ($pc -match '^(1|on|true|yes)$') { $true } elseif ($pc -match '^(0|off|false|no)$') { $false } `
+           else { ($api -eq 'anthropic' -or $api -eq 'litellm') -and ($model -match 'claude|anthropic') }
+  [pscustomobject]@{
+    backend = $backend; api = $api; url = $url; model = $model; key = $key; timeout = $timeout; ca = $ca
+    max_tokens = [int]$Config.LLM_MAX_TOKENS; num_ctx = [int]$Config.OLLAMA_NUM_CTX; cache = [bool]($cache -and $api -ne 'fleet')
+  }
+}
+
+# Message content for a prompt given in parts (stable first): text blocks whose
+# stable parts carry a cache mark, or the joined text when caching is off.
+function Get-PromptContent([string[]]$Parts, [bool]$Cache) {
+  $parts = @($Parts | Where-Object { $_ })
+  if (-not $Cache -or $parts.Count -lt 2) { return ($Parts -join '') }
+  $out = @()
+  for ($i = 0; $i -lt $parts.Count; $i++) {
+    $b = [ordered]@{ type = 'text'; text = $parts[$i] }
+    if ($i -lt $parts.Count - 1) { $b.cache_control = @{ type = 'ephemeral' } }
+    $out += ,$b
+  }
+  return ,$out
+}
+
+function Get-SystemContent([string]$System, [bool]$Cache) {
+  if (-not $Cache) { return $System }
+  return ,@([ordered]@{ type = 'text'; text = $System; cache_control = @{ type = 'ephemeral' } })
+}
+
+# (read, written) prompt-cache tokens from a usage block (Anthropic, LiteLLM or OpenAI form).
+function Get-CacheTokens($u) {
+  $read = 0; $write = 0
+  if ($null -eq $u) { return @(0, 0) }
+  if ($u.PSObject.Properties['cache_read_input_tokens']) { $read = [int]$u.cache_read_input_tokens }
+  if ($u.PSObject.Properties['cache_creation_input_tokens']) { $write = [int]$u.cache_creation_input_tokens }
+  if ($u.PSObject.Properties['prompt_tokens_details'] -and $u.prompt_tokens_details) {
+    $d = $u.prompt_tokens_details
+    if (-not $read -and $d.PSObject.Properties['cached_tokens']) { $read = [int]$d.cached_tokens }
+    if (-not $write -and $d.PSObject.Properties['cache_write_tokens']) { $write = [int]$d.cache_write_tokens }
+  }
+  return @($read, $write)
 }
 
 $script:SchemaKeys = @('type', 'description', 'properties', 'required', 'enum', 'items')
@@ -159,6 +210,7 @@ function Get-CallsFromText {
     $ch = $Text[$i]
     if ($ch -ne '{' -and $ch -ne '[') { continue }
     $close = if ($ch -eq '{') { '}' } else { ']' }
+    $v = $null       # nothing parsed yet: an unmatched brace never enters the loop below
     $j = $Text.LastIndexOf($close)
     while ($j -gt $i -and $tries -lt 40) {
       $tries++
@@ -186,6 +238,7 @@ function Invoke-ModelPost {
   param($S, [string]$Url, [hashtable]$Headers, $Body)
   $p = @{ Url = $Url; Body = (ConvertTo-FleetJson $Body); Headers = $Headers; TimeoutSec = $S.timeout }
   if ($S.ca) { $p.CaFile = $S.ca }
+  if ($S.api -eq 'fleet') { $p.ClientCertificate = Get-FleetClientCertificate }
   $r = Invoke-FleetHttp @p
   if ($r.Status -ge 400) {
     $t = [string]$r.Body
@@ -205,11 +258,34 @@ function Get-OpenAiTools($Tools) {
 }
 
 function Invoke-FleetModel {
-  # One tool-calling request. Returns @{ calls = @(@{name; args}); text; tokens }.
+  # One tool-calling request. Returns @{ calls = @(@{name; args}); text; tokens;
+  # cache_read; cache_write }. UserParts, when given, is the user prompt in
+  # parts, stable first (User is then their joined text).
   param([Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string]$System,
-        [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][object[]]$Tools, [bool]$Force = $true)
+        [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][object[]]$Tools, [bool]$Force = $true,
+        [string[]]$UserParts = $null)
   $S = $Settings
-  $calls = @(); $text = ''; $tokens = 0
+  $calls = @(); $text = ''; $tokens = 0; $cacheRead = 0; $cacheWrite = 0
+  if ($S.api -eq 'fleet') {
+    # The orchestrator applies its own model settings, prompt caching included
+    # Not $user: names ignore case, so that is the [string] $User parameter,
+    # which would join the parts back into one string.
+    $userBody = if ($null -ne $UserParts) { ,@($UserParts) } else { $User }
+    $d = Invoke-ModelPost $S $S.url @{} ([ordered]@{ system = $System; user = $userBody
+      tools = @($Tools | ForEach-Object { [ordered]@{ name = $_.name; description = $_.description; parameters = $_.parameters } })
+      force = [bool]$Force })
+    $known = @($Tools | ForEach-Object { $_.name })
+    foreach ($c in @($d.calls)) {
+      if ($null -eq $c) { continue }
+      $calls += ,([ordered]@{ name = (Resolve-FleetToolName ([string]$c.name) $known); args = (ConvertTo-FleetArgs $c.args) })
+    }
+    $text = [string]$d.text
+    if (-not $calls.Count -and $text) { $calls = Get-CallsFromText $text $known }
+    return @{ calls = @($calls); text = $text; tokens = [int]$d.tokens; cache_read = [int]$d.cacheRead; cache_write = [int]$d.cacheWrite }
+  }
+  $useCache = [bool]$S.cache -and $null -ne $UserParts
+  $userContent = if ($useCache) { Get-PromptContent $UserParts $true } else { $User }
+  $systemContent = Get-SystemContent $System ([bool]$S.cache)
   switch ($S.api) {
     { $_ -eq 'openai' -or $_ -eq 'litellm' -or $_ -eq 'openai-compat' } {
       # Official OpenAI takes max_completion_tokens; LiteLLM and the
@@ -222,7 +298,7 @@ function Invoke-FleetModel {
       $compat = $S.api -eq 'openai-compat'
       $forced = $Force -and -not ($compat -and $script:ForcedChoiceRejected)
       $body = [ordered]@{ model = $S.model
-        messages = @([ordered]@{ role = 'system'; content = $System }, [ordered]@{ role = 'user'; content = $User })
+        messages = @([ordered]@{ role = 'system'; content = $systemContent }, [ordered]@{ role = 'user'; content = $userContent })
         tools = @(Get-OpenAiTools $Tools); tool_choice = $(if ($forced) { 'required' } else { 'auto' }) }
       if ($S.api -eq 'openai') { $body.max_completion_tokens = $S.max_tokens } else { $body.max_tokens = $S.max_tokens }
       $headers = @{ Authorization = "Bearer $($S.key)" }
@@ -240,12 +316,15 @@ function Invoke-FleetModel {
         foreach ($c in $m.tool_calls) { $calls += ,([ordered]@{ name = [string]$c.function.name; args = (ConvertTo-FleetArgs $c.function.arguments) }) }
       }
       if ($m.PSObject.Properties['content'] -and $m.content) { $text = [string]$m.content }
-      if ($d.PSObject.Properties['usage'] -and $d.usage) { $tokens = [int]$d.usage.prompt_tokens + [int]$d.usage.completion_tokens }
+      if ($d.PSObject.Properties['usage'] -and $d.usage) {
+        $tokens = [int]$d.usage.prompt_tokens + [int]$d.usage.completion_tokens
+        $cacheRead, $cacheWrite = Get-CacheTokens $d.usage
+      }
     }
     'anthropic' {
       $tc = if ($Force) { @{ type = 'any' } } else { @{ type = 'auto' } }
-      $body = [ordered]@{ model = $S.model; max_tokens = $S.max_tokens; system = $System
-        messages = @([ordered]@{ role = 'user'; content = $User })
+      $body = [ordered]@{ model = $S.model; max_tokens = $S.max_tokens; system = $systemContent
+        messages = @([ordered]@{ role = 'user'; content = $userContent })
         tools = @($Tools | ForEach-Object { [ordered]@{ name = $_.name; description = $_.description; input_schema = (Get-CleanSchema $_.parameters) } })
         tool_choice = $tc }
       $d = Invoke-ModelPost $S "$($S.url)/v1/messages" @{ 'x-api-key' = $S.key; 'anthropic-version' = '2023-06-01' } $body
@@ -254,7 +333,11 @@ function Invoke-FleetModel {
         elseif ($b.type -eq 'text') { $text += [string]$b.text }
       }
       if ($d.stop_reason -eq 'max_tokens' -and -not $calls.Count) { throw 'reply cut off at LLM_MAX_TOKENS' }
-      if ($d.PSObject.Properties['usage'] -and $d.usage) { $tokens = [int]$d.usage.input_tokens + [int]$d.usage.output_tokens }
+      if ($d.PSObject.Properties['usage'] -and $d.usage) {
+        $cacheRead, $cacheWrite = Get-CacheTokens $d.usage
+        # Anthropic counts cached prompt tokens apart from input_tokens
+        $tokens = [int]$d.usage.input_tokens + [int]$d.usage.output_tokens + $cacheRead + $cacheWrite
+      }
     }
     'gemini' {
       $body = [ordered]@{
@@ -294,7 +377,7 @@ function Invoke-FleetModel {
   $known = @($Tools | ForEach-Object { $_.name })
   foreach ($c in $calls) { $c.name = Resolve-FleetToolName $c.name $known }
   if (-not $calls.Count -and $text) { $calls = Get-CallsFromText $text $known }
-  return @{ calls = @($calls); text = $text; tokens = $tokens }
+  return @{ calls = @($calls); text = $text; tokens = $tokens; cache_read = $cacheRead; cache_write = $cacheWrite }
 }
 
 Export-ModuleMember -Function Get-FleetModelSettings, Invoke-FleetModel, ConvertTo-FleetHashtable, Get-CleanSchema, Get-CallsFromText, Resolve-FleetToolName

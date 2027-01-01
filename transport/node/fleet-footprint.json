@@ -12,7 +12,7 @@
     "systemd path unit agentic-fleet-exec-keys (root, runs /opt/agentic-fleet-mint/import-exec-keys.sh when a node enrolls)",
     "systemd path units agentic-fleet-remediate-mint (root, no network: node /opt/agentic-fleet-mint/registration/remediate-mint.js) and agentic-fleet-remediate-enqueue (service account: ~/agentic-fleet/registration/remediate-enqueue.js), run when an analyst requests a remediation in the SIEM AI Assistant; files in /var/lib/agentic-fleet/remediation and /etc/agentic-fleet/remediation.env",
     "files under /etc/agentic-fleet (AI Fleet CA, certificates, settings), /var/lib/agentic-fleet (queue, ledger, report spool) and /opt/agentic-fleet-mint",
-    "inbound connections from enrolled nodes to tcp 8770, 8772 and 8773; outbound HTTPS to Kibana from the case dispatcher and the report sink"
+    "inbound connections from enrolled nodes to tcp 8770, 8772 and 8773 (8773 also carries the nodes' model calls when the model relay is on); outbound HTTPS to Kibana from the case dispatcher and the report sink, and to the model provider from the poll server for relayed node model calls"
   ],
   "nodes": {
     "linux": [
@@ -25,7 +25,7 @@
       "iptables and ip6tables rules from approved remediations only: block_ip rules, and during host containment the chains AGENTIC_FLEET_CONTAIN_IN, AGENTIC_FLEET_CONTAIN_OUT and AGENTIC_FLEET_CONTAIN_FWD (absent unless an analyst contained the host)",
       "when the installer installed Node.js: the nodejs package from NodeSource, with /etc/apt/sources.list.d/nodesource.sources, /etc/apt/keyrings/nodesource.gpg, /etc/apt/preferences.d/agentic-fleet-nodesource and /etc/apt/apt.conf.d/52agentic-fleet-nodesource",
       "per directive: node /opt/agentic-fleet/investigate-node.js, whose read-only collection commands (such as systemctl, journalctl, who, dpkg, rpm, getcap, resolvectl and reads under /proc, /etc and /var/log) run as its child processes",
-      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint (or, on LLM_BACKEND=fleet, model calls through the orchestrator on 8773)"
     ],
     "macos": [
       "the install: an administrator runs the installer in an interactive or remote session (console, RDP or SSH) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized",
@@ -35,7 +35,7 @@
       "code and the Node.js runtime (from nodejs.org) in /opt/agentic-fleet; settings, certificates and secrets in /etc/agentic-fleet; directives and reports in /var/db/agentic-fleet/spool; approval log in /var/db/agentic-fleet-exec; logs in /Library/Logs/agentic-fleet",
       "the pf anchor com.apple/agentic-fleet (empty unless an approved block_ip action ran) and, during host containment only, com.apple/agentic-fleet-contain; containment state in /var/db/agentic-fleet-exec and executor status in /var/run/agentic-fleet/exec-status.json",
       "per directive: investigate-node.js, whose read-only collection commands (such as ps, lsof, log, dscl, codesign, plutil and xattr) run as its child processes",
-      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint"
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint (or, on LLM_BACKEND=fleet, model calls through the orchestrator on 8773)"
     ],
     "windows": [
       "the install: an administrator runs the installer in an interactive or remote session (console or RDP) in the minutes before the node's enrollment time, so that session's logons and processes just before enrollment can be the install; this list does not say whether that administrator or the address they came from is authorized; it runs install-node-windows.ps1 with -ExecutionPolicy Bypass",
@@ -45,7 +45,7 @@
       "Windows Firewall rules from approved remediations only: block_ip rules, and during host containment the rules agentic-fleet-contain-in and agentic-fleet-contain-out, with every firewall profile switched on until release",
       "code in C:\\Program Files\\agentic-fleet; settings (node.json), certificates, secrets, spool, logs and the approval log in C:\\ProgramData\\agentic-fleet (SYSTEM and Administrators only)",
       "per directive: powershell.exe running investigate-node.ps1 as a child of the poll task, using read-only cmdlets and queries (such as Get-CimInstance, Get-WinEvent, Get-Process, Get-NetTCPConnection, Get-FileHash and registry reads)",
-      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint",
+      "outbound HTTPS from the node to the orchestrator on tcp 8773 (poll, every few minutes), 8770 (reports) and 8772 (enrollment only), and to the model endpoint (or, on LLM_BACKEND=fleet, model calls through the orchestrator on 8773)",
       "PowerShell Add-Type compiling the AI Fleet's C# helper (AgenticFleet.psm1) when the installer, the poll task or a directive starts: csc.exe and cvtres.exe run as children of powershell.exe and write a temporary DLL under the user's Temp directory or C:\\Windows\\SystemTemp, deleted afterwards",
       "Windows automatic root certificate update: the first time the node reaches its model endpoint over HTTPS, svchost (CryptSvc) may add that endpoint's public root certificate to the LocalMachine AuthRoot store; the AI Fleet CA itself is never added to a Windows certificate store"
     ]

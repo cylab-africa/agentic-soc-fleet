@@ -31,7 +31,7 @@ assistant's web UI):
 ```bash
 deploy/make-bundles.sh worktree dist      # test build from the working copy (labeled -dirty)
 # after the commit, build from the ref instead:   deploy/make-bundles.sh origin/main dist
-scp dist/v0.3-*/orchestrator-install.tgz dist/v0.3-*/SHA256SUMS <ORCH_USER>@<ORCH_IP>:~/
+scp dist/v0.4-*/orchestrator-install.tgz dist/v0.4-*/SHA256SUMS <ORCH_USER>@<ORCH_IP>:~/
 ```
 
 On the orchestrator:

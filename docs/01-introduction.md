@@ -11,8 +11,9 @@ This guide deploys the Agentic Security Fleet:
   investigates on request with read-only tools and returns a report. Each also
   has a remediation executor that runs only actions approved on the
   orchestrator.
-- **Pentest agent**: a Kali Linux host running an OpenClaw agent for
-  authorized penetration tests. Its activity measures what the defensive side
+- **Pentest agent**: a Kali Linux host running the fleet's own pentest harness
+  for authorized penetration tests, inside a scope the operator approves and a
+  firewall enforces. Its activity measures what the defensive side
   detects.
 
 Analysts work in Kibana and in the SIEM AI Assistant web UI. Analysts close
@@ -22,7 +23,7 @@ cases; the fleet only adds comments.
 
 ![Agentic Security Fleet architecture, level 0 data flow. Orchestrator: the SIEM AI investigator (1.0) reads new alerts from Elastic Security, closes benign and false-positive alerts and opens AI cases; the case dispatcher (2.0) routes each AI case to its node by host.id and queues one directive in the fleet state (D1); the SIEM AI Assistant (3.0) serves analysts over HTTPS and acts under each analyst's own SIEM key; the registration server (4.0, TCP 8772), poll server (5.0, TCP 8773) and report sink (6.0, TCP 8770) face the nodes. Security node, outbound connections only: enrollment (7.0) once, the poll client and bounded read-only investigation loop (8.0), and the report client (9.0), whose report the sink posts to the case as a comment. The investigator, the assistant and each node call a model endpoint. The remediation executor is a separate local service: the loop has no path to it, and the poll client hands it only single-use approvals minted on the orchestrator for analysts with the remediator role.](figures/Architecture_Data_Flow.png)
 
-The pentest agent (Kali, OpenClaw) is not in the diagram: it is a standalone
+The pentest agent (Kali) is not in the diagram: it is a standalone
 host, and its authorized activity reaches the fleet only as SIEM telemetry.
 
 ### Responsibilities and information flow

@@ -19,7 +19,7 @@ Take a VM snapshot now, so you can rerun from a clean machine.
 
 ## 1. Bundle
 
-1. Copy `windows-node.zip` and `SHA256SUMS` from `dist/v0.3-*/` to the VM.
+1. Copy `windows-node.zip` and `SHA256SUMS` from `dist/v0.4-*/` to the VM.
 2. In PowerShell, compare the hash with `SHA256SUMS`:
    `Get-FileHash .\windows-node.zip -Algorithm SHA256`
 3. `Expand-Archive .\windows-node.zip -DestinationPath C:\fleet-install`

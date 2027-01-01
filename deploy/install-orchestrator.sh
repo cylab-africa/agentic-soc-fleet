@@ -42,6 +42,8 @@
 #   ./deploy/install-orchestrator.sh --ask-all           # ask every setting
 #   ./deploy/install-orchestrator.sh --no-remediation    # read-only: nodes only investigate
 #   ./deploy/install-orchestrator.sh --remediation       # turn remediation back on
+#   ./deploy/install-orchestrator.sh --model-relay       # nodes use the model through this host
+#   ./deploy/install-orchestrator.sh --no-model-relay    # each node uses its own model and key
 #   ./deploy/install-orchestrator.sh --update-assistant  # update the web UI only
 #   ./deploy/install-orchestrator.sh --remove-assistant  # remove the web UI only
 #
@@ -68,6 +70,7 @@ trap 'fleet_forget_superuser' EXIT
 
 MODE=""; REMOVE_ASSISTANT=0; UPDATE_ASSISTANT=0; ASK_ALL="${ASK_ALL:-0}"
 REMEDIATION_FLAG=""
+MODEL_RELAY_FLAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) MODE="${2:?--mode needs investigator or full}"; shift 2 ;;
@@ -77,7 +80,9 @@ while [ $# -gt 0 ]; do
     --ask-all) ASK_ALL=1; shift ;;
     --no-remediation) REMEDIATION_FLAG=false; shift ;;
     --remediation) REMEDIATION_FLAG=true; shift ;;
-    -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --model-relay) MODEL_RELAY_FLAG=true; shift ;;
+    --no-model-relay) MODEL_RELAY_FLAG=false; shift ;;
+    -h|--help) sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -429,6 +434,7 @@ fi
 # ------------------------------------------------- code, Elastic objects, units
 fleet_install_code
 fleet_node_model
+fleet_model_relay
 fleet_elastic_key
 fleet_analyst_ignore
 fleet_install_report_sink_code

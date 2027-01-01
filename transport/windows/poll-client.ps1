@@ -279,6 +279,7 @@ function Invoke-Poll {
   if ($remediationOn) { $es = Read-ExecStatus } else { $es = [ordered]@{ disabled = $true } }
   if ($es) { $fields['exec_status'] = $es }
   $body = ConvertTo-FleetJson $fields
+  Assert-FleetUrl -Name 'poll_url' -Url $cfg.poll_url -What 'this node''s details and its directives'
   $r = Invoke-FleetHttp -Url $cfg.poll_url -Body $body -TimeoutSec 60 `
          -ClientCertificate (Get-FleetClientCertificate) -CaFile (Join-Path $paths.Tls 'ca.crt')
   if ($r.Status -ne 200) { throw "poll failed: HTTP $($r.Status) $($r.Body)" }

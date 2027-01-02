@@ -66,7 +66,8 @@ MODEL_KEYS = ("LLM_BACKEND", "LLM_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_MAX_TOK
               "LLM_TIMEOUT", "LLM_VERIFY_TLS", "OLLAMA_NUM_CTX", "FLEET_HOST_CONTEXT",
               "INVESTIGATION_LOOKBACK_DAYS", "TOOL_MAX_ROWS",
               "INTEGRATION_IGNORE_RULES", "ES_TIMEOUT",
-              "DEPLOYMENT_CONTEXT", "SOC_COMPONENTS")   # as CHAT_MODEL_KEYS in settings_agent.py
+              "DEPLOYMENT_CONTEXT", "SOC_COMPONENTS", "LLM_PLACEHOLDERS",
+              "INTERNAL_IP_RANGES", "INTERNAL_DOMAIN_SUFFIXES")   # as CHAT_MODEL_KEYS in settings_agent.py
 
 
 def read_env(path):
@@ -193,6 +194,9 @@ def run_chat_tool(ctx, name, args):
     qid = f"Q{len(ctx.evidence) + 1}"
     try:
         sections = list_ai_cases(args if isinstance(args, dict) else {})
+        ph = sc.current_placeholders()
+        if ph is not None:
+            ph.add_hosts([r["host"] for _, rs, _ in sections for r in rs])
         text = inv.render_result(qid, name, args, sections)
         rows = sum(len(rs) for _, rs, _ in sections)
         error = None
@@ -327,8 +331,43 @@ Question: {question}
 {nudge}{instruction}"""
 
 
+
+def recent_names():
+    """Host and user names the analyst may type in a question, from the last 30
+    days of logons and alerts, read with the analyst's own key. Without them
+    only names already in the conversation or in a result would be known."""
+    try:
+        found = sc.es("POST", f"/{','.join(inv.AUTH_INDICES + sc.ALERT_INDICES)}/_search",
+                      params={"ignore_unavailable": "true", "allow_no_indices": "true"},
+                      json={"size": 0, "timeout": "10s",
+                            "query": {"range": {"@timestamp": {"gte": "now-30d"}}},
+                            "aggs": {"hosts": {"terms": {"field": "host.name", "size": 1000}},
+                                     "users": {"terms": {"field": "user.name", "size": 2000}}}}).json()
+        aggs = found.get("aggregations") or {}
+        return tuple([b["key"] for b in (aggs.get(k) or {}).get("buckets") or []] for k in ("hosts", "users"))
+    except Exception as exc:            # a role without this data: names are learned from the results
+        print(f"names for placeholders not read: {type(exc).__name__}: {sc.one_line(exc, 200)}", file=sys.stderr)
+        return [], []
+
+
+def start_placeholders(focus):
+    """LLM_PLACEHOLDERS: one mapping for this question and the conversation it
+    carries; the answer, the queries and their results keep the real values."""
+    if not sc.LLM_PLACEHOLDERS:
+        return
+    ph = sc.Placeholders()
+    ph.protect(SYSTEM)
+    hosts, users = recent_names()
+    agents = sc.fleet_agents() or []
+    ph.add_hosts([focus.get("host")] + hosts + [n for agent in agents for n in agent["names"]])
+    memory = str(req.get("memory") or "")
+    ph.add_users([req.get("analyst")] + users + sc.known_users() + sc.memory_users(memory), seen=False)
+    sc.use_placeholders(ph)
+
+
 def main():
     focus = req.get("focus") or {}
+    start_placeholders(focus)
     ctx = inv.Context({"host": focus.get("host") or "(none)"})
     final_args, nudge, empty = None, "", 0
     for step in range(1, MAX_STEPS + 1):

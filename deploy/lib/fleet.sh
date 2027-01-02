@@ -535,6 +535,7 @@ fleet_install_report_sink_code() {
   log "Deploying the report-sink (transport/report-sink/server.js)"
   mkdir -p "$RS_DIR"
   cp "$T/report-sink/server.js" "$RS_DIR/server.js"
+  cp "$T/common/placeholders.js" "$RS_DIR/placeholders.js"
   ( cd "$RS_DIR"
     [ -f package.json ] || npm init -y >/dev/null
     npm pkg set type=module >/dev/null

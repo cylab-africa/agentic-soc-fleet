@@ -134,7 +134,7 @@ class SuggestTests(unittest.TestCase):
 
     def run_one(self, reply, closure=None, handled=()):
         data = {"proposals": {}, "merges": []}
-        with mock.patch.object(sug, "ask", side_effect=reply if isinstance(reply, Exception) else lambda p: reply), \
+        with mock.patch.object(sug, "ask", side_effect=reply if isinstance(reply, Exception) else lambda p, **kw: reply), \
                 mock.patch.object(sug, "load_analyst_notes", lambda: [closure or self.CLOSURE]), \
                 mock.patch.object(sug, "handled_closures", lambda: set(handled)):
             sug.propose_notes(data)
@@ -155,7 +155,7 @@ class SuggestTests(unittest.TestCase):
 
     def with_notes(self, reply, *notes, pending=None):
         data, seen = {"proposals": pending or {}, "merges": []}, []
-        with mock.patch.object(sug, "ask", side_effect=lambda p: seen.append(p) or reply), \
+        with mock.patch.object(sug, "ask", side_effect=lambda p, **kw: seen.append(p) or reply), \
                 mock.patch.object(sug, "load_analyst_notes", lambda: [self.CLOSURE]), \
                 mock.patch.object(sug, "handled_closures", set), \
                 mock.patch.object(sug, "all_notes", lambda: list(notes)):

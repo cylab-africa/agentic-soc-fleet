@@ -2371,7 +2371,8 @@ ASK = {"ollama": _ask_ollama, "litellm": _ask_litellm, "openai": _ask_openai,
 # host names and the user names of the data are swapped for stable tokens
 # (IP_1, HOST_2, USER_3) before every model call and swapped back in the reply
 # and in tool-call arguments, so queries, reports and cases carry the real
-# values and the provider sees none of them. One mapping per run (triage) or
+# values and the provider sees none of them. Passwords in command lines are
+# replaced with [REDACTED] and never put back. One mapping per run (triage) or
 # per investigation, so a value keeps its token and prompts stay cacheable.
 
 LLM_PLACEHOLDERS = env_bool("LLM_PLACEHOLDERS", True)
@@ -2393,12 +2394,90 @@ _IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:
 _TOKEN = re.compile(r"\b(IP|HOST|USER)_(\d+)\b")
 
 
+
+# User names in free text (command lines, paths, logs), where no field says
+# what they are. transport/common/placeholders.js does the same for nodes.
+_NAME = r"([A-Za-z_][\w.-]{1,62}\w)"
+_PATH_USERS = [
+    re.compile(r"""(?:^|[\s"'=:,(])/(?:home|Users)/""" + _NAME + r"""(?=[/\s"',:;)\\]|$)""", re.M),
+    re.compile(r"""\b[A-Za-z]:\\{1,2}Users\\{1,2}([^\\/:*?"<>|\r\n,;]{3,64}?)(?=\\|["',;\r\n]|$)""", re.M),
+    re.compile(r"(?<![\w\\:.-])(?!HK(?:LM|CU|U|CR|CC)\\)[A-Z][A-Z0-9-]{1,14}\\{1,2}" + _NAME + r"(?![\w\\.])"),
+]
+_TEXT_USERS = _PATH_USERS + [
+    re.compile(r"""\b(?:user(?:[ _.]?name)?|ruser|logname|login|acct|account|owner|(?:target|subject)_?user(?:_?name)?)["']?\s*[=:]\s*[\["']{0,2}"""
+               + _NAME + r"(?![\w\\/])", re.I),
+    re.compile(r"\b(?:for|by|of)\s+(?:invalid\s+|illegal\s+)?user\s+" + _NAME, re.I),
+    re.compile(r"\b(?:password|publickey|keyboard-interactive(?:/pam)?)\s+for\s+" + _NAME + r"\s+from\b", re.I),
+    re.compile(r"\b(?:uid|euid)=\d+\(" + _NAME + r"\)"),
+    re.compile(r"""(?<![\w.@/-])""" + _NAME + r"""@(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z][\w-]*)(?=[:\s"',]|$)""", re.M),
+]
+_COMMON_ACCOUNTS |= {
+    "kali", "ubuntu", "debian", "default", "public", "shared", "all", "everyone", "service", "services",
+    "local", "localservice", "networkservice", "defaultaccount", "wdagutilityaccount", "administrators",
+    "guests", "username", "www-data", "bin", "sys", "sync", "mail", "proxy", "backup", "sshd", "messagebus",
+    "syslog", "systemd", "postgres", "mysql", "redis", "nginx", "apache", "elastic", "docker", "git",
+    "authority", "builtin", "anonymous", "invalid", "the", "and", "for", "from", "not", "with", "was",
+    "has", "are", "this", "that", "any", "name", "names", "account", "accounts", "password", "login",
+    "logon", "owner", "yes"}
+
+
+def user_names_in(text, paths_only=False):
+    """User names a text mentions. paths_only: home folders and DOMAIN\\name,
+    for prompts that hold the instructions too."""
+    found = set()
+    for pattern in (_PATH_USERS if paths_only else _TEXT_USERS):
+        found.update(m.group(1).strip() for m in pattern.finditer(str(text or "")))
+    return sorted(found)
+
+
+_VALUE = r"""("[^"\r\n]*"|'[^'\r\n]*'|[^\s"';|&,)]+)"""
+_PASSWORDS = [
+    re.compile(r"((?<![\w-])--?(?:password|passwd|passphrase|pass|pwd|secret|token|api[_-]?key)(?:=|\s+))" + _VALUE, re.I),
+    re.compile(r"((?<![\w/])/(?:password|pass|pwd|p|rp):)" + _VALUE, re.I),
+    re.compile(r"""((?<![\w-])[\w.-]*(?:password|passwd|passphrase|secret|token|api_?key)["']?\s*=\s*)""" + _VALUE, re.I),
+    re.compile(r"(;\s*pwd\s*=\s*)(?![/~.])" + _VALUE, re.I),
+    re.compile(r"""(["'](?:[\w.-]*(?:password|passwd|passphrase|secret|token|api_?key))["']\s*:\s*)("[^"\r\n]*"|'[^'\r\n]*')""", re.I),
+    re.compile(r"""(\b[a-z][a-z0-9+.-]*://[^\s:/@"']{0,64}:)([^\s@/"']+)(?=@)""", re.I),
+    re.compile(r"(\b(?:sshpass|nxc|netexec|crackmapexec|evil-winrm|psexec(?:64)?(?:\.exe)?|plink(?:\.exe)?|mysql|mysqldump)\b[^\r\n;|]*?\s-(?:p|pw)\s*)" + _VALUE, re.I),
+    re.compile(r"""(\bcurl\b[^\r\n;|]*?\s(?:-u|--user)[ =]?["']?[^\s:"']{1,64}:)([^\s"']+)""", re.I),
+    re.compile(r"""(\bsmbclient\b[^\r\n;|]*?\s-U\s*["']?[^\s%"']{1,64}%)([^\s"']+)""", re.I),
+    re.compile(r"(\bnet1?(?:\.exe)?\s+user\s+(?!/)\S+\s+)(?!/)" + _VALUE, re.I),
+    re.compile(r"""(\bConvertTo-SecureString\s+(?:-String\s+)?)("[^"\r\n]*"|'[^'\r\n]*')""", re.I),
+    re.compile(r"""(\bAuthorization["']?\s*[:=]\s*["']?(?:Basic|Bearer)\s+)([A-Za-z0-9+/=._~-]{6,})""", re.I),
+]
+_NOT_SECRET = re.compile(r"""^["']?(?:$|["']$|\$|%\w+%|<|\{|\*+|-|\[REDACTED|(?:true|false|null|none|yes|no|required|prompt|stdin|file|env|n/a)["']?$)""", re.I)
+
+
+def redact_passwords(text):
+    """Passwords in command lines and settings, replaced for good: the model
+    never needs them, and a reply cannot carry one back into a report."""
+    if not isinstance(text, str):
+        return text
+    for pattern in _PASSWORDS:
+        text = pattern.sub(lambda m: m.group(0) if _NOT_SECRET.match(m.group(2))
+                           else m.group(1) + "[REDACTED]", text)
+    return text
+
+
+def redact_prompt(prompt):
+    return redact_passwords(prompt) if isinstance(prompt, str) else [redact_passwords(x) for x in prompt]
+
+
 class Placeholders:
     def __init__(self):
         self.value_of, self.token_of, self.n = {}, {}, {"IP": 0, "HOST": 0, "USER": 0}
         self.hosts, self.users = set(), set()
         self.seen_users = set()       # users found in this run's own data, for remember_users
         self._names = None            # compiled pattern of registered names
+        self.protected = set()        # words of the instructions, never taken for a user name
+
+    def protect(self, instructions):
+        self.protected |= set(re.findall(r"[a-z](?:[\w.-]*\w)?", str(instructions or "").lower()))
+
+    def learn_users(self, prompt, paths_only=False):
+        """Register the user names the prompt's data mentions."""
+        text = prompt if isinstance(prompt, str) else "\n".join(map(str, prompt))
+        self.add_users(user_names_in(text, paths_only), seen=False)
 
     def add_hosts(self, names):
         # Stored lower-case: host and account names are matched and classified
@@ -2414,7 +2493,8 @@ class Placeholders:
         """seen=False: names recalled from earlier runs, not found in this one."""
         for name in names or ():
             name = str(name or "").strip()
-            if len(name) >= 3 and name.lower() not in _COMMON_ACCOUNTS:
+            if len(name) >= 3 and name.lower() not in _COMMON_ACCOUNTS \
+                    and name.lower() not in self.protected:
                 self.users.add(name.lower())
                 if seen:
                     self.seen_users.add(name.lower())
@@ -2492,13 +2572,40 @@ def current_placeholders():
 def use_placeholders(ph):
     """Make ph the mapping for the following model calls (None: none)."""
     _PLACEHOLDERS["current"] = ph if LLM_PLACEHOLDERS else None
+    if _PLACEHOLDERS["current"] is not None and DEPLOYMENT_CONTEXT:
+        _add_deployment_names(ph)
     return _PLACEHOLDERS["current"]
+
+
+def _add_deployment_names(ph):
+    """The deployment context in the prompts names the SOC's own machines and
+    the account the investigator runs as."""
+    try:
+        ctx = deployment_context()
+    except Exception as exc:        # never fails a run
+        log.debug("Deployment names not read for placeholders: %s", str(exc)[:200])
+        return
+    hosts = list(ctx["orchestrator"]["names"]) + [ctx["orchestrator"]["name"]]
+    for n in (ctx["fleet"] or {}).get("nodes") or []:
+        hosts += [n["name"]] + list(n.get("names") or [])
+    hosts += [re.sub(r":\d+$", "", u or "") for u in ctx["elastic"].values()]
+    hosts += [c["name"] for c in ctx["components"] if re.search(r"[\d.-]", c["name"]) and "/" not in c["name"]]
+    product = {"elastic", "elasticsearch", "kibana", "siem", "soc", "orchestrator", "fleet", "localhost"}
+    for h in [h for h in hosts if h]:
+        if h.split(".")[0].lower() not in product:
+            ph.add_hosts([h])
+        elif "." in h:              # kibana.corp.example: hide it, and leave the word Kibana alone
+            ph.hosts.add(h.lower())
+            ph._names = None
+    ph.add_users([ctx["orchestrator"]["investigator_user"]], seen=False)
 
 
 def ask_json(prompt):
     ph = _PLACEHOLDERS["current"]
     if ph is None:
         return ASK[LLM_API](prompt)
+    prompt = redact_prompt(prompt)
+    ph.learn_users(prompt, paths_only=True)      # the prompt holds the instructions as well
     return ph.unmask(ASK[LLM_API](ph.mask_prompt(prompt)))
 
 
@@ -2721,6 +2828,9 @@ def _calls_from_text(text, known):
 def call_with_tools(system, user, tools, force=True):
     ph = _PLACEHOLDERS["current"]
     if ph is not None:
+        user = redact_prompt(user)
+        ph.protect(system)
+        ph.learn_users(user)
         system, user = ph.mask(system), ph.mask_prompt(user)
     reply = TOOL_ADAPTERS[LLM_API](system, user, tools, force)
     if ph is not None:

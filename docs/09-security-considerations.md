@@ -22,30 +22,45 @@ names and addresses, to the repository.
 Prompts carry host names, user names, addresses and command lines from the
 SIEM and the hosts. With a self-hosted model (Ollama), none of it leaves your
 network. By default (`LLM_PLACEHOLDERS`, Settings > Model in the SIEM AI
-Assistant), triage, investigations, relayed nodes and the pentest agent send
-placeholders instead of the most identifying values:
+Assistant), triage, investigations, chat, note suggestions, relayed nodes, ATT&CK mapping
+and the pentest agent send placeholders instead of the most identifying values:
 
 - **Triage and investigations:** internal IP addresses (`INTERNAL_IP_RANGES`,
   or the private ranges when it is unset), internal host names (the Fleet
   host names and any name under `INTERNAL_DOMAIN_SUFFIXES`) and the user
-  names in the data become `IP_1`, `HOST_2`, `USER_3`.
+  names in the data become `IP_1`, `HOST_2`, `USER_3`. That includes user names
+  found in paths, command lines and log text, and the names of the SOC's own
+  machines.
+- **Chat and note suggestions:** the same. For chat, the names an analyst may
+  type are first looked up in the last 30 days of logons and alerts, with the
+  analyst's own permissions. The answer and a saved note hold the real values.
 - **Nodes on the model relay:** the orchestrator does the same for internal
   addresses and the fleet's host names in each relayed call (it copies the
   setting and the ranges into `model-relay.env` on every installer run).
-  User names in a node's own results are not replaced.
+  User names are recognized in the node's results: table columns that hold
+  them, home folders, `DOMAIN\name`, and the usual log and command output forms.
+- **ATT&CK mapping of node reports:** the same as the relay, with its settings.
 - **Pentest agent:** internal addresses, names under
   `INTERNAL_DOMAIN_SUFFIXES`, and the host names it knows: those in the scope,
   in `/etc/hosts` and `--hostnames`, and the bare names it asks you for before
-  its first model call. User names and public targets, such as a website, are
-  sent. Passwords it recognizes in the credentials file you name are replaced
+  its first model call. User names are recognized as on the relay. Public
+  targets, such as a website, are sent. Passwords it recognizes in the credentials file you name are replaced
   with `[REDACTED]`. The real values are put back before a command is checked
   against the scope and run. The switch is on its page, or `LLM_PLACEHOLDERS`
   in `~/.agentic-pentest/model.env`; it does not follow the orchestrator's.
 
-**Not covered:** Chat, note suggestions, the optional ATT&CK mapping of node
-reports, and nodes that call a model with their own key. These send the real
-values. For them,
-use a self-hosted model, or a provider whose terms you accept for this data.
+**Passwords in command lines** are replaced with `[REDACTED]` before the call and
+never put back, everywhere except the pentest agent: options such as
+`--password` and `/p:`, `NAME_PASSWORD=` assignments, `user:password@host`
+addresses, `Authorization` headers, and the short options of common tools
+(`mysql -p`, `sshpass -p`, `curl -u`, `net user`). A password in a form that is
+not recognized is still sent.
+
+**Not covered:** nodes that call a model with their own key. They send the real
+values, and the key is stored on the node. The node installers warn about it.
+Put such nodes on the
+[model relay](03-orchestrator-setup.md#model-relay-no-provider-key-on-nodes),
+or use a self-hosted model, or a provider whose terms you accept for this data.
 
 ### How the real values stay out of the prompt and in the report
 
@@ -70,8 +85,9 @@ cases and logs keep the real values, so protect them as before.
 
 Only recognized values are replaced: set `INTERNAL_IP_RANGES` and
 `INTERNAL_DOMAIN_SUFFIXES` to match your network, and note that a host that is
-neither enrolled in Elastic Fleet nor under one of those domains, or a person's
-name inside a file name, is sent as it is. Built-in accounts such as `root` and
+neither enrolled in Elastic Fleet nor under one of those domains, a user name
+in a form nobody has seen yet, or a person's name inside a file name, is sent
+as it is. Built-in accounts such as `root` and
 `Administrator` are not replaced: they identify nobody.
 Public addresses, hashes and external domain names stay as they are: the
 model needs them to reason about reputation. The model reasons about tokens,
@@ -84,8 +100,8 @@ your network could still recognize a host from what happened on it.
 
 Set `LLM_PLACEHOLDERS=false` in Settings > Model, for example with a
 self-hosted model, where it protects nothing and costs some detail. For nodes
-on the relay, run `install-orchestrator.sh` again, which copies the setting to
-the relay.
+on the relay, and for ATT&CK mapping, run `install-orchestrator.sh` again, which
+copies the setting to the relay.
 
 ## Network
 

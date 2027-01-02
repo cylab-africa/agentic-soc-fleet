@@ -131,8 +131,9 @@ cp -R "$W/pentest-agent" "$K/workspace/pentest-agent"
 # relative places as in the repository. Not installed yet: run it from here.
 if [ -d "$WORK/pentest-harness" ]; then
   cp -R "$WORK/pentest-harness" "$K/pentest-harness"
-  mkdir -p "$K/transport/node" "$K/transport/registration"
+  mkdir -p "$K/transport/node" "$K/transport/registration" "$K/transport/common"
   cp "$T/node/model.js" "$K/transport/node/"; cp "$T/registration/model-relay.js" "$K/transport/registration/"
+  cp "$T/common/placeholders.js" "$K/transport/common/"
   printf '{ "private": true, "type": "module" }\n' > "$K/transport/package.json"
 fi
 find "$K" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} + 2>/dev/null || true

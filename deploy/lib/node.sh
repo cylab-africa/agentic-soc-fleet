@@ -211,7 +211,7 @@ node_ask_model() {
       ask LLM_BACKEND "Model backend (fleet = the orchestrator's relay, ollama, litellm, anthropic, openai, gemini, xai/grok, deepseek, moonshot/kimi, mistral, qwen, groq, openrouter, together, fireworks, bedrock)" "${d_backend:-${LLM_BACKEND:-ollama}}"
       LLM_BACKEND="$(lower "$LLM_BACKEND")"
       case "$LLM_BACKEND" in
-        fleet) LLM_URL=""; LLM_MODEL="${d_model:-orchestrator}"; LLM_CA_CERT=""; return 0 ;;
+        fleet) LLM_URL=""; LLM_MODEL="${d_model:-orchestrator}"; LLM_CA_CERT=""; NEW_API_KEY=""; return 0 ;;   # the relay needs no key; init it before the early return (set -u)
         ollama|litellm|anthropic|openai|gemini|xai|grok|deepseek|moonshot|kimi|mistral|qwen|groq|openrouter|together|fireworks|bedrock) break ;;
         *) warn "Unknown backend." ;;
       esac
@@ -262,6 +262,9 @@ node_ask_model() {
   case "$LLM_BACKEND" in
     ollama|fleet) ;;
     *)
+      warn "With its own model key, this node sends real addresses, host names, user names and command"
+      warn "lines to $LLM_BACKEND, and the key is stored on this host. The orchestrator's model relay hides"
+      warn "them and needs no key here: turn it on with install-orchestrator.sh --model-relay."
       # A key for another provider is not offered: it would only be refused
       local keep=0
       as_root test -s "$SECRETS_DIR/llm-api.key" && [ "$LLM_BACKEND" = "$OLD_BACKEND" ] && keep=1
@@ -459,7 +462,7 @@ node_write_settings() {
     fi
   } > "$tmp"
   as_root install -m 600 "$tmp" "$ENV_FILE"; rm -f "$tmp"
-  if [ -n "$NEW_API_KEY" ]; then printf '%s' "$NEW_API_KEY" | as_root tee "$SECRETS_DIR/llm-api.key" >/dev/null; as_root chmod 600 "$SECRETS_DIR/llm-api.key"; fi
+  if [ -n "${NEW_API_KEY:-}" ]; then printf '%s' "$NEW_API_KEY" | as_root tee "$SECRETS_DIR/llm-api.key" >/dev/null; as_root chmod 600 "$SECRETS_DIR/llm-api.key"; fi
   # On the orchestrator's relay this node needs no provider key: remove an old one
   if [ "$LLM_BACKEND" = fleet ] && as_root test -e "$SECRETS_DIR/llm-api.key"; then
     as_root rm -f "$SECRETS_DIR/llm-api.key"; info "Removed the model API key from this node (it uses the orchestrator's relay)"

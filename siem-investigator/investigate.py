@@ -1465,6 +1465,8 @@ class Context:
             if ph is not None:
                 ph.add_users([v for _, rs, _ in sections for r in rs for k, v in r.items()
                               if k.endswith("user.name") or k == "user"])
+                ph.add_hosts([v for _, rs, _ in sections for r in rs for k, v in r.items()
+                              if k in ("host.name", "host") and isinstance(v, str)])
             text = render_result(qid, name, args, sections)
             note = " ".join(n for n in (retried, self.window_note) if n)
             if note:

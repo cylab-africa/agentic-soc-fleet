@@ -185,7 +185,7 @@
    "category": "model",
    "type": "bool",
    "default": "true",
-   "description": "Swap internal IP addresses (INTERNAL_IP_RANGES, or private ranges when unset), internal host names (Fleet host names and INTERNAL_DOMAIN_SUFFIXES) and the data's user names for tokens such as HOST_1 before every triage and investigation model call, and back in the replies, so the model provider sees none of them. Chat, note suggestions and ATT&CK mapping still send the real values. Reports and cases keep the real values. The model reasons about tokens, so verdicts that depend on a name's meaning may be less specific."
+   "description": "Swap internal IP addresses (INTERNAL_IP_RANGES, or private ranges when unset), internal host names (Fleet host names and INTERNAL_DOMAIN_SUFFIXES) and the data's user names for tokens such as HOST_1 before every model call (triage, investigations, chat, note suggestions, nodes on the model relay and ATT&CK mapping), and back in the replies. Passwords recognized in command lines are replaced with [REDACTED] and not put back. Names nobody has seen yet can still be sent. Nodes with their own model key send the real values. Reports and cases keep the real values. The model reasons about tokens, so verdicts that depend on a name's meaning may be less specific."
   },
   {
    "key": "LLM_PROMPT_CACHE",

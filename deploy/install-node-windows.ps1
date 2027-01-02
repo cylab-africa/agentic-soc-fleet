@@ -440,6 +440,11 @@ if ($useRelay) {
 # Every backend except ollama and the orchestrator's relay needs an API key
 $needKey = $cfg.LLM_BACKEND -and $cfg.LLM_BACKEND -ne 'ollama' -and $cfg.LLM_BACKEND -ne 'fleet'
 $oldKeyFile = Join-Path $secretsDir 'llm-api.key'
+if ($needKey) {
+  Warn "With its own model key, this node sends real addresses, host names, user names and command lines to $($cfg.LLM_BACKEND),"
+  Warn "and the key is stored on this host. The orchestrator's model relay hides them and needs no key here:"
+  Warn 'turn it on with install-orchestrator.sh --model-relay.'
+}
 if ($cfg.LLM_BACKEND -eq 'fleet' -and (Test-Path -LiteralPath $oldKeyFile)) {
   Remove-Item -LiteralPath $oldKeyFile -Force
   Info 'Removed the model API key from this node (it uses the orchestrator''s relay)'

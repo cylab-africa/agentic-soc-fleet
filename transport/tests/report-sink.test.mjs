@@ -23,7 +23,8 @@ const TOK = 'a'.repeat(32);   // the server refuses to start with a token under 
 const D = fs.mkdtempSync(path.join(os.tmpdir(), 'sink-'));
 const SPOOL = path.join(D, 'data', 'reports'), DB = path.join(D, 'state', 'fleet.db');
 const ssl = (...a) => execFileSync('openssl', a, { stdio: 'pipe' });
-let port, proc, db, log = '';
+let port, proc, db, log = '', model, kibana;
+const prompts = [], shipped = [];
 
 function issue(name, cn) {
   const dir = path.join(D, name);
@@ -69,8 +70,20 @@ before(async () => {
   enroll('node-a', 'web01', issue('a', 'web01'));
   enroll('node-b', 'db01', issue('b', 'db01'));
   issue('stranger', 'web01');          // signed by the fleet CA with a node's name, but not enrolled
+  // A model and an Elasticsearch stand-in for the ATT&CK mapping
+  const serve = (handler) => new Promise((resolve) => {
+    const srv = https.createServer({ cert: fs.readFileSync(path.join(D, 'orch', 'orchestrator.crt')), key: fs.readFileSync(path.join(D, 'orch', 'orchestrator.key')) },
+      (q, res) => { let b = ''; q.on('data', c => { b += c; }); q.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(handler(b))); }); });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+  model = await serve((b) => { prompts.push(b); return { choices: [{ message: { content: '{"techniques":[{"id":"T1003","name":"OS Credential Dumping"}]}' } }] }; });
+  kibana = await serve((b) => { shipped.push(b); return {}; });
+  fs.writeFileSync(path.join(D, 'attack.key'), 'k'); fs.writeFileSync(path.join(D, 'model-relay.env'), 'INTERNAL_DOMAIN_SUFFIXES=corp.example\n');
   proc = spawn(process.execPath, [path.join(T, 'report-sink', 'server.js')], { env: { PATH: process.env.PATH,
-    REPORT_INGEST_TOKEN: TOK, REPORT_SPOOL: SPOOL, REPORT_TLS_DIR: path.join(D, 'orch'), REPORT_PORT: '0', STATE_DB: DB } });
+    REPORT_INGEST_TOKEN: TOK, REPORT_SPOOL: SPOOL, REPORT_TLS_DIR: path.join(D, 'orch'), REPORT_PORT: '0', STATE_DB: DB,
+    DASHBOARD_ES_URL: `https://127.0.0.1:${kibana.address().port}`, DASHBOARD_INGEST_APIKEY_FILE: path.join(D, 'attack.key'), DASHBOARD_CA_CERT: path.join(D, 'ca.crt'),
+    ATTACK_MAP_ENABLED: '1', ATTACK_MAP_API_URL: `https://127.0.0.1:${model.address().port}/v1/chat/completions`,
+    ATTACK_MAP_API_KEY_FILE: path.join(D, 'attack.key'), ATTACK_MAP_CA_CERT: path.join(D, 'ca.crt'), MODEL_RELAY_FILE: path.join(D, 'model-relay.env') } });
   proc.stdout.on('data', c => { log += c; }); proc.stderr.on('data', c => { log += c; });
   for (let i = 0; !log.includes('report-sink on'); i++) {
     assert.ok(i < 300 && proc.exitCode === null, `the server did not start: ${log}`);
@@ -78,7 +91,7 @@ before(async () => {
   }
   port = Number(log.match(/report-sink on :(\d+)/)[1]);
 });
-after(() => { proc?.kill(); db?.close(); fs.rmSync(D, { recursive: true, force: true }); });
+after(() => { proc?.kill(); model?.close(); kibana?.close(); db?.close(); fs.rmSync(D, { recursive: true, force: true }); });
 
 test('the real node client submits a report for its own task, and may submit it again', opts, async () => {
   give('node-a', 'siem-case-web01-1');
@@ -186,4 +199,15 @@ test('without the fleet state nothing is accepted, and the node may retry', opts
   const moved = `${DB}.away`;
   fs.renameSync(DB, moved);
   try { assert.equal((await post('a', call('later', 'web01'))).status, 503); } finally { fs.renameSync(moved, DB); }
+});
+
+test('ATT&CK mapping sends placeholders, never names, addresses or passwords', opts, async () => {
+  give('node-a', 'attack-1');
+  const findings = 'On web01 user alice ran mysqldump -u root -pZq9xk db, then copied /home/alice/d.sql to 10.1.2.3 and srv9.corp.example';
+  const r = await post('a', call('attack-1', 'web01', findings)); assert.equal(r.status, 200);
+  const mine = () => prompts.find((p) => p.includes('mysqldump'));
+  for (let i = 0; !mine() && i < 50; i++) await new Promise((x) => setTimeout(x, 50));
+  const sent = mine(); assert.ok(sent, log);
+  for (const secret of ['web01', 'alice', 'Zq9xk', '10.1.2.3', 'srv9']) assert.ok(!sent.includes(secret), `${secret} in ${sent}`);
+  assert.match(sent, /USER_1/); assert.equal(spooled('attack-1').findings, findings, 'the report keeps the real values');
 });

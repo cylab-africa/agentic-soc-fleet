@@ -19,10 +19,10 @@ tags.
   agent drafts the scope, and you approve it. It then works on its own inside
   that scope, which a firewall enforces, with its commands in a sandbox. See
   [The pentest agent](#the-pentest-agent).
-- **Placeholder-based privacy, on by default.** Internal addresses and host
-  names are replaced with placeholders such as `IP_1` and `HOST_2` before a
-  prompt leaves your network, in investigations, relayed nodes and the pentest
-  agent. See [Privacy with a hosted model](#privacy-with-a-hosted-model).
+- **Placeholder-based privacy, on by default.** Internal addresses, host
+  names and user names are replaced with placeholders such as `IP_1`, `HOST_2`
+  and `USER_3` before a prompt leaves your network, in investigations, chat,
+  relayed nodes and the pentest agent. See [Privacy with a hosted model](#privacy-with-a-hosted-model).
 
 Also new: a [model relay](docs/03-orchestrator-setup.md#model-relay-no-provider-key-on-nodes),
 so nodes need no model provider key, and prompt caching. The full list is in
@@ -197,10 +197,17 @@ tool to the wrong host.
 | Part of the fleet | Internal IP addresses | Internal host names | User names |
 |---|---|---|---|
 | Triage and investigations | Hidden | Hidden | Hidden |
-| Security nodes on the model relay | Hidden | Hidden | **Sent** |
+| Chat and note suggestions | Hidden | Hidden | Hidden |
+| Security nodes on the model relay, ATT&CK mapping | Hidden | Hidden | Hidden, if recognized |
+| Pentest agent | Hidden | Hidden, if declared or recognized | Hidden, if recognized |
 | Security nodes with their own model key | **Sent** | **Sent** | **Sent** |
-| Chat, note suggestions, ATT&CK mapping | **Sent** | **Sent** | **Sent** |
-| Pentest agent | Hidden | Hidden, if declared or recognized | **Sent** |
+
+Passwords recognized in command lines (`--password ...`, `mysql -p...`,
+`user:password@host`) are replaced with `[REDACTED]` and never put back,
+except in the pentest agent, whose findings depend on them; it redacts the
+passwords in the credentials file you give it. Nodes with their own model key
+bypass all of this, so put them on the
+[model relay](docs/03-orchestrator-setup.md#model-relay-no-provider-key-on-nodes).
 
 This reduces what a provider learns; it does not make the data anonymous.
 Command lines, file names, times, public addresses and public websites are still

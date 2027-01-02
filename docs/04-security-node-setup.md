@@ -59,8 +59,9 @@ Have ready:
   `sudo cat /etc/agentic-fleet/enrollment.secret`), passed over a trusted
   channel;
 - for a cloud model only, its API key. A node that calls a cloud model with its
-  own key sends it real addresses, host names and user names; on the
-  orchestrator's model relay, addresses and host names are hidden
+  own key sends it real addresses, host names, user names and command lines,
+  and holds the key; on the orchestrator's model relay, which is recommended,
+  they are hidden and the node needs no key
   ([what the model provider sees](09-security-considerations.md#what-the-model-provider-sees)).
 
 Nothing else is copied by hand. Enrollment brings the rest from the

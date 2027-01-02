@@ -485,6 +485,8 @@ Next:
   - Node findings appear on each case as comments by $FLEET_KIBANA_USER.
   - Networks allowed to reach the fleet ports: sudo agentic-fleet-firewall show
     (change with: sudo agentic-fleet-firewall set|add|remove CIDR ...)
+  - Analyst subnet for the SIEM AI Assistant: sudo agentic-fleet-firewall analyst-subnet
+    (change with: sudo agentic-fleet-firewall analyst-subnet set CIDR)
   - Remote nodes behind a proxy or VPN: docs/03-orchestrator-setup.md, "Remote nodes".
 EOF
 if ! ufw_enforcing; then

@@ -12,9 +12,10 @@
 // node's traffic.
 //
 // Unless LLM_PLACEHOLDERS=false in model-relay.env, internal IP addresses
-// (INTERNAL_IP_RANGES, or private ranges) and the fleet's host names (and
-// names under INTERNAL_DOMAIN_SUFFIXES) go to the provider as tokens (IP_1,
-// HOST_2) and come back as the real values in the reply and in tool-call
+// (INTERNAL_IP_RANGES, or private ranges), the fleet's host names (and names
+// under INTERNAL_DOMAIN_SUFFIXES) and the user names found in the node's
+// results go to the provider as tokens (IP_1, HOST_2, USER_3), passwords in
+// command lines as [REDACTED], and come back as the real values in the reply and in tool-call
 // arguments, as in the SIEM AI investigator. One mapping per node, kept while
 // the node keeps calling, so a value keeps its token through an investigation.
 //
@@ -23,8 +24,10 @@
 // Response: { calls: [{name, args}], text, tokens, cacheRead, cacheWrite }
 
 import fs from 'node:fs';
-import net from 'node:net';
 import { modelSettings, callModel } from '../node/model.js';
+import { Placeholders, redactPasswords } from '../common/placeholders.js';
+
+export { Placeholders };
 
 export const RELAY_FILE = process.env.MODEL_RELAY_FILE || '/etc/agentic-fleet/model-relay.env';
 export const RELAY_KEY_FILE = process.env.MODEL_RELAY_KEY_FILE || '/etc/agentic-fleet/secrets/model-relay.key';
@@ -56,98 +59,6 @@ export function relaySettings(file = RELAY_FILE, keyFile = RELAY_KEY_FILE) {
   S.internalSuffixes = String(cfg.INTERNAL_DOMAIN_SUFFIXES || '').split(/[,\s]+/).filter(Boolean)
     .map(s => s.toLowerCase().replace(/^\.+|\.+$/g, ''));
   return S;
-}
-
-// ------------------------------------------------------------------ placeholders
-
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const IPV4 = /(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\d)/g;
-const IPV6 = /(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])/g;
-// Matches both flat tokens (IP_1, HOST_2) and subnet-preserving IPv4 tokens
-// (IP_1_5, where 1 is the masked /24 and 5 is the real host octet).
-const TOKEN = /\bIP_\d+(?:_\d+)?\b|\bHOST_\d+\b/gi;
-
-export class Placeholders {
-  constructor(ranges = [], suffixes = [], opts = {}) {
-    this.valueOf = new Map(); this.tokenOf = new Map(); this.n = { IP: 0, HOST: 0 };
-    this.hosts = new Set(); this.hostCanon = new Map(); this.suffixes = suffixes; this.pattern = null;
-    // Subnet-preserving mode (opt-in): IPv4 addresses in the same /24 keep a
-    // shared token prefix (IP_<net>_<host>), so the model can still reason about
-    // "same subnet" while the real network prefix stays hidden. Off by default,
-    // so the fleet's flat IP_n behavior and its tests are unchanged.
-    this.subnet = !!opts.subnet; this.net24 = new Map(); this.netSeq = 0;
-    this.block = new net.BlockList();
-    this.ranges = ranges.length > 0;
-    for (const r of ranges) {
-      const [addr, bits] = r.split('/');
-      const type = net.isIPv6(addr) ? 'ipv6' : 'ipv4';
-      if (net.isIP(addr)) this.block.addSubnet(addr, Number(bits ?? (type === 'ipv6' ? 128 : 32)), type);
-    }
-  }
-  // Token for an in-scope IP: subnet-preserving for IPv4 when enabled, else flat.
-  maskIp(value) {
-    if (this.subnet && net.isIP(value) === 4) {
-      const key = `IP:${value}`;
-      if (this.tokenOf.has(key)) return this.tokenOf.get(key);
-      const o = value.split('.');
-      const net24 = o.slice(0, 3).join('.');
-      if (!this.net24.has(net24)) this.net24.set(net24, ++this.netSeq);
-      const tok = `IP_${this.net24.get(net24)}_${o[3]}`;
-      this.tokenOf.set(key, tok); this.valueOf.set(tok, value);
-      return tok;
-    }
-    return this.token('IP', value);
-  }
-  addHosts(names) {
-    for (const n of names || []) {
-      const s = String(n || '').trim();
-      if (s.length >= 3 && !net.isIP(s)) {
-        for (const name of [s, s.split('.')[0]]) {
-          this.hosts.add(name);
-          const key = name.toLowerCase();
-          // Keep the spelling the host was registered with. Masking is
-          // case-insensitive, so without this the first match (for example
-          // "Kali" in "Kali Linux") would become every later unmask value and
-          // a literal path like /home/kali/... would come back capitalized.
-          if (!this.hostCanon.has(key)) this.hostCanon.set(key, name);
-        }
-        this.pattern = null;
-      }
-    }
-  }
-  token(kind, value) {
-    const key = `${kind}:${kind === 'HOST' ? value.toLowerCase() : value}`;
-    if (!this.tokenOf.has(key)) { this.n[kind]++; const tok = `${kind}_${this.n[kind]}`; this.tokenOf.set(key, tok); this.valueOf.set(tok, value); }
-    return this.tokenOf.get(key);
-  }
-  internal(ip) {
-    const type = net.isIP(ip) === 6 ? 'ipv6' : net.isIP(ip) === 4 ? 'ipv4' : null;
-    if (!type) return false;
-    if (this.ranges) return this.block.check(ip, type);
-    if (type === 'ipv4') {
-      const [a, b] = ip.split('.').map(Number);
-      return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
-    }
-    return /^f[cd]/i.test(ip) || /^fe80/i.test(ip);
-  }
-  mask(text) {
-    if (typeof text !== 'string' || !text) return text;
-    text = text.replace(IPV4, m => (this.internal(m) ? this.maskIp(m) : m));
-    text = text.replace(IPV6, m => (this.internal(m) ? this.maskIp(m) : m));
-    if (this.pattern === null) {
-      const alts = [...this.hosts].sort((a, b) => b.length - a.length).map(esc);
-      if (this.suffixes.length) alts.unshift(`[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9-]+)*\\.(?:${this.suffixes.map(esc).join('|')})`);
-      this.pattern = alts.length ? new RegExp(`(?<![\\w.@-])(?:${alts.join('|')})(?![\\w-]|\\.\\w)`, 'gi') : false;
-    }
-    return this.pattern ? text.replace(this.pattern, m => this.token('HOST', this.hostCanon.get(m.toLowerCase()) || m)) : text;
-  }
-  maskPrompt(p) { return Array.isArray(p) ? p.map(x => this.mask(x)) : this.mask(p); }
-  unmask(v) {
-    if (typeof v === 'string') return v.replace(TOKEN, m => this.valueOf.get(m.toUpperCase()) ?? m);
-    if (Array.isArray(v)) return v.map(x => this.unmask(x));
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, this.unmask(x)]));
-    return v;
-  }
 }
 
 // What is wrong with a node's request, or null.
@@ -278,14 +189,19 @@ export function makeRelay({ settings = relaySettings, call = callModel, perNode 
       const m = maps.get(uid);
       // Rebuild the map when it is idle OR has grown past the cap, so a node
       // cannot grow it without bound by sending many unique addresses/names.
-      if (!m || started - m.used > idleMs || m.ph.tokenOf.size > maxMapTokens) {
+      if (!m || started - m.used > idleMs || m.ph.tokenOf.size + m.ph.users.size > maxMapTokens) {
         ph = new Placeholders(S.internalRanges || [], S.internalSuffixes || []);
         ph.addHosts([host, ...fleetNames()]);
         maps.set(uid, { ph, used: started });
       } else { ph = m.ph; m.used = started; }
     }
     try {
-      let r = await call(S, ph ? ph.mask(body.system) : body.system, ph ? ph.maskPrompt(body.user) : body.user,
+      let user = body.user;
+      if (ph) {
+        user = Array.isArray(user) ? user.map(redactPasswords) : redactPasswords(user);
+        ph.learnUsers(user, body.system);
+      }
+      let r = await call(S, ph ? ph.mask(body.system) : body.system, ph ? ph.maskPrompt(user) : user,
                          body.tools, body.force !== false);
       if (ph) r = { ...r, text: ph.unmask(r.text), calls: r.calls.map(c => ({ ...c, args: ph.unmask(c.args) })) };
       // A reply that reports no count keeps the reservation as its cost

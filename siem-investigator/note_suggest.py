@@ -22,9 +22,9 @@ import os
 
 import note_scope as ns
 from siem_common import (
-    ANALYST_NOTE_DAYS, FLEET_HOST_CONTEXT, SCRIPT_DIR, STANDING_NOTES_FILE, all_notes, ask_json,
-    env_bool, handled_closures, host_context, load_analyst_notes, one_line, parse_json,
-    reset_notes, utcnow,
+    ANALYST_NOTE_DAYS, FLEET_HOST_CONTEXT, Placeholders, SCRIPT_DIR, STANDING_NOTES_FILE, all_notes, ask_json,
+    current_placeholders, env_bool, fleet_agents, handled_closures, host_context, known_users,
+    load_analyst_notes, one_line, parse_json, reset_notes, use_placeholders, utcnow,
 )
 
 log = logging.getLogger("investigate")
@@ -131,8 +131,21 @@ def save(data):
     os.replace(tmp, NOTE_SUGGESTIONS_FILE)
 
 
-def ask(prompt):
-    reply = parse_json(ask_json(prompt))
+def ask(prompt, hosts=(), texts=()):
+    """One model call under its own placeholders (LLM_PLACEHOLDERS): the model
+    sees tokens, and the note it writes comes back with the real values."""
+    ph = Placeholders()
+    ph.protect(PROPOSE + MERGE)
+    ph.add_hosts(list(hosts) + [n for agent in (fleet_agents() or []) for n in agent["names"]])
+    ph.add_users(known_users(), seen=False)
+    for text in texts:
+        ph.learn_users(text)
+    before = current_placeholders()
+    use_placeholders(ph)
+    try:
+        reply = parse_json(ask_json(prompt))
+    finally:
+        use_placeholders(before)
     if not isinstance(reply, dict):
         raise ValueError("reply is not a JSON object")
     return reply
@@ -231,7 +244,9 @@ def propose(closure, notes=(), pending=()):
                      "sources": n.get("sources") or [], "alerts": n["alerts"],
                      "until": (n["expires_at"] or "")[:10] or None}
                     for t, n in tags.items()]
-        reply = ask(PROPOSE.format(case=json.dumps(case), existing=json.dumps(existing)))
+        reply = ask(PROPOSE.format(case=json.dumps(case), existing=json.dumps(existing)),
+                    hosts=[closure["host"]] + [h for n in existing for h in n["hosts"]],
+                    texts=[c["text"] for c in case["analyst_comments"]] + [n["text"] for n in existing])
         if reply.get("useful") is False:
             return dict(out, useful=False, by_model=True)
         cover = tags.get(str(reply.get("covered_by") or "").strip())
@@ -331,7 +346,9 @@ def suggest_merges(data, notes):
                 "until": (n["expires_at"] or "")[:10] or None}
                for t, n in tags.items()]
     try:
-        reply = ask(MERGE.format(notes=json.dumps(listing)))
+        reply = ask(MERGE.format(notes=json.dumps(listing)),
+                    hosts=[h for n in listing for h in n["hosts"]],
+                    texts=[n["text"] for n in listing])
         merges = reply.get("merges")
         if not isinstance(merges, list):
             raise ValueError("no merges list")

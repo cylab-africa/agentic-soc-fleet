@@ -377,8 +377,9 @@ for Amazon Ergo and the other Bedrock models). The cloud providers each have a
 built-in default URL, so the installer does not ask for one; to use another
 endpoint (for example a region or a China/global endpoint), set LLM_URL in .env
 afterwards, and the installer keeps it on later runs. bedrock is region-scoped,
-so the installer asks for its URL. With any backend other than ollama, host
-names, user names, IP addresses and command lines are sent to that provider."
+so the installer asks for its URL. With any backend other than ollama, command
+lines and event details are sent to that provider; internal IP addresses, host
+names and user names are replaced with placeholders first (LLM_PLACEHOLDERS)."
 ask LLM_BACKEND "LLM_BACKEND (ollama/litellm/anthropic/openai/gemini/xai/deepseek/moonshot/mistral/qwen/groq/openrouter/together/fireworks/bedrock)" "ollama" \
   v_choice ollama litellm anthropic openai gemini xai grok deepseek moonshot kimi mistral qwen groq openrouter together fireworks bedrock
 case "$LLM_BACKEND" in

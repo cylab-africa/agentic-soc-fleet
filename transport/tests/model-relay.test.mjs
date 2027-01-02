@@ -151,6 +151,20 @@ test('placeholders: the provider sees tokens, the node gets real values', async 
   assert.equal(r.json.text, 'db7 is quiet');
 });
 
+test('user names and passwords in a node\'s results do not reach the provider', async () => {
+  let seen;
+  const S = { backend: 'litellm', model: 'm', placeholders: true, internalRanges: [], internalSuffixes: [] };
+  const relay = makeRelay({ settings: () => S, log: () => {}, fleetNames: () => [],
+    call: async (s, system, user) => { seen = [system, ...user].join('\n'); return { calls: [{ name: 'ping', args: { path: '/home/USER_1/x' } }], text: 'USER_1 ran it', tokens: 1 }; } });
+  const user = ['Case', '"user","command"\n"alice","mysqldump -u root -pZq9xk db"\n"root","init"'];
+  const r = await relay('n1', 'web01', { ...ok, user });
+  assert.ok(!/alice|Zq9xk/.test(seen), seen);
+  assert.match(seen, /"USER_1","mysqldump -u USER_\d+ -p\[REDACTED\] db"/); assert.match(seen, /"USER_\d+","init"/); assert.ok(!/"root"/.test(seen));
+  assert.deepEqual(r.json.calls[0].args, { path: '/home/alice/x' }); assert.equal(r.json.text, 'alice ran it');
+  S.placeholders = false;
+  await relay('n1', 'web01', { ...ok, user }); assert.match(seen, /alice/, 'off: sent as it is');
+});
+
 test('placeholders are on unless model-relay.env turns them off', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-')), env = path.join(dir, 'e'), key = path.join(dir, 'k');
   fs.writeFileSync(key, 'k');

@@ -94,7 +94,7 @@ class ProposalScopeTests(unittest.TestCase):
 
     def propose(self, host, reply=None, notes=(), addresses=None):
         addrs = (lambda h: list(self.ADDRS.get(h, []))) if addresses is None else (lambda h: addresses)
-        with mock.patch.object(sug, "ask", lambda p: dict(reply or self.REPLY)), \
+        with mock.patch.object(sug, "ask", lambda p, **kw: dict(reply or self.REPLY)), \
                 mock.patch.object(sug, "host_addresses", side_effect=lambda h: (
                     [h] if h.count(".") == 3 and h.replace(".", "").isdigit() else addrs(h))):
             return sug.propose(self.closure(host), list(notes))

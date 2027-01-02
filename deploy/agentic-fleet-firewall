@@ -14,6 +14,14 @@
 #   sudo agentic-fleet-firewall remove CIDR [CIDR...] stop allowing networks
 #   agentic-fleet-firewall check CIDR[,CIDR...]       validate only (no root)
 #
+#   sudo agentic-fleet-firewall analyst-subnet            show the assistant subnet and rule
+#   sudo agentic-fleet-firewall analyst-subnet set CIDR   set who may reach the assistant port
+#
+# analyst-subnet manages the SIEM AI Assistant's HTTPS port instead of the fleet
+# ports: it makes the ufw allow rule for that port match the single CIDR given
+# and writes ANALYST_SUBNET in the assistant's env file, so an administrator
+# changes it the same way the installer does, without re-running the installer.
+#
 # A bare address (10.8.0.2) means that one host (10.8.0.2/32).
 # List every network nodes connect FROM, as the orchestrator sees it: the LAN
 # subnet(s) of local nodes and, for remote nodes behind a proxy or VPN, the
@@ -204,6 +212,72 @@ apply() {
   show
 }
 
+# ---------------------------------------------------------------- assistant
+# The SIEM AI Assistant's analyst subnet is a single network allowed to reach
+# its HTTPS port. The port and subnet live in the assistant's own env file; this
+# manages the ufw allow rule for that port and writes the subnet back there, so
+# the assistant needs no reinstall. (Multiple analyst networks would also need
+# installer support, so this keeps to the single CIDR the installer stores.)
+ASSISTANT_ENV=/etc/agentic-fleet/assistant/assistant.env
+assistant_get() { [ -f "$ASSISTANT_ENV" ] && sed -n "s/^$1=//p" "$ASSISTANT_ENV" 2>/dev/null | tail -n1 | tr -d "\"'" || true; }
+# assistant-port allow rules, exactly as ufw stored the source: "RAW" lines
+assistant_rules_raw() {
+  have_ufw || return 0
+  local port="$1"; [ -n "$port" ] || return 0
+  ufw show added 2>/dev/null | sed -nE "s#^ufw allow from ([^ ]+) to any port ${port} proto tcp\$#\1#p"
+}
+write_assistant_subnet() {  # write_assistant_subnet CIDR
+  [ -f "$ASSISTANT_ENV" ] || die "no assistant settings at $ASSISTANT_ENV (the SIEM AI Assistant is not installed on this host)"
+  local tmp="$ASSISTANT_ENV.new"
+  grep -v '^ANALYST_SUBNET=' "$ASSISTANT_ENV" > "$tmp" || true
+  printf 'ANALYST_SUBNET=%s\n' "$1" >> "$tmp"
+  chown --reference="$ASSISTANT_ENV" "$tmp" 2>/dev/null || true
+  chmod 600 "$tmp"; mv "$tmp" "$ASSISTANT_ENV"
+}
+analyst_show() {
+  local port subnet raw cur
+  port="$(assistant_get ASSISTANT_PORT)"; subnet="$(assistant_get ANALYST_SUBNET)"
+  [ -n "$port" ] || { echo "SIEM AI Assistant: not installed on this host (no $ASSISTANT_ENV)"; return 0; }
+  echo "SIEM AI Assistant port: tcp $port"
+  raw="$(assistant_rules_raw "$port" | canon)"
+  if [ -z "$subnet" ]; then
+    echo "Analyst subnet: none saved in $ASSISTANT_ENV"
+  else
+    cur="$(printf '%s\n' "$subnet" | canon)"
+    printf 'Analyst subnet: %-20s ufw rule: %s\n' "$subnet" "$(grep -qxF "$cur" <<<"$raw" && echo present || echo MISSING)"
+  fi
+  while read -r raw; do
+    [ -n "$raw" ] || continue
+    [ "$(printf '%s\n' "$raw" | canon)" = "$(printf '%s\n' "${subnet:-}" | canon)" ] && continue
+    echo "  also allowed on tcp $port by a rule not in the setting: $raw"
+  done < <(assistant_rules_raw "$port")
+  if ! have_ufw; then warn "ufw is not installed: nothing limits who can reach the assistant port."
+  elif ! ufw_active; then warn "ufw is not active: the rule is saved but NOT enforced."
+  fi
+}
+# analyst_apply CIDR -> exactly that network on the assistant port, then env
+analyst_apply() {
+  local new="$1" port old raw r c
+  port="$(assistant_get ASSISTANT_PORT)"
+  [ -n "$port" ] || die "no ASSISTANT_PORT in $ASSISTANT_ENV (the SIEM AI Assistant is not installed on this host)"
+  old="$(assistant_get ANALYST_SUBNET)"
+  if have_ufw; then
+    raw="$(assistant_rules_raw "$port" | canon)"
+    grep -qxF "$new" <<<"$raw" || { ufw allow from "$new" to any port "$port" proto tcp >/dev/null; echo "allowed  $new -> tcp $port"; }
+    while read -r r; do
+      [ -n "$r" ] || continue
+      c="$(printf '%s\n' "$r" | canon)"
+      [ "$c" = "$new" ] && continue
+      ufw delete allow from "$r" to any port "$port" proto tcp >/dev/null
+      echo "removed  $c -> tcp $port"
+    done < <(assistant_rules_raw "$port")
+  fi
+  write_assistant_subnet "$new"
+  [ "$old" != "$new" ] && logger -t agentic-fleet-firewall "analyst subnet changed by ${SUDO_USER:-root}: '${old:-none}' -> '$new'" 2>/dev/null || true
+  echo
+  analyst_show
+}
+
 need_root() { [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo $(basename "$0") $*"; }
 
 cmd="${1:-show}"; [ $# -gt 0 ] && shift
@@ -230,5 +304,22 @@ case "$cmd" in
     rest="$(split_list "$(current)" | grep -vxF -f <(split_list "$@") | paste -sd, - || true)"
     [ -n "$rest" ] || die "that would leave no allowed network, and no node could reach the orchestrator. Use set to replace the list."
     apply "$rest" ;;
+  analyst-subnet)
+    action="${1:-show}"; [ $# -gt 0 ] && shift
+    case "$action" in
+      show)
+        need_root analyst-subnet show
+        analyst_show ;;
+      set)
+        [ $# -eq 1 ] || die "the analyst subnet is a single network: give exactly one CIDR (for example 10.20.0.0/24)"
+        need_root analyst-subnet set "$@"
+        check_list "$1"
+        analyst_apply "$(split_list "$1")" ;;
+      check)
+        [ $# -eq 1 ] || die "give exactly one CIDR"
+        check_list "$1"
+        echo "valid: $(split_list "$1")" ;;
+      *) usage >&2; exit 2 ;;
+    esac ;;
   *) usage >&2; exit 2 ;;
 esac

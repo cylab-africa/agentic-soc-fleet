@@ -235,9 +235,11 @@ the orchestrator: allow it in any egress firewall, and size the provider's rate
 limits for the whole fleet.
 
 **Privacy:** by default (`LLM_PLACEHOLDERS`), the relay replaces internal IP
-addresses and the fleet's host names with placeholders before each call, and
-puts the real values back in the reply. Triage and investigations do the same,
-and hide user names too. Set `INTERNAL_IP_RANGES` and `INTERNAL_DOMAIN_SUFFIXES`
+addresses, the fleet's host names and the user names it recognizes with
+placeholders before each call, and puts the real values back in the reply.
+Passwords recognized in command lines are replaced with `[REDACTED]`. Triage,
+investigations and chat do the same. A node with its own model key gets none of
+this. Set `INTERNAL_IP_RANGES` and `INTERNAL_DOMAIN_SUFFIXES`
 so that your values are recognized. See
 [What the model provider sees](09-security-considerations.md#what-the-model-provider-sees).
 
@@ -300,6 +302,19 @@ rest, but only reports (does not remove) a rule that opens a port to anyone. It
 refuses `/0` and an empty list. Each change is written to
 `/etc/agentic-fleet/orchestrator.env` (the installer offers it on a re-run) and
 to the journal (`journalctl -t agentic-fleet-firewall`).
+
+The same command also changes who may reach the **SIEM AI Assistant** port,
+without re-running the installer:
+
+```bash
+sudo agentic-fleet-firewall analyst-subnet                   # show the subnet, port and rule
+sudo agentic-fleet-firewall analyst-subnet set 10.20.0.0/24  # allow exactly this network
+```
+
+The analyst subnet is a single network (one CIDR). The command makes the `ufw`
+rule for the assistant port match it, writes `ANALYST_SUBNET` in the assistant's
+env file, and logs the change (same journal tag). It reports that the assistant
+is not installed on a host that has no assistant settings.
 
 **ufw must be on.** `ufw` saves rules while it is off, so they look applied but
 nothing is enforced. The command, the installer and the assistant's AI Fleet tab

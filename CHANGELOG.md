@@ -18,6 +18,108 @@ follow semantic versioning.
   harness, placeholders for sensitive values in calls to hosted models, and a
   model relay so nodes hold no provider key.
 
+## [Unreleased]
+
+## [v0.4.1] — 2027-01-02
+
+### Fixed
+- **Node installer: choosing the `fleet` relay backend crashed the run.** On a
+  Linux or macOS node, picking `fleet` when changing the model returned from the
+  model prompt before `NEW_API_KEY` was initialized, so the later settings write
+  aborted with `NEW_API_KEY: unbound variable` under `set -u`. The relay path now
+  initializes it, and the settings write tolerates an unset value.
+- **Pentest agent: a run could wait forever for an approval.** When two commands
+  ran side by side and both needed approval, the second request replaced the
+  first, which could then never be answered, and Stop did not release it.
+  Requests are now asked one at a time, in order, and Stop declines all of them.
+  A click answers only the request it was shown with.
+- **Pentest agent: the scope firewall could lock the operator out.** It answered
+  only SSH connections that were already open when the scope loaded, so a new one
+  from an address outside the scope timed out, and RDP, VNC and other ports had no
+  rule at all. Open sessions now continue, and new ones work from any address. SSH,
+  RDP, VNC and Cockpit servers are found on whatever port they use, the drafted
+  scope lists these ports under "Reconnect on" before you approve, and you can add
+  others in the chat or with `--admin-ports`. The
+  operator's address is still not a target: nothing can be opened to it from the
+  host. This replaces the exact SSH tuple rule of v0.4.0.
+- **Pentest agent: the destructive/DoS approval gate no longer over-flags
+  read-only commands.** It previously gave up on precise parsing whenever a
+  command used a `$(...)` substitution, `${...}` expansion or a newline and fell
+  back to scanning the raw text, which misread harmless evidence commands (for
+  example `f=$(ls ... 2>/dev/null|head -1)`) as destructive and paused the run for
+  approval. The gate now decomposes a command into its simple commands with the
+  shell lexer — descending into substitutions — and classifies each by its real
+  program name: a pipeline of only read-only programs writing nowhere but scratch
+  is never gated, while a destructive program is still caught even inside a
+  substitution or a loop body. Only a genuinely dynamic program name (`$(...)` or
+  `$VAR` used as the command itself) now asks. This also closes a pre-existing gap
+  where a destructive command after a `do`/`then` keyword (`...; do rm -rf X; done`)
+  was missed. A script path kept in a variable on the same line
+  (`GVM=/opt/...; python3 "$GVM"`), or under `$PENTEST_SKILLS`, is resolved and
+  checked instead of asked about. A redirect to one of bash's virtual `/dev`
+  devices is no longer read as a write into a system path: `echo > /dev/tcp/host/port`
+  and `/dev/udp/...` are network probes that the scope firewall governs, and the
+  standard streams, `/dev/fd`, `/dev/null` and the discard and entropy devices
+  damage nothing. Real block and memory devices (`/dev/sda`, `/dev/mem`) stay gated.
+- **Pentest agent: a wider audit of false positives in the approval gates.**
+  Several gates were classifying *data* as if it were the *command*: a tool
+  name inside a path, a search string, an HTTP header or a request body (`grep
+  -R hydra wordlist.txt`, `curl -H 'X-Test: john'`, `curl -d 'q=delete from
+  users' ...`) no longer triggers the credential-attack, exploitation or
+  destructive gate, and a phase label such as `passive-recon` is no longer
+  read as a credential attack by substring match on `pass`. `sed`/`awk`
+  commands that only read a pattern (`sed -n '/delete from users/p'
+  dump.sql`) are no longer flagged as destructive, and a string literal
+  containing `requests.delete(` inside a script no longer trips the HTTP
+  mutation check. The scope checker no longer refuses a command for an
+  address or URL sitting in a header, a request body, a shell comment, or
+  quoted option data that is not actually a network destination. Several
+  read-only commands that were previously unclassified (`grep -- pattern
+  file`, `grep -R`, `nmap -sC`) are now recognized, and a local `echo` that
+  merely mentions a placeholder token is no longer refused. The script-path
+  resolver was also reworked to classify by the file's real, resolved
+  location rather than by which variable spelled the path, replacing the
+  narrower `$PENTEST_SKILLS`-string and same-line-assignment special cases
+  with one rule: installed skills are trusted only when unwritable by the
+  agent, and everything else is scanned or gated. A live engagement on the
+  four lab hosts, run after this audit, raised no destructive-action,
+  approval, or unclassified-command prompt across a 34-minute run with full
+  TCP and top-100 UDP scans and credentialed GVM scanning on all four hosts.
+- **Pentest agent: the scope firewall could cut off its own host's network, or
+  its own control plane.** The egress ruleset had no allowance for DHCP client
+  traffic or IPv6 neighbour discovery, so under the default-drop policy a host
+  could lose its lease and fall off the network it was scanning from, looking
+  like the targets had gone dark. DHCP and IPv6 ND are now allowed at every
+  egress hook before any drop rule, on the same basis as the existing ARP
+  exception. Separately, an `out_of_scope` entry of `0.0.0.0/0` or `::/0`
+  compiled to a drop rule placed above the DNS and model-endpoint allow rules,
+  breaking the run's own DNS resolution and model calls. Such a catch-all
+  exclusion is now rejected when the scope is drafted, since everything not in
+  `in_scope` is refused already, and DNS, the model endpoint, mirrors and any
+  extra-allowed address are now emitted before every out-of-scope drop
+  regardless. A live engagement after both fixes ran 34 minutes with no DHCP
+  lease loss and no control-plane outage.
+
+### Added
+- **`agentic-fleet-firewall analyst-subnet` changes who may reach the SIEM AI
+  Assistant, post-install, without the UI.** `analyst-subnet` shows the assistant
+  port, the stored analyst subnet and its `ufw` rule, and `analyst-subnet set CIDR`
+  makes the rule for that port match the network and writes `ANALYST_SUBNET` in the
+  assistant's env file, so an administrator changes it the same way the installer
+  does without re-running it. The analyst subnet stays a single network.
+- **User names are hidden on every path that hides addresses.** The model relay
+  and the pentest agent now replace the user names they recognize in results
+  (`USER_1`), as triage and investigations did. Triage and investigations also
+  recognize them in paths, command lines and log text, and hide the names of the
+  SOC's own machines.
+- **Placeholders for chat, note suggestions and ATT&CK mapping**, which sent the
+  real values before.
+- **Passwords in command lines are redacted** before a hosted model sees them, in
+  triage, investigations, chat, note suggestions, relayed nodes and ATT&CK
+  mapping. Not in the pentest agent, whose findings depend on them.
+- The node installers warn that a node with its own model key sends real values
+  and stores the key, and point to the model relay.
+
 ## [v0.4.0] — 2027-01-01
 
 **Highlights:** a pentest agent on the fleet's own harness instead of OpenClaw,
